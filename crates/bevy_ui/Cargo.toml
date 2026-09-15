@@ -62,11 +62,13 @@ bevy_core_pipeline = { path = "../bevy_core_pipeline", version = "0.20.0-dev" }
 bevy_text = { path = "../bevy_text", version = "0.20.0-dev", features = [
   "default_font",
 ] }
+proptest = "1"
 
 [features]
 default = []
 serialize = [
   "serde",
+  "bevy_color/serialize",
   "smallvec/serde",
   "bevy_math/serialize",
   "bevy_platform/serialize",
