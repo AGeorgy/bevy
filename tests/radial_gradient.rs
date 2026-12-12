@@ -19,18 +19,30 @@ fn old_reflected_gradient() {
 
 #[cfg(feature = "serialize")]
 #[test]
+fn pre_focal_offset_ron_defaults_to_center() {
+    // Serialized with the RadialGradient definition from 0a077b635.
+    let old = include_str!("fixtures/radial_gradient_legacy.ron");
+    let gradient: RadialGradient = ron::from_str(old).unwrap();
+    assert_eq!(
+        gradient,
+        RadialGradient {
+            color_space: InterpolationColorSpace::LinearRgba,
+            position: UiPosition::RIGHT,
+            shape: RadialGradientShape::Circle(px(60)),
+            stops: vec![ColorStop::default()],
+            focal_offset: UiPosition::CENTER,
+        }
+    );
+}
+
+#[cfg(feature = "serialize")]
+#[test]
 fn named_ron_and_round_trip() {
     let mut gradient = RadialGradient {
         position: UiPosition::RIGHT,
         ..default()
     };
     let named = ron::to_string(&gradient).unwrap();
-    let mut legacy = named.clone();
-    legacy.replace_range(
-        legacy.find("focal_offset:").unwrap()..legacy.find("shape:").unwrap(),
-        "",
-    );
-    assert_eq!(ron::from_str::<RadialGradient>(&legacy).unwrap(), gradient);
     assert_eq!(ron::from_str::<RadialGradient>(&named).unwrap(), gradient);
     gradient.focal_offset = UiPosition::CENTER.at_percent(25., -10.);
     assert_eq!(

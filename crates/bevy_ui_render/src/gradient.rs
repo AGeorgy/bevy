@@ -901,22 +901,19 @@ pub fn prepare_gradient(
                     if g_flags == shader_flags::RADIAL
                         && let Some(clip) = polygon_clip
                     {
-                        match ui_meta
-                            .clip_edges
-                            .append(clip, geometry.transform, rect_size * 0.5)
-                        {
-                            None => continue,
-                            Some(clip::DrawClip::Full) => polygon_clip = None,
-                            Some(clip::DrawClip::Polygon) => (),
-                            Some(clip::DrawClip::Edges(start)) => {
-                                let Some(bounds) = clip_bounds(clip, positions) else {
-                                    continue;
-                                };
-                                // The scissor only avoids overdraw. Keep the original triangles.
-                                let area = (positions[1] - positions[0])
-                                    .perp_dot(positions[3] - positions[0])
-                                    .abs();
-                                scissor = (bounds.area() * 2. < area).then_some(bounds);
+                        let Some((draw, bounds)) = ui_meta.clip_edges.prepare(
+                            clip,
+                            geometry.transform,
+                            rect_size * 0.5,
+                            positions,
+                        ) else {
+                            continue;
+                        };
+                        scissor = bounds;
+                        match draw {
+                            clip::DrawClip::Full => polygon_clip = None,
+                            clip::DrawClip::Polygon => (),
+                            clip::DrawClip::Edges(start) => {
                                 edge_start = start;
                                 polygon_clip = None;
                             }

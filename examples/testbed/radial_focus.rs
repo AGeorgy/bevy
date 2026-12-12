@@ -427,6 +427,16 @@ mod comparison {
     }
 
     #[test]
+    fn outer_curve_excludes_only_wholly_exterior_pixels() {
+        // At 2x, (8,4) misses the corner but its right neighbor intersects it.
+        let local = |x: f32| (Vec2::new(x + 0.5, 4.5) - Vec2::new(63.75, 64.)) / 2.;
+        assert!(outside_border(local(8.), 2.));
+        assert!(!outside_border(local(9.), 2.));
+        assert!(!outside_border(Vec2::new(32.1, 0.), 2.));
+        assert!(outside_border(Vec2::new(32.3, 0.), 2.));
+    }
+
+    #[test]
     fn position_tolerance() {
         assert!(within_pixel([1., 2.], [2., 1.]));
         assert!(!within_pixel([1., 2.], [3., 2.]));
@@ -711,6 +721,22 @@ pub(super) fn run_story() {
         .unwrap();
     }
     assert!(passed, "see per-scale measurements in {}", dir.display());
+}
+
+// Use only for stable fixtures. First-reveal checks must capture immediately.
+#[cfg(test)]
+fn warmed_rgba8(app: &mut App, image: RenderTarget, save_as: Option<&Path>) -> Vec<u8> {
+    for _ in 0..15 {
+        frame(app);
+    }
+    let rgba = readback(app, image)
+        .try_into_dynamic()
+        .unwrap()
+        .into_rgba8();
+    if let Some(path) = save_as {
+        rgba.save(path).unwrap();
+    }
+    rgba.into_raw()
 }
 
 fn readback(app: &mut App, handle: RenderTarget) -> Image {
@@ -1758,19 +1784,13 @@ fn exact_stop_opacity() {
             }),
         ));
     }
-    for _ in 0..15 {
-        frame(&mut app);
-    }
-    let shot = readback(&mut app, image)
-        .try_into_dynamic()
-        .unwrap()
-        .to_rgba8();
+    let shot = warmed_rgba8(&mut app, image, None);
     for (label, x, y) in [
         ("offset", 105, 60),
         ("centered", 218, 60),
         ("past stop", 105, 188),
     ] {
-        let alpha = shot.get_pixel(x, y)[3];
+        let alpha = shot[(y * 256 + x) * 4 + 3];
         println!("{label} alpha {alpha}");
         assert!(
             alpha.abs_diff(128) <= 1,
@@ -1823,16 +1843,9 @@ fn lighting_references() {
             }
         },
     );
-    for _ in 0..15 {
-        frame(&mut app);
-    }
-    let shot = readback(&mut app, image)
-        .try_into_dynamic()
-        .unwrap()
-        .to_rgba8();
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/focal/review");
     fs::create_dir_all(&folder).unwrap();
-    shot.save(folder.join("lighting.png")).unwrap();
+    warmed_rgba8(&mut app, image, Some(&folder.join("lighting.png")));
 }
 /// Two nested squares form an octagon. Every edge cuts the full-size fill.
 #[test]
@@ -1877,14 +1890,10 @@ fn nested_clip_edges() {
             ..default()
         }),
     ));
-    for _ in 0..15 {
-        frame(&mut app);
-    }
-    let shot = readback(&mut app, image)
-        .try_into_dynamic()
-        .unwrap()
-        .into_rgba8();
-    for (x, y, pixel) in shot.enumerate_pixels() {
+    let shot = warmed_rgba8(&mut app, image, None);
+    assert_eq!(shot.len(), 160 * 160 * 4);
+    for (index, pixel) in shot.chunks_exact(4).enumerate() {
+        let (x, y) = (index % 160, index / 160);
         let [dx, dy] = [x, y].map(|p| (p as f32 + 0.5 - 80.).abs());
         let inside = dx.max(dy) < 50. && dx + dy < 50. * std::f32::consts::SQRT_2;
         assert_eq!(pixel[3], if inside { 255 } else { 0 }, "at ({x},{y})");
@@ -1980,12 +1989,20 @@ fn magnified_border_clip_parity() {
 
 #[test]
 #[ignore = "requires GPU, known shared UI antialiasing leak under magnification"]
-fn magnified_border_opening() {
+fn magnified_border_boundaries() {
     check_magnified_border(true);
 }
 
 #[cfg(test)]
-fn check_magnified_border(require_empty_opening: bool) {
+fn outside_border(point: Vec2, scale: f32) -> bool {
+    // The axis-aligned 64-unit box has radius 12. Measure the minimum
+    // distance between the entire pixel and the box of corner centers.
+    let gap = (point.abs() - Vec2::splat(20. + 0.5 / scale)).max(Vec2::ZERO);
+    gap.length_squared() > 12. * 12.
+}
+
+#[cfg(test)]
+fn check_magnified_border(strict: bool) {
     let (mut app, image) = transparent_target(128);
     let parent = app
         .world_mut()
@@ -2034,7 +2051,8 @@ fn check_magnified_border(require_empty_opening: bool) {
             .try_into_dynamic()
             .unwrap()
             .into_rgba8();
-        let mut leaked = 0;
+        let mut inner = 0;
+        let mut outer = 0;
         for (x, y, pixel) in full.enumerate_pixels() {
             let actual = cropped.get_pixel(x, y);
             if x < 64 {
@@ -2046,14 +2064,24 @@ fn check_magnified_border(require_empty_opening: bool) {
                 assert_eq!(actual[3], 0, "excluded ({x},{y}) at {scale}x");
             }
             let point = (Vec2::new(x as f32 + 0.5, y as f32 + 0.5) - Vec2::new(63.75, 64.)) / scale;
-            if inside_opening(point, Vec2::splat(24.), 4., Rot2::IDENTITY, scale) && pixel[3] != 0 {
-                leaked += 1;
+            if pixel[3] != 0 {
+                inner += usize::from(inside_opening(
+                    point,
+                    Vec2::splat(24.),
+                    4.,
+                    Rot2::IDENTITY,
+                    scale,
+                ));
+                outer += usize::from(outside_border(point, scale));
             }
         }
-        let x = 64 - 24 * scale as u32;
-        println!("scale={scale} opening pixels with coverage={leaked} alpha at ({x},64) full={} cropped={}", full.get_pixel(x,64)[3], cropped.get_pixel(x,64)[3]);
-        if require_empty_opening || scale == 1. {
-            assert_eq!(leaked, 0, "fully inside the opening at {scale}x");
+        println!("scale={scale} opening={inner} exterior={outer}");
+        if strict || scale == 1. {
+            assert_eq!(
+                (inner, outer),
+                (0, 0),
+                "opening and exterior coverage at {scale}x"
+            );
         }
     }
 }

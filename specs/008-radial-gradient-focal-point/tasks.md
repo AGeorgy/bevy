@@ -53,7 +53,7 @@ IDs are sequential. [P] marks work on separate files that can overlap within the
 
 - [X] T017 [US2] Apply [ResolvedGradient::Radial.size and ResolvedGradient::Radial.center](data-model.md#resolved-geometry) to elliptical and automatic shapes in `crates/bevy_ui_render/src/gradient.rs`. Preserve horizontal stop units and validate scaled distances in `crates/bevy_ui_render/src/gradient.wesl`. Rerun T015 geometry cases.
 - [X] T018 [US2] Preserve [UiGradientVertex.focal_offset, UiGradientVertex.g_start and UiGradientVertex.g_dir](data-model.md#regular-vertex-contract) across clipping and every segment in `crates/bevy_ui_render/src/gradient.rs`. Ensure latest size, offset and stops reach the first revealed frame. Rerun T015–T016 including shader validation.
-- [X] T019 [US2] Run the story comparator at both scales for SC-001/002 and record upper-right unmarked direction evidence in `target/focal/us2/`. Compare all retained pixels to SC-003, allow additional blending only across the clip, require zero spill into excluded regions and border openings, and archive first-reveal evidence for FR-006 and SC-005.
+- [X] T019 [US2] Run the original story matrix at 1× and 2× display scale for SC-001/002 and record upper-right unmarked direction evidence in `target/focal/us2/`. Compare all retained pixels to SC-003, allow additional blending only across the clip, require zero spill into excluded regions and border openings, and archive first-reveal evidence for FR-006 and SC-005. This check covers the original fixtures only. The separate [magnified UI transform regression](research.md#shared-ui-border-antialiasing) remains open.
 
 ## Phase 5: User Story 3 — Preserve existing artwork (P1)
 
@@ -289,3 +289,13 @@ T035 and final T037 acceptance are open pending explicit disposition of the repe
 Native macOS debug Metal, Rust 1.97.1. All 22 renderer tests, eight ordinary testbed tests, authoring, serialization, reflection, example checks and nightly formatting passed. The 80 border cases in `target/focal/review/four/` had zero retained differences, mask errors or spill. The nested octagon, exact stops, MDN editor, lighting capture and all 22 pipeline combinations passed. The ten comparisons in `target/focal/after/alpha-9/` had zero RGBA differences across 9,216,000 pixels. See `target/focal/logs/four-*.log`. The timing comparisons above predate this follow-up.
 
 The final Metal rerun under `target/focal/review/four-final/` matched the pre-fix story files. Chromium WebGL2 and WebGPU smoke checks passed with identical scene images, 2,583 painted crop pixels, zero retained differences, zero spill and a successful full/hidden/restored cycle. See `target/focal/four/{webgl2,webgpu}/`. The seam and magnified-border probes ran on Metal only.
+
+## Fifth review — rejected draws and boundary checks
+
+- [X] S1 — The four-entry test retained three planes after the first empty intersection instead of one. After rollback, eight consecutive empty intersections preserve the first draw and the next visible draw receives index 2 without triggering fallback. See `empty_intersections_do_not_consume_edge_capacity`.
+- [X] S2 — Share the 15-frame warm-up, readback and RGBA conversion for the opacity, lighting and nested-clip fixtures. All three passed on Metal. First-reveal timing remains independent.
+- [X] S3 — Deserialize a fixed RON fixture generated with the RadialGradient definition from `0a077b635`. Check the original fields and centered default independently of the current serializer. The legacy, round-trip and reflection tests passed with serialization enabled.
+- [X] S4 — T019 is scoped to the original display-scale matrix. Its completion does not close the shared magnification defect, T035 or T037.
+- [ ] Shared UI boundary coverage — The expanded strict regression expects zero coverage in both excluded regions. The 1× control passed. At 2× the unclipped reference still painted 248 wholly interior opening pixels and 36 wholly exterior pixels. Clipping parity passed. See `target/focal/five/gpu.log`.
+
+Final macOS debug verification passed 23 renderer tests, nine ordinary testbed tests, compatibility tests with and without serialization, nightly formatting and example checks. All 80 border comparisons passed with no mismatches, spill or mask errors. All 18 files in `target/focal/review/five/` matched `four-final/` byte for byte. Browser and timing checks were not repeated.

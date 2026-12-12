@@ -3,7 +3,7 @@
 //! Each draw references its own range of inward-facing planes in a shared
 //! float texture. WebGL2 can fetch texels without storage buffers or filtering.
 
-use bevy_math::{Affine2, Vec2, Vec4};
+use bevy_math::{Affine2, Rect, Vec2, Vec4};
 use bevy_render::{
     render_resource::*,
     renderer::{RenderDevice, RenderQueue},
@@ -31,9 +31,35 @@ impl ClipEdges {
         self.planes.clear();
     }
 
+    pub(super) fn prepare(
+        &mut self,
+        clip: &CalculatedClip,
+        transform: Affine2,
+        half_size: Vec2,
+        positions: [Vec2; 4],
+    ) -> Option<(DrawClip, Option<Rect>)> {
+        let checkpoint = self.planes.len();
+        let draw = self.append(clip, transform, half_size)?;
+        let scissor = if matches!(draw, DrawClip::Edges(_)) {
+            // Individual ancestors can each cut the quad while their
+            // intersection is empty. Only visible draws own texture entries.
+            let Some(bounds) = super::clip_bounds(clip, positions) else {
+                self.planes.truncate(checkpoint);
+                return None;
+            };
+            let area = (positions[1] - positions[0])
+                .perp_dot(positions[3] - positions[0])
+                .abs();
+            (bounds.area() * 2. < area).then_some(bounds)
+        } else {
+            None
+        };
+        Some((draw, scissor))
+    }
+
     /// None rejects the draw. Each plane stores (normal.xy, bias, flags).
     /// Flag bit 0 ends a list and bit 1 excludes the edge itself.
-    pub(super) fn append(
+    fn append(
         &mut self,
         clip: &CalculatedClip,
         transform: Affine2,
@@ -150,7 +176,6 @@ fn table_size(count: usize, limit: u32) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy_math::Rect;
 
     #[test]
     fn nested_and_reflected_clips_match_world_space_membership() {
@@ -223,6 +248,39 @@ mod tests {
         assert!(table_size(1 << 24, 16384).is_some());
         assert_eq!(table_size((1 << 24) + 1, 16384), None);
         assert_eq!(table_size(usize::MAX, 16384), None);
+    }
+
+    #[test]
+    fn empty_intersections_do_not_consume_edge_capacity() {
+        let mut edges = ClipEdges::default();
+        edges.begin_frame(2);
+        let positions = [
+            Vec2::NEG_ONE,
+            Vec2::new(1., -1.),
+            Vec2::ONE,
+            Vec2::new(-1., 1.),
+        ];
+        let mut visible = CalculatedClip::default();
+        visible.push_rect(Rect::new(-1., -1., 0., 1.), Affine2::IDENTITY);
+        let mut empty = visible.clone();
+        empty.push_rect(Rect::new(0., -1., 1., 1.), Affine2::IDENTITY);
+        let prepare = |edges: &mut ClipEdges, clip: &CalculatedClip| {
+            edges.prepare(clip, Affine2::IDENTITY, Vec2::ONE, positions)
+        };
+        assert_eq!(
+            prepare(&mut edges, &visible).unwrap().0,
+            DrawClip::Edges(1.)
+        );
+        let first = edges.planes.clone();
+        for _ in 0..8 {
+            assert_eq!(prepare(&mut edges, &empty), None);
+            assert_eq!(edges.planes, first);
+        }
+        assert_eq!(
+            prepare(&mut edges, &visible).unwrap().0,
+            DrawClip::Edges(2.)
+        );
+        assert!(!edges.warned);
     }
 
     #[test]
