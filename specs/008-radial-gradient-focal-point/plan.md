@@ -10,7 +10,7 @@ Keep default radial gradients centered on their own moving outline. Add `focal_o
 
 **Agreed behavior** — Fixed offsets travel with the gradient. A 25% horizontal offset on a 200-pixel element requests 50 pixels right of the gradient center. Clipping only hides content. The original offset survives containment and hidden edits appear on the first visible frame.
 
-**Design proposal** — Use the existing position type for responsive defaults and reuse the unused regular UV slot for the normalized focus. The existing constructor and `..default()` remain valid. Exhaustive literals and patterns require migration. The old node-anchoring proposal would keep a focus stationary when the gradient moves, outside the selected scope.
+**Implemented design** — Use the existing position type for responsive defaults and reuse the unused regular UV slot for the normalized focus. The existing constructor and `..default()` remain valid. Exhaustive literals and patterns require migration. The [migration guide](../../_release-content/migration-guides/radial_gradient_focal_point.md) covers existing callers and saved data.
 
 ## Technical Context
 
@@ -25,15 +25,7 @@ Keep default radial gradients centered on their own moving outline. Add `focal_o
 
 ## Constitution Check
 
-[Project constitution](../../.specify/memory/constitution.md), version 1.1.0. Both gates evaluate the design. Runtime verification remains open.
-
-| Principle | Before research | After design |
-|---|---|---|
-| I. Authority | Pass. One active specification with the approved scope. | Pass. Design lives here and in the linked artifacts. Task tracking stays in the later tasks phase. |
-| II. Clarification | Pass. Default centering and directional containment confirmed. | Pass. Center-relative offsets, element-based percentages, clearing and recovery have testable meanings. Revisit any proposed change to these outcomes before implementation. |
-| III. Design | Pass. Existing public UI and private renderer boundaries identified. | Pass. Reuse an unused attribute, isolate the nonzero-offset solve and document source migration. Measure overhead before accepting it. |
-| IV. Execution | Pass. Specification requests TDD. | Pass. Story-level observables below pair failing checks with passing reruns. Manual perception checks have a repeatable guide. |
-| V. Verification | Pass. Quantitative and visual criteria exist. | Pass for planning. Require actual captures, formatting, targeted tests and independent standards and spec reviews before convergence. |
+The [project constitution](../../.specify/memory/constitution.md) governs design and verification. The [task record](tasks.md#focal-point-only-scope) distinguishes the current Metal results from earlier experiments. Final review remains open.
 
 ## Project Structure
 
@@ -43,6 +35,8 @@ Keep default radial gradients centered on their own moving outline. Add `focal_o
 specs/008-radial-gradient-focal-point/
 ├── spec.md
 ├── checklists/requirements.md
+├── checklists/gradient.md
+├── tasks.md
 ├── plan.md
 ├── research.md
 ├── data-model.md
@@ -57,12 +51,13 @@ crates/bevy_ui/src/gradients.rs                 public field, defaults, docs and
 crates/bevy_ui/src/geometry.rs                  existing UiPosition resolution, reused unchanged
 crates/bevy_ui_render/src/gradient.rs           extraction, regular vertices and renderer tests
 crates/bevy_ui_render/src/gradient.wesl         focal payload and radial distance evaluation
-tests/radial_gradient.rs                      root integration tests using existing RON dev dependency
+tests/radial_gradient.rs                       reflection and serialization tests
+tests/fixtures/radial_gradient_legacy.ron       pre-feature named data
 examples/testbed/ui.rs                          scene registration
 examples/testbed/radial_scene.rs                placement, clipping and resize controls
 examples/testbed/radial_editor.rs               draggable handles and MDN reference
 examples/ui/styling/radial_gradient.rs          public mouse and reset example
-examples/testbed/radial_focus.rs                planned opt-in fixtures, image comparisons and reports
+examples/testbed/radial_focus.rs                opt-in fixtures, image comparisons and reports
 examples/ui/styling/gradients.rs                existing comparison fixture
 examples/ui/styling/stacked_gradients.rs        existing displaced comparison fixture
 _release-content/migration-guides/radial_gradient_focal_point.md
@@ -70,25 +65,11 @@ _release-content/migration-guides/radial_gradient_focal_point.md
 
 **Structure decision** — Keep authoring in bevy_ui and all projection and rendering details private to bevy_ui_render. Share the regular gradient pipeline. Preserve existing example visuals. Register the new scene in the testbed scene list and entry systems. Provide labeled controls to cycle offsets, move the center, vary ancestor clipping and step node dimensions without resizing the window.
 
-## Clean checkout
+## Compatibility
 
-The original assessment used a mesh development branch. This feature starts from the fork’s main branch plus Spec Kit only. Use this branch for all baselines. Its renderer exhaustively matches the radial fields. Update that match when adding the field. The mesh branch’s shader test helper and UI crate RON dev dependency are absent. Use the existing pipeline for the 22 shader combinations and the root test target for RON. No mesh changes or new dependency are required.
-
-## Evidence required before changing behavior
-
-The requester selected macOS debug to limit build storage. The earlier web smoke and timing results apply to the revisions that produced them. See [current verification](tasks.md#focal-point-only-scope).
-
-Keep the original display captures and repeatable alpha references for both examples. Use the same authored layers, order, layout, camera mapping, scale, fixed frame and color settings as the examples. The preferred source is the original scene setup with capture-only instrumentation. A separate fixture must demonstrate equivalence using the [baseline protocol](quickstart.md#baseline-equivalence) before it can stand in for an example. If a capture is missing or unstable, leave setup open and stop before authoring or renderer changes.
-
-**Baseline entry point** — T003 registers the native helper. T004 establishes its synthetic comparisons and a separately invoked example test for baseline capture. T005 runs that test before the story scene exists. T008 later connects the same comparator to RadialFocus. T026 repeats the standalone capture against the preserved originals. See [commands and evidence](quickstart.md#standalone-baseline-entry-point).
-
-Keep each original example’s authored opacity intact. A dedicated centered translucent control must supply partial-alpha evidence even when the compatibility example is fully opaque. Keep that control separate from the displaced story case. Use the [sample reference](quickstart.md#sample-reference) to compare alpha and linear color at actual pixel centers. The one-step limit applies to channel differences at matched sample positions. Keep the one-pixel spatial tolerance independent.
-
-Record the original centered workload before edits. Apply the [performance decision rule](quickstart.md#performance-comparison) to warmed runs and the existing structural limits. No performance exception is assumed. Require Wasm checks for both WebGL2 and WebGPU, plus a browser smoke check of the actual focal shader on each backend. Record unsupported environments as open evidence.
+Use `0a077b635` as the pre-feature reference. Compare the same camera, frame, scale and clipping geometry. The [baseline procedure](quickstart.md#baseline-equivalence) uses transparent targets to check opacity. A focal offset of zero preserves existing blending, including the original treatment of shared stops. A displaced ray assigns a shared endpoint to the following interval to avoid blending it twice.
 
 ## Test interface
-
-Deliver one observable story at a time. Capture baseline images first. Pair each failing automated behavior check with its change and passing rerun in the later task record. Keep existing passing regression checks. Use public construction and mutation for author tests, private extraction and prepared vertex values for renderer tests, and the actual rendered scene for pixel evidence.
 
 | Story | Red-to-green evidence | Acceptance |
 |---|---|---|
@@ -97,18 +78,12 @@ Deliver one observable story at a time. Capture baseline images first. Pair each
 | 3. Compatibility | Reuse Story 1 resolution. Test constructor, default, reset, moving center, percentages, responsive values crossing zero, named RON and reflection. Repair only demonstrated lifecycle or compatibility failures. Compare centered output with both existing examples. | FR-001, FR-004, SC-003. No visible change and at most one step per channel. |
 | 4. Resize | Drive the extraction path through layout changes without editing the request. Check exact contact, strictly interior subpixel offset, exterior ellipse corners, nonuniform transforms, zero axes, invalid input and two recovery cycles. | FR-005, SC-004. Finite focal payload, preserved request and directional inset. |
 
-Use an independent geometric oracle: choose a known rim point and sample fixed fractions from the effective focus. Expected stop distance is fraction times horizontal radius. Compare rendered stop positions with those targets. Compilation and CPU arithmetic do not verify shader output. The visual judgment of lighting direction requires a human observer because correct sample coordinates alone cannot establish perception. Use the unmarked views in [quickstart](quickstart.md) for that check. Keep unavailable GPU evidence open.
+Choose a known rim point and sample fixed fractions from the effective focus. Expected stop distance is fraction times horizontal radius. Compare rendered stop positions with those targets. Compilation and CPU arithmetic do not verify shader output. The visual judgment of lighting direction requires a human observer because correct sample coordinates alone cannot establish perception. Use the unmarked views in [quickstart](quickstart.md) for that check. Keep unavailable GPU evidence open.
 
-**Shader red-to-green sequence** — First bind a real nonzero offset after the vertex interface is valid. Keep the existing centered fragment distance active. An automated comparison of the asymmetric midpoint locations must fail while a centered control passes. Archive both results. Only then change the distance function and repeat the same cases without moving the targets or adjusting thresholds. A compile error, missing adapter or missing field cannot establish this failure. If automation proves infeasible, pause for an agreed reproducible exception and record it here.
-
-**Measurement interface** — The opt-in testbed fixture compares images and numeric samples against [independent reference values](quickstart.md#automated-image-comparison) for all four stories. Use the same comparator for compatibility, isolated layers, clipping and recovery. Keep the qualitative direction review separate. The [precision cases](quickstart.md#precision-cases) exercise the narrowed values consumed by the shader.
-
-**Visual evidence** — Reserve a transparent target for matched pre-composite opacity samples before and after the change. Compare displayed color and source opacity per [quickstart](quickstart.md). An opaque screenshot cannot close the opacity check. For SC-002 record both unmarked directions and require independent reassessment of uncertain results.
-
-No constitution exceptions were identified. Phase 1 ends with this design. Implementation and task generation remain separate.
+See [the validation guide](quickstart.md#automated-image-comparison) for the numerical and visual checks, including [exact contact](quickstart.md#precision-cases).
 
 ## Implementation decisions from the Metal comparisons
 
-The requester narrowed the feature to independent focus and performance. Use the existing polygon clipper for all gradient types. Pass only the normalized offset and focal coefficient as flat data. Restore the original single-stop path and leave the shared UI shader unchanged. No clip texture, extra bind group entry, edge loop or per-draw scissor is required. The earlier experiments are [historical comparisons](research.md#full-quad-clipping-experiment--2026-12-12).
+The requester narrowed the feature to independent focus and performance. Use the existing polygon clipper for all gradient types. Pass only the normalized offset and focal coefficient as flat data. Restore the original single-stop path and leave the shared UI shader unchanged. No clip texture, extra bind group entry, edge loop or per-draw scissor is required. See the [scope decision](research.md#scope-decision).
 
-The approved article follow-up adds the [independent ray reference](research.md#reference-geometry-and-interactive-controls) and a RadialFocusEditor scene. Its static 100-unit square follows MDN geometry. The large panel uses the agreed center-relative displacement. Handle travel is limited to the panel and keeps the focus inside. No radius editing or spread modes are included.
+The testbed uses the [independent ray reference](research.md#reference-geometry-and-interactive-controls) and a RadialFocusEditor scene. Its static 100-unit square follows MDN geometry. The large panel uses the agreed center-relative displacement. Handle travel is limited to the panel and keeps the focus inside. No radius editing or spread modes are included.

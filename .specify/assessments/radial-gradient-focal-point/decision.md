@@ -6,6 +6,10 @@
 - **Artifacts reviewed**: [intake.md](intake.md), [research.md](research.md), [problem.md](problem.md), [concept.md](concept.md)
 - **Requester selection**: Option B, confirmed in the decision request on 2026-12-12.
 
+## Delivery scope
+
+The assessment below records the original decision. The [current specification](../../../specs/008-radial-gradient-focal-point/spec.md#scope) limits delivery to center-relative focal placement and performance. Pre-existing clipping, antialiasing and centered blending behavior are outside scope. See the [verification record](../../../specs/008-radial-gradient-focal-point/tasks.md#focal-point-only-scope) for the resolved questions and measurements.
+
 ## Scorecard
 
 | Criterion | Rating | Justification |

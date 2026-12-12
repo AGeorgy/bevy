@@ -54,7 +54,7 @@ A UI author wants the same control on a wide oval, including when its center sit
 **Acceptance Scenarios**
 
 1. **Given** the oval, **When** the focus moves to the target, **Then** its highlight reaches that point while the four outer extrema stay fixed and the midpoint is halfway from the focus to each extremum.
-2. **Given** a border showing only part of that gradient, **When** the focus moves, **Then** the visible band matches the corresponding portion of the same background gradient and the border does not paint its interior.
+2. **Given** a border showing only part of that gradient, **When** the focus moves, **Then** the visible band follows the same focal progression as the corresponding background gradient, with unchanged border coverage.
 3. **Given** a focus one pixel inside the short axis endpoint, **When** the oval is displayed over a contrasting background, **Then** the short transition stays on that side and no gaps appear in an opaque gradient.
 4. **Given** a rotated rounded border with opaque stops and a hidden focus, **When** the focus moves, **Then** visible colors change while pixel coverage stays the same as the centered border under the same clip.
 5. **Given** a fully clipped gradient, **When** the offset changes and the parent reveals it, **Then** the first visible frame uses the updated offset.
@@ -129,7 +129,7 @@ An author wants a highlight to stay on the same side of a shrinking button and r
 
 ## Assumptions
 
-- The button and oval are proposed visual references. The one-pixel tolerance covers measurement of displayed images. Review depends on comparable before-and-after views at the same scale.
+- The circle and ellipse are the visual references. The one-pixel tolerance covers measurement of displayed images. Review depends on comparable before-and-after views at the same scale.
 - The examples use opaque stops at the start, halfway point and rim with distinct colors. Other stop arrangements need not have a unique brightest point.
 - Independent anchoring of the focus to the UI element, changes to whole-gradient positioning, deliberate rim or exterior effects, independently sized inner circles and full SVG compatibility are outside Option B. Broader demand and workaround costs remain unknown.
 

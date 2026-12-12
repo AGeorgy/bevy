@@ -65,7 +65,7 @@ The written criteria cover all 22 questions. This assessment is separate from re
 | CHK017–018, CHK022 | SC-001/002, Assumptions and the [reference scenes](../quickstart.md#observe-rendered-output) tie location and four midpoint checks to complete reference shapes with distinct highlights. Clipped portions use retained samples instead. |
 | CHK019–021 | SC-002/003/005 distinguish channel error and new changes in coverage from inherited edge behavior. Both lighting directions are named. Uncertainty requires independent reassessment. |
 
-Two details to carry into task generation: use a displaced center to distinguish the offset origin from the element center, and secure a transparent baseline before changing the gradient path. Window screenshots alone cannot establish the opacity criterion.
+The [current verification record](../tasks.md#focal-point-only-scope) covers displacement, centered compatibility and crop comparisons. Window screenshots alone cannot establish the opacity criterion.
 
 ### Review references
 

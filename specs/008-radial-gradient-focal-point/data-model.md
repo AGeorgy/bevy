@@ -19,7 +19,7 @@ All positions below are node-local physical coordinates relative to the node cen
 | Constrained | Length of q is at least 1 | Place F just inside the rim as below |
 | Degenerate | No positive finite radii, invalid focal input or collapsed ray | Bypass focal math and preserve original centered behavior |
 
-Division by R is componentwise. Check radii before division. Re-evaluate on every relevant extraction change, including transform, target scale, layout and focus edits. Never write a constrained point into the authored offset. Resolve the latest layout, offset and stops before the first visible frame after full clipping. The clip intersects the transformed border or background without altering local gradient coordinates. Preserve the rounded border opening. Color and opacity use the same distance, even for translucent stops.
+Division by R is componentwise. Check radii before division. Re-evaluate on every relevant extraction change, including transform, target scale, layout and focus edits. Never write a constrained point into the authored offset. Resolve the latest layout, offset and stops before the first visible frame after full clipping. The clip intersects the transformed border or background without altering local gradient coordinates. Preserve the same border coverage as the centered gradient under identical clipping. Color and opacity use the same distance, even for translucent stops.
 
 To classify contact, set r = rx × ry and let M and m be the larger and smaller absolute components of (Δx × ry, Δy × rx). The sign of (r − M)(r + M) − m² distinguishes interior, contact and exterior. Factoring avoids rounding r² and the sum of two squares independently. When the two products round to the same f64, subtract their fused multiply-add residuals to recover the sign. Use the same clearance for the rounded focus and the shader coefficient. There is no tolerance band around the rim.
 
@@ -36,7 +36,7 @@ The slot names below correspond to `UiGradientVertex.focal_offset` (formerly UV)
 | g_dir.x | Existing ratio rx / ry with existing zero-height guard | rx / ry |
 | g_dir.y | Zero sentinel | Positive a = 1 − dot(f,f) |
 
-Rename the unused UV field consistently in Rust and WESL. Emit the focal payload identically for every emitted vertex and stop segment. Keep the point for border and background coverage. Linear and conic use zero focal offset and unchanged start/direction semantics. Interpret the sentinel only inside the radial branch. Check 148 bytes per regular vertex and 15 attributes.
+The former UV field carries the same flat focal payload at every vertex of every stop segment. Keep the point for border and background coverage. Linear and conic use zero focal offset and unchanged start/direction semantics. Interpret the sentinel only inside the radial branch. Check 148 bytes per regular vertex and 15 attributes.
 
 ## Radial clipping
 

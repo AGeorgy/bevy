@@ -35,4 +35,4 @@
 
 - Review 1 — The edge case “If resizing moves a focus onto or beyond the rim” leaves the interim appearance unresolved. FR-005 and SC-004 cover recovery only. This affects clarity, acceptance coverage and measurable outcomes.
 - Review 2 — The requester chose resize answer A within concept B. Story 4, FR-005 and SC-004 now cover rim contact, further shrinkage, collapsed shapes and recovery. Stories 1–3 cover placement, color progression and compatibility under FR-001 through FR-004 and SC-001 through SC-003.
-- All 16 specification checks pass. Rendered behavior remains to be verified during delivery.
+- All 16 specification checks pass. See the [verification record](../tasks.md#focal-point-only-scope) for rendered evidence and outstanding checks.
