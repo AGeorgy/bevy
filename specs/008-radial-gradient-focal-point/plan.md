@@ -58,7 +58,10 @@ crates/bevy_ui/src/geometry.rs                  existing UiPosition resolution, 
 crates/bevy_ui_render/src/gradient.rs           extraction, regular vertices and renderer tests
 crates/bevy_ui_render/src/gradient.wesl         flat payload and distance evaluation
 tests/radial_gradient.rs                      root integration tests using existing RON dev dependency
-examples/testbed/ui.rs                          proposed RadialFocus scene and controls
+examples/testbed/ui.rs                          scene registration
+examples/testbed/radial_scene.rs                placement, clipping and resize controls
+examples/testbed/radial_editor.rs               draggable handles and MDN reference
+examples/ui/styling/radial_gradient.rs          public mouse and reset example
 examples/testbed/radial_focus.rs                planned opt-in fixtures, image comparisons and reports
 examples/ui/styling/gradients.rs                existing comparison fixture
 examples/ui/styling/stacked_gradients.rs        existing displaced comparison fixture
@@ -73,7 +76,7 @@ The original assessment used a mesh development branch. This feature starts from
 
 ## Evidence required before changing behavior
 
-For T001–T005 the requester selected native macOS debug only to limit build storage. Use the same debug profile for the eventual local comparison. The offscreen test target reuses the example registrations and avoids a second CI-feature build. Release timing and web checks remain outside this run. Keep T033 and T035 open.
+For T001–T005 the requester selected native macOS debug only to limit build storage. The local comparison used the same debug profile. The offscreen test target reuses the example registrations and avoids a second CI-feature build. Release timing and web checks remain outside this run. The requester accepted T035 for macOS debug only. T033 remains open.
 
 Keep the original display captures and repeatable alpha references for both examples. Use the same authored layers, order, layout, camera mapping, scale, fixed frame and color settings as the examples. The preferred source is the original scene setup with capture-only instrumentation. A separate fixture must demonstrate equivalence using the [baseline protocol](quickstart.md#baseline-equivalence) before it can stand in for an example. If a capture is missing or unstable, leave setup open and stop before authoring or renderer changes.
 
@@ -103,3 +106,9 @@ Use an independent geometric oracle: choose a known rim point and sample fixed f
 **Visual evidence** — Reserve a transparent target for matched pre-composite opacity samples before and after the change. Compare displayed color and source opacity per [quickstart](quickstart.md). An opaque screenshot cannot close the opacity check. For SC-002 record both unmarked directions and require independent reassessment of uncertain results.
 
 No constitution exceptions were identified. Phase 1 ends with this design. Implementation and task generation remain separate.
+
+## Implementation decisions from the Metal comparisons
+
+A rotated border under a translated rectangular ancestor clip differed even with a centered gradient and antialiasing disabled. Inverse-transforming the clipped corners did not fix the error. For rotated radial nodes under translated, pixel-aligned clips, keep the full quad and set a viewport-relative scissor for that draw. Restore the viewport afterward. This adds two state changes for an affected draw, with no new shader variant or vertex attribute. Fractional and rotated ancestor clips continue to use polygon clipping and need separate evidence before claiming equal precision there.
+
+The approved article follow-up adds the [independent ray reference](research.md#reference-geometry-and-interactive-controls) and a RadialFocusEditor scene. Its static 100-unit square follows MDN geometry. The large panel uses the agreed center-relative displacement. Handle travel is limited to the panel and keeps the focus inside. No radius editing or spread modes are included.

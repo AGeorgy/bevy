@@ -74,7 +74,8 @@ cargo test -p bevy_ui --lib gradient
 cargo test -p bevy_ui --features serialize --lib gradient
 cargo test -p bevy_ui_render --lib gradient
 cargo test --example testbed_ui radial_focus
-cargo check --example gradients --example stacked_gradients --example testbed_ui
+cargo test --example radial_gradient
+cargo check --example radial_gradient --example gradients --example stacked_gradients --example testbed_ui
 cargo +nightly fmt --all -- --check
 ```
 
@@ -102,6 +103,7 @@ Build and serve each variant separately following that guide. Select RadialFocus
 
 ```sh
 cargo run --example testbed_ui -- RadialGradient
+cargo run --example radial_gradient
 cargo run --example testbed_ui -- RadialFocus
 ```
 
@@ -128,3 +130,27 @@ For this macOS run compare debug with debug only. The dedicated workload uses 64
 Use the same build profile, adapter, resolution, presentation mode, fixed scene, sample source, layer and stop counts for baseline and candidate. Disable frame caps and capture overhead. Record frame time in milliseconds. Discard 120 warm-up frames and measure 600 frames per run, five runs per configuration. Record the median and p95 of each run, plus draw counts, batch boundaries, vertex layout and pipeline variants. Repeat for the candidate with a nonzero offset.
 
 Use the slowest original run for each statistic as the observed upper bound. If the median of the five centered candidate results exceeds either corresponding bound, repeat the matched comparison once. A repeated exceedance blocks acceptance pending investigation and explicit disposition. An inconsistent result stays open until a stable comparison is available. Report nonzero-offset cost separately and justify the change. Any structural regression against the [plan](plan.md#technical-context) blocks acceptance regardless of timings. This comparison defines when to escalate a regression. No slowdown budget has been approved.
+
+Run each candidate separately, after other builds and captures finish. The after-mode harness allocates a new numbered directory on a repeat run. The same guard prevents overwriting the original baseline.
+
+```sh
+BEVY_RADIAL_BASELINE=after cargo test --example testbed_ui radial_focus::centered_performance -- --exact --ignored --nocapture
+BEVY_RADIAL_BASELINE=after cargo test --example testbed_ui radial_focus::offset_performance -- --exact --ignored --nocapture
+```
+
+## Native story and reference captures
+
+On macOS debug, run from the repository root with the baseline toolchain. Choose a fresh stage for each story comparison. The public radial_gradient example shows a fixed column and a draggable column. Hold the left mouse button over either right-hand shape to reposition its highlight. Press R to restore both defaults. The RadialFocus testbed scene includes circles, a translucent midpoint, a starting hint, an extended stop, layered gradients, ellipses and rotated clipped borders. RadialFocusEditor keeps the MDN reference separate from the handles. Drag the square to translate the center and focus together. Drag the circle to change only the offset.
+
+```sh
+cargo run --example radial_gradient
+cargo run --example testbed_ui -- RadialFocus
+cargo run --example testbed_ui -- RadialFocusEditor
+BEVY_RADIAL_FOCUS_CHECK=1 BEVY_RADIAL_STAGE=review/native cargo run --example radial_gradient
+cargo run --example testbed_ui -- RadialFocus
+cargo test --example testbed_ui radial_focus::mdn_reference -- --exact --ignored --nocapture
+cargo test --example testbed_ui radial_focus::all_gradient_pipelines -- --exact --ignored --nocapture
+BEVY_RADIAL_BASELINE=after cargo test --example testbed_ui radial_focus::baseline_equivalence -- --exact --ignored --nocapture
+```
+
+In RadialFocus, keys 1–6 select zero, shifted center, fixed offset, shifted center with that offset, and the 200- and 160-unit percentage cases. Keys 7, 8, 9 and 0 select the original size, rim contact, smaller size and collapsed radius. The automated test also changes the layout twice without rewriting the offset. The MDN test measures the unmarked red-to-blue reference at physical pixel centers at 1× and 2× and dispatches synthetic pointer drags on both handles. Manual input remains a separate check. See [the reference geometry](research.md#reference-geometry-and-interactive-controls).

@@ -21,7 +21,7 @@ All positions below are node-local physical coordinates relative to the node cen
 
 Division by R is componentwise. Check radii before division. Re-evaluate on every relevant extraction change, including transform, target scale, layout and focus edits. Never write a constrained point into the authored offset. Resolve the latest layout, offset and stops before the first visible frame after full clipping. The clip intersects the transformed border or background without altering local gradient coordinates. Preserve the rounded border opening. Color and opacity use the same distance, even for translucent stops.
 
-For a constrained request let U = q / length(q). The local ray to the rim is V = R × U (componentwise). Measure L as the length of V transformed to physical display space without translation. For positive L set F = C + V × (1 − min(0.5 / L, 0.5)). This gives a half-pixel inset or half the available distance for tiny shapes. Skip this rule entirely for strictly interior points. Compute the explicit focal geometry with widened intermediates before rounding to the vertex payload. Reject nonfinite derived inputs before upload. Preserve a positive coefficient even near the rim by computing it before narrowing, using (1 − length(f)) × (1 + length(f)) for normalized offset f. For the constrained case derive it directly from the inset fraction h as h × (2 − h).
+For a constrained request let U = q / length(q). The local ray to the rim is V = R × U (componentwise). Measure L as the length of V transformed to physical display space without translation. For positive L set F = C + V × (1 − min(0.5 / L, 0.5)). This gives a half-pixel inset or half the available distance for tiny shapes. Skip this rule entirely for strictly interior points. Compute the explicit focal geometry with widened intermediates before rounding to the vertex payload. Reject nonfinite derived inputs before upload. After rounding F to the vertex precision, check whether rounding reached the rim. If so, step each changed component one representable value toward C. Derive f and the coefficient from this same representable F in double precision before narrowing them. This avoids disagreement between the absolute position and relative offset at large centers (see the 1000-unit center case). Fall back to the original centered path if F collapses onto C or the coefficient is nonpositive.
 
 ## Regular vertex contract
 
@@ -40,7 +40,7 @@ Rename the unused UV field consistently in Rust and WESL. Emit the focal payload
 
 At a sample X let D = (X − F) × (1, rx / ry). In these scaled coordinates the end ellipse is a circle of radius rx. A rim point along the ray satisfies `|f + D / s| = 1` where s is the desired stop distance. Thus `a s² − 2 b s − c = 0` with b = dot(D,f) and c = dot(D,D).
 
-- Centered or degenerate case — call the unchanged centered distance function.
+- Centered or degenerate case — return sqrt(c), the Euclidean length of the scaled displacement, before evaluating the focal terms.
 - At F return zero. Otherwise set k = sqrt(b² + a c).
 - For b ≥ 0 return (k + b) / a. For b < 0 return c / (k − b). Use conditional control flow to avoid evaluating an invalid denominator.
 - At the rim s = rx. Halfway to it s = rx / 2. Continue beyond the rim. Preserve stop interpolation, hints, transparency, clipping and fill rules.
