@@ -2,7 +2,9 @@
 
 ## Observe rendered output
 
-From the repository root, run `cargo run --example radial_gradient`. Drag over the right-hand circle and ellipse. Their highlights should follow the pointer while the outlines and the left-hand references stay fixed. Move past the rim to check containment. Press R to restore centered lighting.
+From the repository root, run `cargo run --example radial_gradient`. Hold the left mouse button and move inside either right-hand shape. Its highlight follows the pointer while the outline and left-hand reference stay fixed. Moving outside stops updates to that shape. Press R to restore centered lighting.
+
+For rim contact and exterior requests, use the `containment_and_recovery` renderer test and the [offscreen `fractional_ellipse_rim_color` test](#automated-image-comparison). Both supply offsets directly, bypassing pointer hit testing.
 
 ## Automated checks
 

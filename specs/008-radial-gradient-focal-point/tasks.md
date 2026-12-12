@@ -4,7 +4,7 @@
 
 **Tests** — TDD is required for every behavior change. Record the failing assertion or diagnostic, the change and the passing rerun against the corresponding task IDs here. Keep existing passing controls. If a case already passes, record that evidence and avoid redundant changes. A compilation result alone cannot close a visual check.
 
-**Current status** — See [focal-only verification](#focal-point-only-scope). T037 remains open. The browser run in T033 predates the narrowed implementation.
+**Current status** — See [focal-only verification](#focal-point-only-scope). T033 and T037 remain open. Earlier browser captures predate the narrowed implementation.
 
 ## Delivery record
 
@@ -59,7 +59,7 @@ Task IDs preserve the original development sequence. The investigation tooling a
 ### Verification and examples
 
 - [X] T032 Run native checks and formatting.
-- [X] T033 Record earlier WebGL2 and WebGPU smoke results. The current revision has not been browser-tested.
+- [ ] T033 Run the [WebGL2 and WebGPU checks](quickstart.md#web-compatibility) on the current public example. Record the browser, backend, pointer movement and reset results for each build.
 - [X] T034 Check public documentation and migration guidance.
 - [X] T035 Compare the centered and displaced workloads on macOS debug.
 - [X] T036 Complete independent reviews during development.
@@ -77,6 +77,7 @@ The requester limited this feature to performant focal-point support. FR-006 and
 - Rebuilt the original UI and renderer from `0a077b635` and the focal-only renderer with the same centered probe. The [comparison](research.md#scope-decision) found identical results under matching clips.
 - In the development fixture the hidden offset changed 1,175 opaque pixels at 1× and 4,853 at 2× without changing alpha. Restoring the offset while fully hidden gave the expected artwork on the first revealed frame at both scales.
 - Removing the entire endpoint guard made a displaced half-opacity sample read 191 while its centered control read 128. Restricting the guard to nonzero focal displacement produced alpha 128 at and immediately past the displaced stop. The centered path retains Bevy’s original blending rules.
+
 ### Focused verification
 
 The final cleanup restored the UI testbed and both existing gradient examples to their `speckit` versions. The comparison and benchmarking tools are absent from the shipped source. The renderer implementation and shader did not change in this cleanup.

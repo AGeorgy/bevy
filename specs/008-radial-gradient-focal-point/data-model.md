@@ -27,7 +27,7 @@ For a constrained request let U = q / length(q). The local ray to the rim is V =
 
 ## Regular vertex contract
 
-The slot names below correspond to `UiGradientVertex.focal_offset` (formerly UV), `UiGradientVertex.g_start` and `UiGradientVertex.g_dir`. The vertex offset is normalized for shading. The authored offset keeps its original units.
+The slot names below correspond to `UiGradientVertex.focal_offset` (formerly UV), `UiGradientVertex.g_start` and `UiGradientVertex.g_dir`. The renderer packs `RadialPayload.aspect_ratio` and `RadialPayload.focal_coefficient` into `g_dir` only when preparing vertex data. The vertex offset is normalized for shading. The authored offset keeps its original units.
 
 | Existing slot | Centered radial | Independent radial |
 |---|---|---|

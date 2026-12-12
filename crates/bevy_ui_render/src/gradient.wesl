@@ -110,11 +110,13 @@ fn vertex(
 fn fragment(in: GradientVertexOutput) -> @location(0) vec4<f32> {
     var g_distance: f32;
     if enabled(in.flags, RADIAL) {
-        let d = (in.point - in.g_start) * vec2(1., in.dir.x);
-        g_distance = radial_distance(d, in.focal_offset, in.dir.y);
+        let aspect_ratio = in.dir.x;
+        let focal_coefficient = in.dir.y;
+        let d = (in.point - in.g_start) * vec2(1., aspect_ratio);
+        g_distance = radial_distance(d, in.focal_offset, focal_coefficient);
         // A displaced ray can land exactly on a translucent stop. Only the
         // following interval should blend it, even if t rounds to one.
-        if in.dir.y != 0. && g_distance >= in.end_len && !enabled(in.flags, FILL_END) {
+        if focal_coefficient != 0. && g_distance >= in.end_len && !enabled(in.flags, FILL_END) {
             return vec4(0.);
         }
     } else if enabled(in.flags, CONIC) {

@@ -189,7 +189,8 @@ impl SpecializedRenderPipeline for GradientPipeline {
 
 struct RadialPayload {
     start: Vec2,
-    dir: Vec2,
+    aspect_ratio: f32,
+    focal_coefficient: f32,
     focus: Vec2,
 }
 
@@ -217,7 +218,8 @@ fn radial_payload(center: Vec2, size: Vec2, offset: Vec2, transform: Affine2) ->
     let ratio = if size.y != 0. { size.x / size.y } else { 1. };
     let centered = RadialPayload {
         start: center,
-        dir: Vec2::new(if ratio.is_finite() { ratio } else { 1. }, 0.),
+        aspect_ratio: if ratio.is_finite() { ratio } else { 1. },
+        focal_coefficient: 0.,
         focus: Vec2::ZERO,
     };
     if offset == Vec2::ZERO
@@ -275,7 +277,8 @@ fn radial_payload(center: Vec2, size: Vec2, offset: Vec2, transform: Affine2) ->
     }
     RadialPayload {
         start,
-        dir: Vec2::new(ratio, a as f32),
+        aspect_ratio: ratio,
+        focal_coefficient: a as f32,
         focus: ((start.as_dvec2() - center.as_dvec2()) / radii).as_vec2(),
     }
 }
@@ -872,7 +875,7 @@ pub fn prepare_gradient(
                             let p = radial_payload(center, size, offset, geometry.transform);
                             (
                                 p.start.to_array(),
-                                p.dir.to_array(),
+                                [p.aspect_ratio, p.focal_coefficient],
                                 p.focus.to_array(),
                                 shader_flags::RADIAL,
                             )
@@ -1057,16 +1060,16 @@ mod radial_gradient_tests {
         let p = radial_payload(c, Vec2::splat(60.), delta, Affine2::IDENTITY);
         assert_eq!(p.start, c + delta);
         assert_eq!(p.focus, delta / 60.);
-        assert!((p.dir.y - 31. / 36.).abs() < 1e-6);
+        assert!((p.focal_coefficient - 31. / 36.).abs() < 1e-6);
         for end in [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y] {
             for t in [0., 0.5, 1., 1.25] {
                 let d = p.start.lerp(c + end * 60., t) - p.start;
                 let b = d.dot(p.focus);
-                let k = (b * b + p.dir.y * d.length_squared()).sqrt();
+                let k = (b * b + p.focal_coefficient * d.length_squared()).sqrt();
                 let distance = if b < 0. {
                     d.length_squared() / (k - b)
                 } else {
-                    (k + b) / p.dir.y
+                    (k + b) / p.focal_coefficient
                 };
                 assert!((distance - t * 60.).abs() < 0.0001);
             }
@@ -1077,7 +1080,10 @@ mod radial_gradient_tests {
     fn centered_payload_preserves_vertex_layout() {
         let node = Vec2::new(200., 120.);
         let p = radial_payload(node, Vec2::splat(60.), Vec2::ZERO, Affine2::IDENTITY);
-        assert_eq!((p.start, p.dir, p.focus), (node, Vec2::X, Vec2::ZERO));
+        assert_eq!(p.start, node);
+        assert_eq!(p.aspect_ratio, 1.);
+        assert_eq!(p.focal_coefficient, 0.);
+        assert_eq!(p.focus, Vec2::ZERO);
         assert_eq!(size_of::<UiGradientVertex>(), 148);
         let layout = UiGradientVertex::layout();
         assert_eq!((layout.attributes.len(), layout.array_stride), (15, 148));
@@ -1099,9 +1105,9 @@ mod radial_gradient_tests {
             let p = radial_payload(center, size, offset, Affine2::IDENTITY);
             assert_eq!(p.start, center + offset, "{shape:?}");
             assert_eq!(p.focus, offset / size);
-            assert_eq!(p.dir.x, size.x / size.y);
+            assert_eq!(p.aspect_ratio, size.x / size.y);
             let d = Vec2::new(size.x, 0.) - offset;
-            let d = d * Vec2::new(1., p.dir.x);
+            let d = d * Vec2::new(1., p.aspect_ratio);
             assert!((p.focus + d / size.x - Vec2::X).length() < 1e-5);
         }
     }
@@ -1148,7 +1154,7 @@ mod radial_gradient_tests {
             let payload = |offset| radial_payload(center, size, offset * sign, Affine2::IDENTITY);
             let interior = payload(inside);
             assert_eq!(interior.start, center + inside * sign);
-            assert!(interior.dir.y > 0.);
+            assert!(interior.focal_coefficient > 0.);
             let contact = payload(rim);
             assert_eq!(contact.start, payload(rim * 2.).start);
             assert!(contact
@@ -1198,7 +1204,7 @@ mod radial_gradient_tests {
                         assert_eq!(p.start, Vec2::ZERO);
                         continue;
                     }
-                    assert!(p.focus.length() < 1. && p.dir.y > 0.);
+                    assert!(p.focus.length() < 1. && p.focal_coefficient > 0.);
                     if scale > 1. {
                         assert_eq!(p.start, d);
                     } else {
@@ -1230,7 +1236,7 @@ mod radial_gradient_tests {
         ] {
             for d in [3.999, 4., 4.001] {
                 let p = radial_payload(Vec2::ZERO, r, axis * d, transform);
-                assert!(p.dir.y > 0. && p.focus.length() < 1.);
+                assert!(p.focal_coefficient > 0. && p.focus.length() < 1.);
                 if d < 4. {
                     assert_eq!(p.start, axis * d);
                 } else {
@@ -1240,9 +1246,11 @@ mod radial_gradient_tests {
                     );
                 }
                 for t in [0., 0.5, 1., 1.25] {
-                    let delta = (axis * 4. - p.start) * t * Vec2::new(1., p.dir.x);
+                    let delta = (axis * 4. - p.start) * t * Vec2::new(1., p.aspect_ratio);
                     let b = delta.dot(p.focus);
-                    let u = (b + (b * b + p.dir.y * delta.length_squared()).sqrt()) / p.dir.y / r.x;
+                    let u = (b + (b * b + p.focal_coefficient * delta.length_squared()).sqrt())
+                        / p.focal_coefficient
+                        / r.x;
                     assert!((u - t).abs() < 0.001);
                 }
             }
@@ -1256,14 +1264,16 @@ mod radial_gradient_tests {
         );
         assert!(p.start.x < 1004. && p.start.x > 1003.999);
         assert_eq!(p.focus, (p.start - c) / 4.);
-        assert!(p.dir.y > 0.);
+        assert!(p.focal_coefficient > 0.);
         for (r, d) in [
             (Vec2::ZERO, Vec2::X),
             (Vec2::splat(4.), Vec2::NAN),
             (Vec2::X, Vec2::Y),
         ] {
             let p = radial_payload(c, r, d, transform);
-            assert!(p.dir.is_finite() && p.focus == Vec2::ZERO && p.start == c);
+            assert!(p.aspect_ratio.is_finite());
+            assert_eq!(p.focal_coefficient, 0.);
+            assert_eq!((p.focus, p.start), (Vec2::ZERO, c));
         }
         let p = radial_payload(Vec2::ZERO, Vec2::splat(0.25), Vec2::X, transform);
         assert_eq!(p.start, Vec2::new(0.125, 0.));
