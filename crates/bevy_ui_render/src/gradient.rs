@@ -678,25 +678,26 @@ fn convert_color_to_space(color: LinearRgba, space: InterpolationColorSpace) -> 
     }
 }
 
-// A scissor is only a coarse overdraw optimization. Round outward and
-// leave coverage to the fragment shader, including fractional edge pixels.
-fn coarse_scissor(clip: &CalculatedClip, positions: [Vec2; 4]) -> Option<Rect> {
+// Reject empty intersections before rounding. A line through a pixel
+// center can otherwise become a whole column after rounding outward.
+fn clip_bounds(clip: &CalculatedClip, positions: [Vec2; 4]) -> Option<Rect> {
     let points = clip_polygon(Some(clip), &positions.map(|p| (p, ())), |_, _, _| ());
     let first = points.first()?.0;
+    if !points
+        .windows(2)
+        .any(|pair| (pair[0].0 - first).perp_dot(pair[1].0 - first) != 0.)
+    {
+        return None;
+    }
     let bounds = points
         .iter()
         .fold(Rect::from_corners(first, first), |r, (p, _)| {
             r.union_point(*p)
         });
-    let rect = Rect {
+    Some(Rect {
         min: bounds.min.floor(),
         max: bounds.max.ceil(),
-    };
-    let area = (positions[1] - positions[0])
-        .perp_dot(positions[3] - positions[0])
-        .abs();
-    // Avoid two render state changes unless the scissor removes at least half the work.
-    (rect.area() * 2. < area).then_some(rect)
+    })
 }
 
 fn viewport_scissor(rect: Rect, viewport: UVec4) -> [u32; 4] {
@@ -732,7 +733,9 @@ pub fn prepare_gradient(
 
         ui_meta.vertices.clear();
         ui_meta.indices.clear();
-        ui_meta.clip_edges.clear();
+        ui_meta
+            .clip_edges
+            .begin_frame(render_device.limits().max_texture_dimension_2d);
         // Buffer indexes
         let mut vertices_index = 0;
         let mut indices_index = 0;
@@ -892,26 +895,35 @@ pub fn prepare_gradient(
 
                     flags |= g_flags;
 
-                    let radial = g_flags == shader_flags::RADIAL;
-                    let (edge_start, scissor) = if radial && let Some(clip) = &geometry.clip {
-                        let Some(start) =
-                            ui_meta
-                                .clip_edges
-                                .append(clip, geometry.transform, rect_size * 0.5)
-                        else {
-                            continue;
-                        };
-                        let scissor = if start == 0 {
-                            None
-                        } else {
-                            coarse_scissor(clip, positions)
-                        };
-                        (start, scissor)
-                    } else {
-                        (0, None)
-                    };
+                    let mut polygon_clip = geometry.clip.as_ref();
+                    let mut edge_start = 0.;
+                    let mut scissor = None;
+                    if g_flags == shader_flags::RADIAL
+                        && let Some(clip) = polygon_clip
+                    {
+                        match ui_meta
+                            .clip_edges
+                            .append(clip, geometry.transform, rect_size * 0.5)
+                        {
+                            None => continue,
+                            Some(clip::DrawClip::Full) => polygon_clip = None,
+                            Some(clip::DrawClip::Polygon) => (),
+                            Some(clip::DrawClip::Edges(start)) => {
+                                let Some(bounds) = clip_bounds(clip, positions) else {
+                                    continue;
+                                };
+                                // The scissor only avoids overdraw. Keep the original triangles.
+                                let area = (positions[1] - positions[0])
+                                    .perp_dot(positions[3] - positions[0])
+                                    .abs();
+                                scissor = (bounds.area() * 2. < area).then_some(bounds);
+                                edge_start = start;
+                                polygon_clip = None;
+                            }
+                        }
+                    }
                     let vertices = clip_polygon(
-                        if radial { None } else { geometry.clip.as_ref() },
+                        polygon_clip,
                         &[
                             (positions[0], corner_points[0]),
                             (positions[1], corner_points[1]),
@@ -952,7 +964,7 @@ pub fn prepare_gradient(
 
                         for &(position, point) in &vertices {
                             ui_meta.vertices.push(UiGradientVertex {
-                                position: position.extend(edge_start as f32).into(),
+                                position: position.extend(edge_start).into(),
                                 focal_offset,
                                 flags: stop_flags,
                                 radius: uinode.border_radius.into(),
@@ -1218,12 +1230,29 @@ mod radial_gradient_tests {
         let mut clip = CalculatedClip::default();
         clip.push_rect(Rect::new(0.25, 4.5, 6.25, 50.1), Affine2::IDENTITY);
         let positions = [Vec2::ZERO, Vec2::X * 80., Vec2::splat(80.), Vec2::Y * 80.];
-        let bounds = coarse_scissor(&clip, positions).unwrap();
+        let bounds = clip_bounds(&clip, positions).unwrap();
         assert_eq!(bounds, Rect::new(0., 4., 7., 51.));
         assert_eq!(
             viewport_scissor(bounds, UVec4::new(40, 20, 60, 30)),
             [40, 24, 7, 26]
         );
+    }
+
+    #[test]
+    fn touching_ancestor_clips_have_no_area() {
+        let positions = [
+            Vec2::ZERO,
+            Vec2::X * 128.,
+            Vec2::splat(128.),
+            Vec2::Y * 128.,
+        ];
+        for angle in [0., 0.35] {
+            let map = Affine2::from_angle(angle);
+            let mut clip = CalculatedClip::default();
+            clip.push_rect(Rect::new(0., 0., 64.5, 128.), map);
+            clip.push_rect(Rect::new(64.5, 0., 128., 128.), map);
+            assert!(clip_bounds(&clip, positions).is_none());
+        }
     }
 
     #[test]

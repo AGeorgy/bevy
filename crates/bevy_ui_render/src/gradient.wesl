@@ -119,10 +119,13 @@ fn fragment(in: GradientVertexOutput) -> @location(0) vec4<f32> {
         while index < dimensions.x * dimensions.y {
             let coords = vec2<i32>(i32(index % dimensions.x), i32(index / dimensions.x));
             let edge = textureLoad(clip_edges, coords, 0);
-            if dot(edge.xy, in.point) + edge.z < 0. {
+            // Shared boundaries belong to just one of the adjacent clips.
+            let flags = u32(edge.w);
+            let distance = dot(edge.xy, in.point) + edge.z;
+            if distance < 0. || (distance == 0. && (flags & 2u) != 0u) {
                 return vec4(0.);
             }
-            if edge.w != 0. {
+            if (flags & 1u) != 0u {
                 break;
             }
             index += 1u;

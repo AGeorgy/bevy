@@ -14,21 +14,31 @@ use bevy_ui::CalculatedClip;
 pub(super) struct ClipEdges {
     planes: Vec<Vec4>,
     texture: Option<Texture>,
+    limit: u32,
+    warned: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum DrawClip {
+    Full,
+    Edges(f32),
+    Polygon,
 }
 
 impl ClipEdges {
-    pub(super) fn clear(&mut self) {
+    pub(super) fn begin_frame(&mut self, limit: u32) {
+        self.limit = limit;
         self.planes.clear();
     }
 
-    /// Return a one-based start index, zero for uncut quads, or None for
-    /// rejected quads. Each texel stores (normal.xy, bias, end-of-list).
+    /// None rejects the draw. Each plane stores (normal.xy, bias, flags).
+    /// Flag bit 0 ends a list and bit 1 excludes the edge itself.
     pub(super) fn append(
         &mut self,
         clip: &CalculatedClip,
         transform: Affine2,
         half_size: Vec2,
-    ) -> Option<u32> {
+    ) -> Option<DrawClip> {
         let start = self.planes.len();
         for region in clip.rects()? {
             // Express the ancestor bounds in the same local coordinates as
@@ -44,27 +54,41 @@ impl ClipEdges {
                     self.planes.truncate(start);
                     return None;
                 }
-                if center - extent < min {
-                    self.planes.push(Vec4::new(row.x, row.y, center - min, 0.));
-                }
-                if center + extent > max {
+                // Resolve ties in screen space so reflected and adjacent
+                // rectangles agree on which one owns the shared edge.
+                let normal = region.world_to_clip_local.matrix2.row(axis);
+                let min_inclusive = normal.y > 0. || (normal.y == 0. && normal.x > 0.);
+                for (n, bias, inclusive) in [
+                    (row, center - min, min_inclusive),
+                    (-row, max - center, !min_inclusive),
+                ] {
+                    if bias >= extent {
+                        continue;
+                    }
+                    if self.planes.len() >= capacity(self.limit) {
+                        self.planes.truncate(start);
+                        if !self.warned {
+                            tracing::warn!("Gradient clip texture capacity exceeded, using polygon clipping for overflow draws");
+                            self.warned = true;
+                        }
+                        return Some(DrawClip::Polygon);
+                    }
                     self.planes
-                        .push(Vec4::new(-row.x, -row.y, max - center, 0.));
+                        .push(Vec4::new(n.x, n.y, bias, if inclusive { 0. } else { 2. }));
                 }
             }
         }
         if self.planes.len() == start {
-            return Some(0);
+            return Some(DrawClip::Full);
         }
-        self.planes.last_mut().unwrap().w = 1.;
-        Some(start as u32 + 1)
+        self.planes.last_mut().unwrap().w += 1.;
+        // The capacity check guarantees an exact one-based f32 index.
+        Some(DrawClip::Edges((start + 1) as f32))
     }
 
     pub(super) fn upload(&mut self, device: &RenderDevice, queue: &RenderQueue) -> TextureView {
-        let count = self.planes.len() as u32;
-        let limit = device.limits().max_texture_dimension_2d;
-        let width = count.next_power_of_two().min(limit);
-        let height = count.div_ceil(width).max(1);
+        let count = self.planes.len();
+        let (width, height) = table_size(count, self.limit).expect("append bounds the edge table");
         if self
             .texture
             .as_ref()
@@ -74,7 +98,7 @@ impl ClipEdges {
                 label: Some("gradient clip edges"),
                 size: Extent3d {
                     width,
-                    height: height.next_power_of_two(),
+                    height,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
@@ -87,6 +111,7 @@ impl ClipEdges {
         }
         let texture = self.texture.as_ref().unwrap();
         if count > 0 {
+            let height = (count as u32).div_ceil(width);
             self.planes.resize((width * height) as usize, Vec4::ZERO);
             queue.write_texture(
                 texture.as_image_copy(),
@@ -107,6 +132,21 @@ impl ClipEdges {
     }
 }
 
+// The shader reads one-based indices from a float vertex attribute.
+fn capacity(limit: u32) -> usize {
+    limit.saturating_mul(limit).min(1 << f32::MANTISSA_DIGITS) as usize
+}
+
+fn table_size(count: usize, limit: u32) -> Option<(u32, u32)> {
+    if limit == 0 || count > capacity(limit) {
+        return None;
+    }
+    let count = count as u32;
+    let width = count.next_power_of_two().min(limit);
+    let height = count.div_ceil(width).next_power_of_two().min(limit);
+    Some((width, height))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,6 +155,7 @@ mod tests {
     #[test]
     fn nested_and_reflected_clips_match_world_space_membership() {
         let mut edges = ClipEdges::default();
+        edges.begin_frame(4096);
         let mut clip = CalculatedClip::default();
         let half = Vec2::splat(100.);
         let transform =
@@ -123,14 +164,17 @@ mod tests {
             Rect::new(-500., -500., 500., 500.),
             Affine2::from_translation(Vec2::splat(0.25)),
         );
-        assert_eq!(edges.append(&clip, transform, half), Some(0));
+        assert_eq!(edges.append(&clip, transform, half), Some(DrawClip::Full));
         for i in 0..8 {
             clip.push_rect(
                 Rect::new(-50., -50., 50., 50.),
                 Affine2::from_angle(i as f32 * 0.15),
             );
         }
-        assert_eq!(edges.append(&clip, transform, half), Some(1));
+        assert_eq!(
+            edges.append(&clip, transform, half),
+            Some(DrawClip::Edges(1.))
+        );
         assert_eq!(edges.planes.len(), 32);
         for x in -60..60 {
             for y in -30..30 {
@@ -142,24 +186,83 @@ mod tests {
                 assert_eq!(inside, clip.contains_point(transform.transform_point2(p)));
             }
         }
-        assert_eq!(edges.append(&clip, transform, half), Some(33));
+        assert_eq!(
+            edges.append(&clip, transform, half),
+            Some(DrawClip::Edges(33.))
+        );
         assert!(edges
             .planes
             .iter()
             .enumerate()
-            .all(|(i, e)| (e.w == 1.) == (i % 32 == 31)));
+            .all(|(i, e)| (e.w as u32 & 1 == 1) == (i % 32 == 31)));
+    }
+
+    #[test]
+    fn reflected_minimum_and_maximum_share_one_boundary() {
+        for scale in [1., -1.] {
+            let map = Affine2::from_scale(Vec2::new(scale, 1.));
+            let mut edges = ClipEdges::default();
+            edges.begin_frame(8);
+            for (lo, hi) in [(-1., 0.), (0., 1.)] {
+                let mut clip = CalculatedClip::default();
+                clip.push_rect(Rect::new(lo, -1., hi, 1.), map);
+                edges.append(&clip, Affine2::IDENTITY, Vec2::ONE).unwrap();
+            }
+            assert_eq!(edges.planes.len(), 2);
+            for edge in edges.planes {
+                // In screen space the left edge owns its boundary.
+                assert_eq!(edge.w as u32 & 2 == 0, edge.x > 0.);
+            }
+        }
+    }
+
+    #[test]
+    fn edge_table_capacity() {
+        assert_eq!(table_size(9, 3), Some((3, 3)));
+        assert_eq!(table_size(10, 3), None);
+        assert!(table_size(1 << 24, 16384).is_some());
+        assert_eq!(table_size((1 << 24) + 1, 16384), None);
+        assert_eq!(table_size(usize::MAX, 16384), None);
+    }
+
+    #[test]
+    fn overflow_preserves_earlier_lists_and_recovers_next_frame() {
+        let mut edges = ClipEdges::default();
+        edges.begin_frame(2);
+        let mut clip = CalculatedClip::default();
+        clip.push_rect(Rect::new(-1., -1., 0., 1.), Affine2::IDENTITY);
+        assert_eq!(
+            edges.append(&clip, Affine2::IDENTITY, Vec2::ONE),
+            Some(DrawClip::Edges(1.))
+        );
+        let first = edges.planes.clone();
+        assert_eq!(
+            edges.append(&clip, Affine2::IDENTITY, Vec2::splat(2.)),
+            Some(DrawClip::Polygon)
+        );
+        assert_eq!(edges.planes, first);
+        edges.begin_frame(2);
+        assert_eq!(
+            edges.append(&clip, Affine2::IDENTITY, Vec2::splat(2.)),
+            Some(DrawClip::Edges(1.))
+        );
+        assert_eq!(edges.planes.len(), 4);
     }
 
     #[test]
     fn rejection_discards_only_pending_edges() {
         let mut edges = ClipEdges::default();
+        edges.begin_frame(4096);
         let mut clip = CalculatedClip::default();
         clip.push_rect(Rect::new(-1., -1., 0., 1.), Affine2::IDENTITY);
-        assert_eq!(edges.append(&clip, Affine2::IDENTITY, Vec2::ONE), Some(1));
+        assert_eq!(
+            edges.append(&clip, Affine2::IDENTITY, Vec2::ONE),
+            Some(DrawClip::Edges(1.))
+        );
         clip.push_rect(Rect::new(3., 3., 5., 5.), Affine2::IDENTITY);
         assert_eq!(edges.append(&clip, Affine2::IDENTITY, Vec2::ONE), None);
         assert_eq!(edges.planes.len(), 1);
-        edges.clear();
+        edges.begin_frame(4096);
         assert_eq!(
             edges.append(&CalculatedClip::FullyClipped, Affine2::IDENTITY, Vec2::ONE),
             None

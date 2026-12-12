@@ -407,6 +407,26 @@ mod comparison {
     }
 
     #[test]
+    fn opening_uses_rotated_pixel_corners() {
+        let half = Vec2::new(80., 40.);
+        let rotation = Rot2::degrees(-15.);
+        assert!(inside_opening(
+            Vec2::new(0., 25.35),
+            half - Vec2::splat(14.),
+            10.,
+            rotation,
+            1.
+        ));
+        assert!(!inside_opening(
+            Vec2::new(0., 25.45),
+            half - Vec2::splat(14.),
+            10.,
+            rotation,
+            1.
+        ));
+    }
+
+    #[test]
     fn position_tolerance() {
         assert!(within_pixel([1., 2.], [2., 1.]));
         assert!(!within_pixel([1., 2.], [3., 2.]));
@@ -1059,6 +1079,23 @@ struct ClipGeometry {
     shift: f32,
 }
 
+// The opening is convex. It contains the entire pixel precisely when
+// all four pixel corners lie inside the inset rounded box.
+fn inside_opening(point: Vec2, inset_half: Vec2, radius: f32, rotation: Rot2, scale: f32) -> bool {
+    [
+        Vec2::ONE,
+        Vec2::new(1., -1.),
+        Vec2::NEG_ONE,
+        Vec2::new(-1., 1.),
+    ]
+    .into_iter()
+    .all(|corner| {
+        let p = point + rotation * corner * (0.5 / scale);
+        let q = (p.abs() - inset_half + Vec2::splat(radius)).max(Vec2::ZERO);
+        q.length_squared() <= radius * radius
+    })
+}
+
 fn border_checks(app: &mut App, capture: &StoryCapture<'_>, original: &[u8]) -> bool {
     let scale = capture.scale;
     use super::radial_scene::{ClipParent, Rotated};
@@ -1140,7 +1177,15 @@ fn border_checks(app: &mut App, capture: &StoryCapture<'_>, original: &[u8]) -> 
                 let q = point.abs() - half + Vec2::splat(24.);
                 let sd = q.max(Vec2::ZERO).length() + q.max_element().min(0.) - 24.;
                 let margin = std::f32::consts::FRAC_1_SQRT_2 / s;
-                let outside = sd > margin || sd < -14. - margin;
+                let outside = sd > margin
+                    || (sd < -14.
+                        && inside_opening(
+                            point,
+                            half - Vec2::splat(14.),
+                            10.,
+                            Rot2::degrees(-15.) * parent,
+                            s,
+                        ));
                 let solid = sd < -margin && sd > -14. + margin && edge <= -half_pixel && width > 0;
                 if (outside && b[3] != 0) || (solid && b[3] != 255) {
                     mask_errors += 1;
@@ -1666,19 +1711,7 @@ fn resize_cases(app: &mut App, capture: &StoryCapture<'_>) -> bool {
 #[test]
 #[ignore = "requires GPU"]
 fn exact_stop_opacity() {
-    let mut app = headless();
-    app.finish();
-    app.cleanup();
-    let image = target(&mut app, 256, 256, 1.);
-    app.world_mut().spawn((
-        Camera2d,
-        Camera {
-            clear_color: ClearColorConfig::Custom(Color::NONE),
-            ..default()
-        },
-        image.clone(),
-        IsDefaultUiCamera,
-    ));
+    let (mut app, image) = transparent_target(256);
     // The odd width puts the gradient center on a pixel center. For the
     // displaced circle, the midpoint between x=30 and x=60 is exactly x=45.
     use bevy::ui::ColorStop;
@@ -1805,20 +1838,8 @@ fn lighting_references() {
 #[test]
 #[ignore = "requires GPU"]
 fn nested_clip_edges() {
-    let mut app = headless();
-    app.finish();
-    app.cleanup();
-    let image = target(&mut app, 160, 160, 1.);
+    let (mut app, image) = transparent_target(160);
     let w = app.world_mut();
-    w.spawn((
-        Camera2d,
-        Camera {
-            clear_color: ClearColorConfig::Custom(Color::NONE),
-            ..default()
-        },
-        image.clone(),
-        IsDefaultUiCamera,
-    ));
     let square = Node {
         position_type: PositionType::Absolute,
         width: px(100),
@@ -1867,5 +1888,172 @@ fn nested_clip_edges() {
         let [dx, dy] = [x, y].map(|p| (p as f32 + 0.5 - 80.).abs());
         let inside = dx.max(dy) < 50. && dx + dy < 50. * std::f32::consts::SQRT_2;
         assert_eq!(pixel[3], if inside { 255 } else { 0 }, "at ({x},{y})");
+    }
+}
+
+#[cfg(test)]
+fn transparent_target(size: u32) -> (App, RenderTarget) {
+    let mut app = headless();
+    app.finish();
+    app.cleanup();
+    let image = target(&mut app, size, size, 1.);
+    app.world_mut().spawn((
+        Camera2d,
+        Camera {
+            clear_color: ClearColorConfig::Custom(Color::NONE),
+            ..default()
+        },
+        image.clone(),
+        IsDefaultUiCamera,
+    ));
+    (app, image)
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn touching_clip_edges() {
+    let (mut app, image) = transparent_target(128);
+    let w = app.world_mut();
+    let clip = Node {
+        position_type: PositionType::Absolute,
+        width: px(64),
+        height: px(128),
+        overflow: Overflow::clip(),
+        ..default()
+    };
+    let outer = w
+        .spawn((clip.clone(), UiTransform::from_xy(px(0.5), px(0.))))
+        .id();
+    let inner = w
+        .spawn((
+            ChildOf(outer),
+            Node {
+                left: px(64),
+                ..clip
+            },
+        ))
+        .id();
+    w.spawn((
+        ChildOf(inner),
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(-64),
+            width: px(128),
+            height: px(128),
+            ..default()
+        },
+        BackgroundGradient::from(RadialGradient {
+            stops: vec![Color::WHITE.into(), Color::BLACK.into()],
+            ..default()
+        }),
+    ));
+    for _ in 0..15 {
+        frame(&mut app);
+    }
+    // The outer right edge is x=64.5. At one pixel of overlap only the
+    // column centered at 63.5 belongs to both half-open rectangles.
+    let mut errors = 0;
+    for dx in [0., 1., -1.] {
+        app.world_mut()
+            .entity_mut(inner)
+            .insert(UiTransform::from_xy(px(dx), px(0.)));
+        frame(&mut app);
+        let shot = readback(&mut app, image.clone())
+            .try_into_dynamic()
+            .unwrap()
+            .into_rgba8();
+        let painted = shot.pixels().filter(|p| p[3] != 0).count();
+        println!("shift {dx} painted={painted}");
+        for (x, _, p) in shot.enumerate_pixels() {
+            let expected = if dx == -1. && x == 63 { 255 } else { 0 };
+            errors += usize::from(p[3] != expected);
+        }
+    }
+    assert_eq!(errors, 0);
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn magnified_border_clip_parity() {
+    check_magnified_border(false);
+}
+
+#[test]
+#[ignore = "requires GPU, known shared UI antialiasing leak under magnification"]
+fn magnified_border_opening() {
+    check_magnified_border(true);
+}
+
+#[cfg(test)]
+fn check_magnified_border(require_empty_opening: bool) {
+    let (mut app, image) = transparent_target(128);
+    let parent = app
+        .world_mut()
+        .spawn(Node {
+            width: px(64),
+            height: px(128),
+            ..default()
+        })
+        .id();
+    let border = app
+        .world_mut()
+        .spawn((
+            ChildOf(parent),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(32),
+                top: px(32),
+                width: px(64),
+                height: px(64),
+                border: UiRect::all(px(8)),
+                border_radius: BorderRadius::all(px(12)),
+                ..default()
+            },
+            BorderGradient::from(RadialGradient {
+                stops: vec![Color::WHITE.into(), Color::WHITE.into()],
+                ..default()
+            }),
+        ))
+        .id();
+    for _ in 0..15 {
+        frame(&mut app);
+    }
+    for scale in [1., 2.] {
+        app.world_mut().get_mut::<Node>(parent).unwrap().overflow = Overflow::visible();
+        app.world_mut().entity_mut(border).insert(UiTransform {
+            scale: Vec2::splat(scale),
+            ..UiTransform::from_xy(px(-0.25), px(0.))
+        });
+        frame(&mut app);
+        let full = readback(&mut app, image.clone())
+            .try_into_dynamic()
+            .unwrap()
+            .into_rgba8();
+        app.world_mut().get_mut::<Node>(parent).unwrap().overflow = Overflow::clip();
+        let cropped = readback(&mut app, image.clone())
+            .try_into_dynamic()
+            .unwrap()
+            .into_rgba8();
+        let mut leaked = 0;
+        for (x, y, pixel) in full.enumerate_pixels() {
+            let actual = cropped.get_pixel(x, y);
+            if x < 64 {
+                assert!(
+                    matches_reference(&pixel.0, &actual.0),
+                    "retained ({x},{y}) at {scale}x"
+                );
+            } else {
+                assert_eq!(actual[3], 0, "excluded ({x},{y}) at {scale}x");
+            }
+            let point = (Vec2::new(x as f32 + 0.5, y as f32 + 0.5) - Vec2::new(63.75, 64.)) / scale;
+            if inside_opening(point, Vec2::splat(24.), 4., Rot2::IDENTITY, scale) && pixel[3] != 0 {
+                leaked += 1;
+            }
+        }
+        let x = 64 - 24 * scale as u32;
+        println!("scale={scale} opening pixels with coverage={leaked} alpha at ({x},64) full={} cropped={}", full.get_pixel(x,64)[3], cropped.get_pixel(x,64)[3]);
+        if require_empty_opening || scale == 1. {
+            assert_eq!(leaked, 0, "fully inside the opening at {scale}x");
+        }
     }
 }

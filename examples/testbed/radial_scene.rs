@@ -270,48 +270,43 @@ pub(super) fn configure(node: &mut Node, bg: &mut BackgroundGradient, mode: Mode
         unreachable!()
     };
     let circle = matches!(g.shape, RadialGradientShape::Circle(_));
-    if matches!(mode, Original | Contact | Smaller | Collapsed) {
-        let (width, height) = resize_dimensions(circle, mode);
-        node.left = px(0);
-        node.width = px(width);
-        node.height = px(height);
-        let radius = if mode == Collapsed {
-            percent(0)
-        } else {
-            percent(50)
-        };
-        g.shape = if circle {
-            RadialGradientShape::Circle(radius)
-        } else {
-            RadialGradientShape::Ellipse(radius, radius)
-        };
-        g.position = UiPosition::CENTER;
-        g.focal_offset = UiPosition::CENTER.at_px(24., -18.);
-        return;
-    }
+    let center = UiPosition::CENTER;
+    let shifted = center.at_px(20., 0.);
+    let offset = center.at_px(-20., -10.);
+    let responsive = center.at_percent(25., 0.);
+    let (width, position, focal_offset) = match mode {
+        Centered => (240., center, center),
+        Shifted => (240., shifted, center),
+        Offset => (240., center, offset),
+        ShiftedOffset => (240., shifted, offset),
+        Wide => (200., center, responsive),
+        Narrow => (160., center, responsive),
+        Original | Contact | Smaller | Collapsed => {
+            let (width, height) = resize_dimensions(circle, mode);
+            node.left = px(0);
+            node.width = px(width);
+            node.height = px(height);
+            let radius = percent(if mode == Collapsed { 0 } else { 50 });
+            g.shape = if circle {
+                RadialGradientShape::Circle(radius)
+            } else {
+                RadialGradientShape::Ellipse(radius, radius)
+            };
+            g.position = center;
+            g.focal_offset = center.at_px(24., -18.);
+            return;
+        }
+    };
+    node.left = px((240. - width) / 2.);
+    node.width = px(width);
     node.height = px(240);
     g.shape = if circle {
         RadialGradientShape::Circle(px(60))
     } else {
         RadialGradientShape::Ellipse(px(80), px(40))
     };
-    let width = match mode {
-        Wide => 200.,
-        Narrow => 160.,
-        _ => 240.,
-    };
-    node.left = px((240. - width) / 2.);
-    node.width = px(width);
-    g.position = if matches!(mode, Shifted | ShiftedOffset) {
-        UiPosition::CENTER.at_px(20., 0.)
-    } else {
-        UiPosition::CENTER
-    };
-    g.focal_offset = match mode {
-        Offset | ShiftedOffset => UiPosition::CENTER.at_px(-20., -10.),
-        Wide | Narrow => UiPosition::CENTER.at_percent(25., 0.),
-        _ => default(),
-    };
+    g.position = position;
+    g.focal_offset = focal_offset;
 }
 
 pub(super) fn resize_dimensions(circle: bool, mode: Mode) -> (i32, i32) {

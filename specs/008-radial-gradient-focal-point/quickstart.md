@@ -162,6 +162,8 @@ BEVY_RADIAL_FOCUS_CHECK=1 BEVY_RADIAL_STAGE=review/native cargo run --example te
 cargo test --example testbed_ui radial_focus::lighting_references -- --exact --ignored --nocapture
 cargo test --example testbed_ui radial_focus::exact_stop_opacity -- --exact --ignored --nocapture
 cargo test --example testbed_ui radial_focus::nested_clip_edges -- --exact --ignored --nocapture
+cargo test --example testbed_ui radial_focus::touching_clip_edges -- --exact --ignored --nocapture
+cargo test --example testbed_ui radial_focus::magnified_border_clip_parity -- --exact --ignored --nocapture
 cargo test --example testbed_ui radial_focus::mdn_reference -- --exact --ignored --nocapture
 cargo test --example testbed_ui radial_focus::all_gradient_pipelines -- --exact --ignored --nocapture
 BEVY_RADIAL_BASELINE=after cargo test --example testbed_ui radial_focus::baseline_equivalence -- --exact --ignored --nocapture
@@ -181,3 +183,15 @@ The separate contour capture uses coincident white and black stops at 100%. For 
 
 
 The full story checks 40 border comparisons at each scale. In addition to the scaled and ordinary crops, it tests a redundant fractional ancestor, one and two identical white stops, and 13 fractional or rotated transforms with antialiasing both on and off. The separate nested_clip_edges test intersects two 100-unit square clips rotated 45° apart over a 160 × 160 gradient. Compare every pixel center to the analytic octagon. All eight edges must contribute.
+
+## Boundary and capacity regressions
+
+In `touching_clip_edges`, the shared edge passes through x = 64.5. Require zero painted pixels at contact and with a one-unit gap. For a one-unit overlap only column 63 may be painted, for exactly 128 pixels. The CPU tests also cover an oblique line intersection and reflected boundary ownership.
+
+Run `cargo test -p bevy_ui_render --lib gradient::clip` for dimension rounding, the 2²⁴ address boundary, rollback and frame recovery. These checks inject small limits and use arithmetic at the upper boundary. They do not allocate a 256 MiB device texture.
+
+The opening check transforms all four pixel corners back into border-local coordinates. If all four corners lie in the convex opening, the entire pixel lies there. At 15° the straight-edge test distinguishes 0.65 pixels of clearance from 0.55. The magnified parity check compares every retained pixel against the unclipped reference at 1× and 2× UI transform scale and requires zero contribution beyond the parent crop.
+
+### Separate shared UI antialiasing regression
+
+Run `cargo test --example testbed_ui radial_focus::magnified_border_opening -- --exact --ignored --nocapture` separately. This strict check expects zero alpha throughout the opening of a 64-unit rounded border translated by −0.25 units. At 2× UI magnification it currently fails even without ancestor clipping. The parity check above must not be used as evidence that the underlying smoothing issue is fixed. See [the reproduction](research.md#shared-ui-border-antialiasing).
