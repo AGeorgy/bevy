@@ -1,3 +1,5 @@
+mod clip;
+
 use core::{
     f32::consts::{FRAC_PI_2, TAU},
     hash::Hash,
@@ -70,8 +72,8 @@ impl Plugin for GradientPlugin {
 
 #[derive(Component)]
 pub struct GradientBatch {
-    pub range: Range<u32>,
     scissor: Option<Rect>,
+    pub range: Range<u32>,
 }
 
 #[derive(Resource)]
@@ -79,6 +81,7 @@ pub struct GradientMeta {
     vertices: RawBufferVec<UiGradientVertex>,
     indices: RawBufferVec<u32>,
     view_bind_group: Option<BindGroup>,
+    clip_edges: clip::ClipEdges,
 }
 
 impl Default for GradientMeta {
@@ -87,6 +90,7 @@ impl Default for GradientMeta {
             vertices: RawBufferVec::new(BufferUsages::VERTEX),
             indices: RawBufferVec::new(BufferUsages::INDEX),
             view_bind_group: None,
+            clip_edges: default(),
         }
     }
 }
@@ -100,9 +104,12 @@ pub struct GradientPipeline {
 pub fn init_gradient_pipeline(mut commands: Commands, asset_server: Res<AssetServer>) {
     let view_layout = BindGroupLayoutDescriptor::new(
         "ui_gradient_view_layout",
-        &BindGroupLayoutEntries::single(
+        &BindGroupLayoutEntries::sequential(
             ShaderStages::VERTEX_FRAGMENT,
-            uniform_buffer::<ViewUniform>(true),
+            (
+                uniform_buffer::<ViewUniform>(true),
+                binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
+            ),
         ),
     );
 
@@ -213,9 +220,14 @@ fn radial_payload(center: Vec2, size: Vec2, offset: Vec2, transform: Affine2) ->
     // Keep interior requests unchanged even within half a pixel of the rim.
     let delta = offset.as_dvec2();
     let radii = size.as_dvec2();
-    let distance_squared = (delta / radii).length_squared();
-    let mut start = if distance_squared >= 1. {
-        let rim = delta / distance_squared.sqrt();
+    // Compare in a common scale before division. Dividing each axis first
+    // can round an exact rim point like (9, 40) on radius 41 inward.
+    let scale = Vec2::new(size.y, size.x).as_dvec2();
+    let radius = radii.x * radii.y;
+    let radius_squared = radius * radius;
+    let distance_squared = (delta * scale).length_squared();
+    let mut start = if distance_squared >= radius_squared {
+        let rim = delta * (radius / distance_squared.sqrt());
         let length = transform.transform_vector2(rim.as_vec2()).length();
         if !length.is_finite() || length <= 0. {
             return centered;
@@ -231,9 +243,11 @@ fn radial_payload(center: Vec2, size: Vec2, offset: Vec2, transform: Affine2) ->
     }
     // Rounding the absolute position can put an interior request on the rim.
     // Move one representable step toward the center in that case only.
-    let normalized = |p: Vec2| (p.as_dvec2() - center.as_dvec2()) / radii;
-    let mut f = normalized(start);
-    let mut a = 1. - f.length_squared();
+    let coefficient = |p: Vec2| {
+        let offset = p.as_dvec2() - center.as_dvec2();
+        (radius_squared - (offset * scale).length_squared()) / radius_squared
+    };
+    let mut a = coefficient(start);
     if a <= 0. {
         for axis in 0..2 {
             if start[axis] > center[axis] {
@@ -242,8 +256,7 @@ fn radial_payload(center: Vec2, size: Vec2, offset: Vec2, transform: Affine2) ->
                 start[axis] = start[axis].next_up();
             }
         }
-        f = normalized(start);
-        a = 1. - f.length_squared();
+        a = coefficient(start);
         if a <= 0. || start == center {
             return centered;
         }
@@ -251,7 +264,7 @@ fn radial_payload(center: Vec2, size: Vec2, offset: Vec2, transform: Affine2) ->
     RadialPayload {
         start,
         dir: Vec2::new(ratio, a as f32),
-        focus: f.as_vec2(),
+        focus: ((start.as_dvec2() - center.as_dvec2()) / radii).as_vec2(),
     }
 }
 
@@ -587,7 +600,7 @@ impl UiGradientVertex {
         VertexBufferLayout::from_vertex_formats(
             VertexStepMode::Vertex,
             vec![
-                // position
+                // Position.xy and one-based clip edge index (zero for no clip).
                 VertexFormat::Float32x3,
                 // normalized focal offset
                 VertexFormat::Float32x2,
@@ -665,25 +678,25 @@ fn convert_color_to_space(color: LinearRgba, space: InterpolationColorSpace) -> 
     }
 }
 
-// Keep the original triangles for pixel-aligned clips. Re-triangulating a rotated
-// quad slightly changes the interpolated local position at rounded border edges.
-fn axis_aligned_clip(clip: &CalculatedClip) -> Option<Rect> {
-    let mut intersection = Rect {
-        min: Vec2::NEG_INFINITY,
-        max: Vec2::INFINITY,
-    };
-    for region in clip.rects()? {
-        let map = region.world_to_clip_local;
-        if map.matrix2 != bevy_math::Mat2::IDENTITY {
-            return None;
-        }
-        intersection = intersection.intersect(Rect {
-            min: region.rect.min - map.translation,
-            max: region.rect.max - map.translation,
+// A scissor is only a coarse overdraw optimization. Round outward and
+// leave coverage to the fragment shader, including fractional edge pixels.
+fn coarse_scissor(clip: &CalculatedClip, positions: [Vec2; 4]) -> Option<Rect> {
+    let points = clip_polygon(Some(clip), &positions.map(|p| (p, ())), |_, _, _| ());
+    let first = points.first()?.0;
+    let bounds = points
+        .iter()
+        .fold(Rect::from_corners(first, first), |r, (p, _)| {
+            r.union_point(*p)
         });
-    }
-    (intersection.min.round() == intersection.min && intersection.max.round() == intersection.max)
-        .then_some(intersection)
+    let rect = Rect {
+        min: bounds.min.floor(),
+        max: bounds.max.ceil(),
+    };
+    let area = (positions[1] - positions[0])
+        .perp_dot(positions[3] - positions[0])
+        .abs();
+    // Avoid two render state changes unless the scissor removes at least half the work.
+    (rect.area() * 2. < area).then_some(rect)
 }
 
 fn viewport_scissor(rect: Rect, viewport: UVec4) -> [u32; 4] {
@@ -719,12 +732,7 @@ pub fn prepare_gradient(
 
         ui_meta.vertices.clear();
         ui_meta.indices.clear();
-        ui_meta.view_bind_group = Some(render_device.create_bind_group(
-            "gradient_view_bind_group",
-            &pipeline_cache.get_bind_group_layout(&gradients_pipeline.view_layout),
-            &BindGroupEntries::single(view_binding),
-        ));
-
+        ui_meta.clip_edges.clear();
         // Buffer indexes
         let mut vertices_index = 0;
         let mut indices_index = 0;
@@ -884,25 +892,26 @@ pub fn prepare_gradient(
 
                     flags |= g_flags;
 
-                    let matrix = geometry.transform.matrix2;
-                    let scissor = geometry
-                        .clip
-                        .as_ref()
-                        .filter(|_| {
-                            g_flags == shader_flags::RADIAL
-                                && (matrix.x_axis.y != 0. || matrix.y_axis.x != 0.)
-                        })
-                        .and_then(axis_aligned_clip)
-                        .filter(|rect| !positions.iter().all(|p| rect.contains(*p)));
-                    if scissor.is_some_and(|rect| rect.is_empty()) {
-                        continue;
-                    }
-                    let vertices = clip_polygon(
-                        if scissor.is_some() {
+                    let radial = g_flags == shader_flags::RADIAL;
+                    let (edge_start, scissor) = if radial && let Some(clip) = &geometry.clip {
+                        let Some(start) =
+                            ui_meta
+                                .clip_edges
+                                .append(clip, geometry.transform, rect_size * 0.5)
+                        else {
+                            continue;
+                        };
+                        let scissor = if start == 0 {
                             None
                         } else {
-                            geometry.clip.as_ref()
-                        },
+                            coarse_scissor(clip, positions)
+                        };
+                        (start, scissor)
+                    } else {
+                        (0, None)
+                    };
+                    let vertices = clip_polygon(
+                        if radial { None } else { geometry.clip.as_ref() },
                         &[
                             (positions[0], corner_points[0]),
                             (positions[1], corner_points[1]),
@@ -943,7 +952,7 @@ pub fn prepare_gradient(
 
                         for &(position, point) in &vertices {
                             ui_meta.vertices.push(UiGradientVertex {
-                                position: position.extend(0.).into(),
+                                position: position.extend(edge_start as f32).into(),
                                 focal_offset,
                                 flags: stop_flags,
                                 radius: uinode.border_radius.into(),
@@ -991,6 +1000,13 @@ pub fn prepare_gradient(
                 }
             }
         }
+        let edge_view = ui_meta.clip_edges.upload(&render_device, &render_queue);
+        ui_meta.view_bind_group = Some(render_device.create_bind_group(
+            "gradient_view_bind_group",
+            &pipeline_cache.get_bind_group_layout(&gradients_pipeline.view_layout),
+            &BindGroupEntries::sequential((view_binding, &edge_view)),
+        ));
+
         ui_meta.vertices.write_buffer(&render_device, &render_queue);
         ui_meta.indices.write_buffer(&render_device, &render_queue);
         *previous_len = batches.len();
@@ -1198,23 +1214,30 @@ mod radial_gradient_tests {
     }
 
     #[test]
-    fn nested_scissor_preserves_viewport_and_falls_back_for_rotation() {
+    fn coarse_bounds_round_outward_and_respect_the_viewport() {
         let mut clip = CalculatedClip::default();
-        clip.push_rect(Rect::new(-8., -10., 80., 90.), Affine2::IDENTITY);
-        clip.push_rect(
-            Rect::new(-5., 0., 100., 40.),
-            Affine2::from_translation(Vec2::new(-10., -4.)),
-        );
-        let viewport = UVec4::new(40, 20, 60, 30);
+        clip.push_rect(Rect::new(0.25, 4.5, 6.25, 50.1), Affine2::IDENTITY);
+        let positions = [Vec2::ZERO, Vec2::X * 80., Vec2::splat(80.), Vec2::Y * 80.];
+        let bounds = coarse_scissor(&clip, positions).unwrap();
+        assert_eq!(bounds, Rect::new(0., 4., 7., 51.));
         assert_eq!(
-            viewport_scissor(axis_aligned_clip(&clip).unwrap(), viewport),
-            [45, 24, 55, 26]
+            viewport_scissor(bounds, UVec4::new(40, 20, 60, 30)),
+            [40, 24, 7, 26]
         );
-        clip.push_rect(Rect::new(0., 0., 40., 40.), Affine2::from_angle(0.1));
-        assert!(axis_aligned_clip(&clip).is_none());
-        let mut fractional = CalculatedClip::default();
-        fractional.push_rect(Rect::new(0.25, 0., 40., 40.), Affine2::IDENTITY);
-        assert!(axis_aligned_clip(&fractional).is_none());
+    }
+
+    #[test]
+    fn exact_rim_and_adjacent_interior_focus() {
+        for x_scale in [1., 2.] {
+            let size = Vec2::new(41. * x_scale, 41.);
+            let rim = Vec2::new(9. * x_scale, 40.);
+            let payload = |offset| radial_payload(Vec2::ZERO, size, offset, Affine2::IDENTITY);
+            let inside = Vec2::new(rim.x, rim.y.next_down());
+            assert_eq!(payload(inside).start, inside);
+            assert!(payload(rim)
+                .start
+                .abs_diff_eq(rim - rim.normalize() * 0.5, 1e-5));
+        }
     }
 
     #[test]

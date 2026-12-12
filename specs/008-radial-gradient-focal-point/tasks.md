@@ -92,9 +92,9 @@ IDs are sequential. [P] marks work on separate files that can overlap within the
 - [X] T032 [P] Run candidate-only native checks (use after mode, never regenerate the before set) in `specs/008-radial-gradient-focal-point/quickstart.md`, verify the targeted tests actually ran, and check formatting and the three existing examples. Include `cargo test --example radial_gradient` for the public example from T038. Record failures and reruns.
 - [X] T033 [P] Run both Wasm checks and both browser smoke cases for `examples/testbed/ui.rs` per [web compatibility](quickstart.md#web-compatibility). Archive backend identity, shader diagnostics and captures under `target/focal/web/`. Leave unavailable backends open.
 - [X] T034 [P] Review `crates/bevy_ui/src/gradients.rs` public documentation and `_release-content/migration-guides/radial_gradient_focal_point.md` against the approved contract and six example literals. Record any migration gaps.
-- [X] T035 Compare centered and offset workloads with T002 under `target/focal/performance/` using the [repeat and escalation rule](quickstart.md#performance-comparison). Record timing and structural deltas, justify offset cost and hold acceptance for unresolved regressions.
+- [ ] T035 Compare centered and offset workloads with T002 under `target/focal/performance/` using the [repeat and escalation rule](quickstart.md#performance-comparison). Record timing and structural deltas, justify offset cost and hold acceptance for unresolved regressions.
 - [X] T036 Obtain independent standards and specification reviews against `.specify/memory/constitution.md` and `specs/008-radial-gradient-focal-point/spec.md`. Resolve findings with failing checks and passing reruns as applicable. Keep unverified visual or performance evidence open.
-- [X] T037 Reconcile FR-001–006 and SC-001–005 with the recorded results in `specs/008-radial-gradient-focal-point/tasks.md`. Update `specs/008-radial-gradient-focal-point/quickstart.md` with final reproducible commands. Close only verified outcomes.
+- [ ] T037 Reconcile FR-001–006 and SC-001–005 with the recorded results in `specs/008-radial-gradient-focal-point/tasks.md`. Update `specs/008-radial-gradient-focal-point/quickstart.md` with final reproducible commands. Close only verified outcomes.
 
 - [X] T038 Add the public `examples/ui/styling/radial_gradient.rs` example and register it in `Cargo.toml` and `examples/README.md`. Show a centered reference beside a mouse-controlled highlight for both a circle and an ellipse. Explain the controls on screen. Write failing tests for center-relative pointer offsets and reset, then implement and rerun them. Run `cargo run --example radial_gradient` in macOS debug and record visual evidence that the outlines stay fixed and reset restores the default centered appearance. Preserve both existing gradient examples as regression references.
 
@@ -220,3 +220,59 @@ Two reviewers checked the feature against the shared Spec Kit base through 92fa0
 | SC-003 | Ten original-scene and control comparisons in `target/focal/after/alpha-4/` covered 9,216,000 pixel comparisons. All RGBA differences were zero. |
 
 T037 closed on 2026-12-12. FR-001–006 and SC-001–005 are covered by the results above. The corrected per-scale reports and original unmarked images are under `target/focal/review/final-masks/`. The quickstart includes the separate web builds, scene controls, exact-stop regression and large unmarked comparison. Browser smoke results apply to the tested Chromium backends. The physical mouse and release timing were outside this verification pass.
+
+## Whole-feature review follow-up
+
+Native macOS debug, Metal, Rust 1.97.1. The original acceptance limits still apply.
+
+| Finding | Regression evidence and resolution |
+| --- | --- |
+| F1 | The radius-41 test failed to inset (9, 40). Comparing squared distances before division now preserves the half-pixel inset on the circle and stretched ellipse while leaving the adjacent interior value unchanged. All 16 renderer tests passed. |
+| F2 | A sample at 30 with stops at −100, the float immediately below 30, and 60 produced alpha 192. Comparing the distance against the interval end directly gave 128. Exact centered and displaced samples stayed at 128. |
+| F3 | A fully enclosing scaled ancestor disabled the pixel-aligned crop. Across 18 border cases, the red run in `target/focal/review/fixes-red/` had 11 retained mismatches including a missing opaque pixel at 2×. Skipping transformed clips that contain the entire quad reduced mismatches to zero with zero spill and zero mask errors. Effective rotated and fractional cuts still use polygon clipping. |
+| S1 | Ran the corrected quickstart command against the RadialFocus testbed. Both scales passed under `target/focal/review/native/`. |
+| S2 | The migration guide and contract explain the single blend at translucent stops, including centered gradients. The GPU regression covers both default and displaced focus. |
+| S3 | Baseline, story, editor and lighting captures share camera target and clear-color setup. |
+| S4 | Geometry checks use typed measurements and serialize the existing report fields. All 18 story files matched `target/focal/review/final-masks/` byte for byte. |
+
+Ten comparisons in `target/focal/after/alpha-5/` found zero RGBA differences across 9,216,000 pixels. The MDN editor checks, 22 pipeline combinations and 4× lighting capture passed. The example tests, gradient UI test, serialization and reflection tests, four example checks, nightly formatting and whitespace checks passed. This follow-up did not repeat browser or performance runs.
+
+## Second whole-feature review follow-up
+
+Native macOS debug, Metal, Rust 1.97.1. The identifiers below refer to the second review.
+
+| Finding | Failure and verification |
+| --- | --- |
+| F1 | The new scaled-scissor unit test returned no rectangle. The permanent 55-unit scaled crop reproduced eight retained mismatches at 2× in `target/focal/review/scaled-red/`, including alpha 255 falling to zero at (186, 279). Mapping both endpoints back to world coordinates before intersection passed the nonuniform, reflected, nested and fractional cases. All 26 border cases in `target/focal/review/scaled-green/` had zero retained mismatches, mask errors or spill. All eight scaled comparisons matched exactly. |
+| F2 | The previous opacity-only check accepted a misplaced highlight. The new negative test rejects centered, mirrored and missing-transition samples. On Metal the near-rim peaks were (−0.5, −38.5) and (−0.5, −77.5) in physical pixels relative to the center at 1× and 2×. All six short-side pixel samples matched the independent ray reference exactly, with no holes. See `target/focal/logs/scaled-green.log`. |
+| S1 | Shared screenshot requests and polling preserve baseline metadata collection on the requested frame. |
+| S2 | ReferenceScene enumerates the two examples and the control with stable filenames. |
+| S3 | StoryCapture groups the target, scale and report directory. All 16 story files outside the two expanded border reports matched the previous native run byte for byte. |
+
+All 17 renderer and seven ordinary testbed tests passed. The ten comparisons in `target/focal/after/alpha-6/` covered 9,216,000 pixels with zero channel differences. The MDN editor checks, all 22 pipelines, lighting capture and three opacity samples passed, along with authoring, example, serialization, reflection, formatting and whitespace checks. Browser and performance checks were not repeated.
+
+## Third review — clipping investigation
+
+The [full-quad experiment](research.md#full-quad-clipping-experiment--2026-12-12) reopened FR-006 and SC-005. The approved per-draw edge list below supersedes the earlier scissor workaround.
+
+- [X] S1 and S2 — Centralize RGBA conversion in StoryCapture and name the clip geometry in the border checks. Seven ordinary testbed tests and nightly formatting passed. All 18 files in `target/focal/review/capture-cleanup/` matched `scaled-green/` byte for byte.
+- [X] F1 — Enclosing fractional ancestors contribute no cutting edges. The retained pixel at (186, 279) survived the aligned crop at 2×.
+- [X] F2 — Keep single-stop radial fills on the radial coverage path. One and two white stops both match their full borders.
+- [X] F3 — Preserve full radial quads and evaluate ancestor half-planes in local coordinates. The permanent comparator exercises 13 transformed cuts with both hard and smoothed edges per scale.
+
+### Per-draw clipping verification
+
+- The expanded story failed before the change. The 80 cases in `target/focal/review/edges-red/` had 19 failed comparisons and 25 retained-pixel mismatches, including complete opacity loss. All 80 passed in `target/focal/review/edges-bounded/` with zero retained channel differences, spill or mask errors at 1× and 2×. The same run exercised first reveal, placement, resize and stop progression.
+- The eight-edge Metal test checked all 25,600 pixel centers against an analytic octagon. The CPU test compared 32 planes under reflection and nonuniform scale with ancestor membership. All 18 renderer tests, including the viewport scissor check, and seven ordinary testbed tests passed.
+- Ten comparisons in `target/focal/after/alpha-8/` found zero RGBA differences across 9,216,000 pixels. The MDN editor checks, 22 pipeline combinations, lighting capture and three opacity samples passed. Authoring, example, serialization, reflection and formatting checks passed.
+- Headless Chromium 151.0.7922.34 on macOS used ANGLE Metal WebGL2 and Apple Metal WebGPU. Both produced identical scene captures with 2,583 painted crop pixels, zero retained differences and zero spill. The full view added 3,183 right-side pixels, hiding cleared both sides, and restoration matched the original crop. The optional asset metadata requests returned 404 as in the earlier runs. No shader or pipeline failures occurred. These are browser smoke checks. The expanded 80-case matrix and nested test ran on Metal. Evidence under `target/focal/edges/{webgl2,webgpu}/`.
+
+### Clipping cost and T035 recheck
+
+The [edge-list comparison](research.md#per-draw-edge-list--follow-up) includes unclipped, aligned, fractional, rotated and overdraw workloads. The conservative scissor reduced the narrow-opening median by 0.56 ms against the unbounded list. It preserved every byte in the 18 story files. All regular gradient configurations retain 148 bytes per vertex and 15 attributes. The shared texture is an additional binding.
+
+The 64-circle timing check used the original 120 warm-up frames and 600 measured frames per run. Five-run median and p95 in milliseconds were 12.493 / 13.573 centered, 12.459 / 13.645 centered repeat and 12.513 / 13.638 displaced. Both centered passes exceeded the historical 11.832 / 13.001 upper bounds. See `target/focal/after/performance-2/`, `performance-3/` and `performance-offset-1/` in the same directory.
+
+Five fresh pairs alternated the order of the original UI and renderer from `0a077b635` and the bounded edge-list implementation. Both used the same original 64-circle harness and lockfile, Rust 1.97.1 and Apple M1 Pro Metal, in separate debug executables. All ten runs matched the original structure. The original median itself increased to 12.472 ms. The candidate median was 12.560 ms, 0.007 ms above the slowest original median (12.553 ms). The candidate was slower in all five pairs, with a median paired difference of +0.084 ms (about 0.7%). Median p95 was 13.587 ms against 13.831 ms for the original, within the original upper bound of 16.298 ms. This measures the whole feature against the original. It does not isolate a single component or predict release cost. See `target/focal/logs/edges-pairs.log` and the raw reports in `target/focal/edges/paired-*/`.
+
+T035 and final T037 acceptance are open pending explicit disposition of the repeated timing exceedance for this renderer. The prior acceptance remains historical.

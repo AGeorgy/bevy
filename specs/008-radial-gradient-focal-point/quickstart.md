@@ -158,10 +158,10 @@ On macOS debug, run from the repository root with the baseline toolchain. Choose
 cargo run --example radial_gradient
 cargo run --example testbed_ui -- RadialFocus
 cargo run --example testbed_ui -- RadialFocusEditor
-BEVY_RADIAL_FOCUS_CHECK=1 BEVY_RADIAL_STAGE=review/native cargo run --example radial_gradient
-cargo run --example testbed_ui -- RadialFocus
+BEVY_RADIAL_FOCUS_CHECK=1 BEVY_RADIAL_STAGE=review/native cargo run --example testbed_ui -- RadialFocus
 cargo test --example testbed_ui radial_focus::lighting_references -- --exact --ignored --nocapture
 cargo test --example testbed_ui radial_focus::exact_stop_opacity -- --exact --ignored --nocapture
+cargo test --example testbed_ui radial_focus::nested_clip_edges -- --exact --ignored --nocapture
 cargo test --example testbed_ui radial_focus::mdn_reference -- --exact --ignored --nocapture
 cargo test --example testbed_ui radial_focus::all_gradient_pipelines -- --exact --ignored --nocapture
 BEVY_RADIAL_BASELINE=after cargo test --example testbed_ui radial_focus::baseline_equivalence -- --exact --ignored --nocapture
@@ -171,4 +171,13 @@ In RadialFocus, keys 1–6 select zero, shifted center, fixed offset, shifted ce
 
 For a larger unmarked comparison, the lighting_references test reuses the scene’s displaced circle and ellipse at 4× and writes `target/focal/review/lighting.png`.
 
-The exact-stop regression places a 121 × 121 node at the target origin with radius 60 and focal displacement (+30, 0). Pixel (105, 60) samples the midpoint. Require alpha 128 ± 1. The separate contour capture uses coincident white and black stops at 100%. For each scale the comparator writes `contours-*.png`, `measurements-*.json` and `border-*.json` alongside the ordinary captures. The independent mask checks the transformed rounded band and opening, plus ancestor visibility, with separate counts for channel failures, spill and geometric coverage errors. Inspect the first offending coordinate on failure.
+The exact-stop regression places a 121 × 121 node at the target origin with radius 60 and focal displacement (+30, 0). Pixel (105, 60) samples the midpoint. A centered copy samples the same stop at (218, 60). At (105, 188) the distance is 30 and the middle stop is one representable step below 30, with a first stop at −100. Require alpha 128 ± 1 in all three cases.
+
+For the ellipse with focus at (0, −39), require an opaque tile and a peak within one physical pixel per axis of the focus. Check both pixel columns straddling the vertical axis between the top rim and the focus. Compare their colors with the ray intersection at each pixel center, allowing one step per channel. The testbed logs these samples under `near rim`.
+
+Compare the rotated border with an ordinary 110-unit crop and a 55-unit crop under 2× scale. A child cancels the scale so both crops cover the same area. Exercise centered and displaced gradients with antialiasing on and off at both display scales. Require the same retained pixels as the full border under SC-005.
+
+The separate contour capture uses coincident white and black stops at 100%. For each scale the comparator writes `contours-*.png`, `measurements-*.json` and `border-*.json` alongside the ordinary captures. The independent mask checks the transformed rounded band and opening, plus ancestor visibility, with separate counts for channel failures, spill and geometric coverage errors. Inspect the first offending coordinate on failure.
+
+
+The full story checks 40 border comparisons at each scale. In addition to the scaled and ordinary crops, it tests a redundant fractional ancestor, one and two identical white stops, and 13 fractional or rotated transforms with antialiasing both on and off. The separate nested_clip_edges test intersects two 100-unit square clips rotated 45° apart over a 160 × 160 gradient. Compare every pixel center to the analytic octagon. All eight edges must contribute.

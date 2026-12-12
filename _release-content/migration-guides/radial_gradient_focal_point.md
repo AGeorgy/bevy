@@ -17,4 +17,6 @@ let gradient = RadialGradient {
 
 This places the focus 20 logical pixels to the right of the gradient center. To restore automatic centering, set the offset to `UiPosition::CENTER`. Percentage offsets use the full node dimensions.
 
+Radial gradients now blend a shared color stop only once. This can make pixels at or immediately past a translucent stop less opaque, even with the default centered focus. For example, a 50% opaque stop over a transparent background now yields 50% opacity where overlapping intervals previously produced about 75%.
+
 Old named data and reflected structures without the field default to zero displacement. Check positional binary formats separately before migrating saved gradients. Older readers may reject the additional field.

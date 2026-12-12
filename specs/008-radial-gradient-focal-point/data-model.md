@@ -34,7 +34,13 @@ The slot names below correspond to `UiGradientVertex.focal_offset` (formerly UV)
 | g_dir.x | Existing ratio rx / ry with existing zero-height guard | rx / ry |
 | g_dir.y | Zero sentinel | Positive a = 1 − dot(f,f) |
 
-Rename the unused UV field consistently in Rust and WESL. Emit the focal payload identically for every clipped vertex and stop segment. Interpolate only the local point with the clipped positions. Keep the point for border and background coverage. Linear and conic use zero focal offset and unchanged start/direction semantics. Interpret the sentinel only inside the radial branch. Check 148 bytes per regular vertex and 15 attributes.
+Rename the unused UV field consistently in Rust and WESL. Emit the focal payload identically for every original corner and stop segment. Interpolate the local point across the original triangles. Keep the point for border and background coverage. Linear and conic use zero focal offset and unchanged start/direction semantics. Interpret the sentinel only inside the radial branch. Check 148 bytes per regular vertex and 15 attributes.
+
+## Radial clipping
+
+Compose each ancestor’s world-to-clip map with the node transform. Each row maps a local sample to one coordinate in the ancestor. The row’s absolute coefficients dotted with the node half-size give the maximum displacement on that axis. Discard fully excluded nodes and omit edges that contain the entire quad. Each remaining inward-facing edge accepts a local point P when `dot(normal, P) + bias >= 0`.
+
+Each RGBA32Float texel holds the normal, bias and an end marker. The frame shares a growable texture across draws. A flat, one-based list index travels through the spare z component of the existing position attribute. Zero bypasses edge reads. The vertex shader still projects with z = 0. Read successive texels until the first exclusion or the list terminator. This allows nested rectangles to contribute more than four edges without increasing the vertex stride. The total edge table is limited by texture dimensions and exact integer addressing through f32.
 
 ## Distance contract
 

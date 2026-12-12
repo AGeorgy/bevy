@@ -44,7 +44,10 @@ fn enabled(flags: u32, mask: u32) -> bool {
 
 @group(0) @binding(0) var<uniform> view: View;
 
+@group(0) @binding(1) var clip_edges: texture_2d<f32>;
+
 struct GradientVertexOutput {
+    @location(14) @interpolate(flat) edge_start: u32,
     @location(0) @interpolate(flat) focal_offset: vec2<f32>,
     @location(1) @interpolate(flat) size: vec2<f32>,
     @location(2) @interpolate(flat) flags: u32,
@@ -87,7 +90,8 @@ fn vertex(
     @location(14) @interpolate(flat) hint: f32
 ) -> GradientVertexOutput {
     var out: GradientVertexOutput;
-    out.position = view.clip_from_world * vec4(vertex_position, 1.0);
+    out.position = view.clip_from_world * vec4(vertex_position.xy, 0., 1.);
+    out.edge_start = u32(vertex_position.z);
     out.focal_offset = focal_offset;
     out.size = size;
     out.flags = flags;
@@ -108,6 +112,22 @@ fn vertex(
 
 @fragment
 fn fragment(in: GradientVertexOutput) -> @location(0) vec4<f32> {
+    // Each draw shares one local-space edge list across its stop intervals.
+    if in.edge_start != 0u {
+        let dimensions = textureDimensions(clip_edges, 0);
+        var index = in.edge_start - 1u;
+        while index < dimensions.x * dimensions.y {
+            let coords = vec2<i32>(i32(index % dimensions.x), i32(index / dimensions.x));
+            let edge = textureLoad(clip_edges, coords, 0);
+            if dot(edge.xy, in.point) + edge.z < 0. {
+                return vec4(0.);
+            }
+            if edge.w != 0. {
+                break;
+            }
+            index += 1u;
+        }
+    }
     var g_distance: f32;
     if enabled(in.flags, RADIAL) {
         let d = (in.point - in.g_start) * vec2(1., in.dir.x);
@@ -254,8 +274,9 @@ fn interpolate_gradient(
     }
 
     // Each stop interval is a separate alpha-blended draw. At a shared
-    // radial stop only the following interval owns the endpoint.
-    if enabled(flags, RADIAL) && distance == end_distance && !enabled(flags, FILL_END) {
+    // radial stop only the following interval owns the endpoint. Compare
+    // distances directly since t can round to 1 even beyond the interval.
+    if enabled(flags, RADIAL) && distance >= end_distance && !enabled(flags, FILL_END) {
         return vec4(0.);
     }
 

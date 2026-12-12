@@ -43,3 +43,42 @@ The [specification](spec.md) selects interior focus with automatic centering and
 [AmanithVG’s radial gradient tutorial](https://www.amanithvg.com/docs/tut/003-radial-gradients.html) gives an independent geometric reference. For focal point F and sample X, let B be the forward intersection of the ray FX with the outer circle. The stop fraction is |X − F| / |B − F|, with 0 at F. Normalizing both axes extends the same rule to an ellipse. The shader returns this fraction multiplied by the horizontal radius. The test oracle uses a geometric search instead of the shader’s quadratic. The tutorial’s controls inspired the example handles. Our center drag preserves the authored offset, and the focus drag preserves the center.
 
 [MDN’s center and focal point example](https://developer.mozilla.org/en-US/docs/Web/SVG/Tutorials/SVG_from_scratch/Gradients#center_and_focal_point) uses a 100 × 100 rectangle starting at (10, 10) in a 120 × 120 frame. The gradient’s outer center is (60, 60), its radius is 50, and its focus is (35, 35). The corresponding Bevy displacement is (−25%, −25%) of the rectangle. The reference uses red and blue in sRGB. The comparison concerns gradient geometry and stops, excluding SVG text, stroke and guide marks.
+
+## Full-quad clipping experiment — 2026-12-12
+
+**Status** — Investigation only. The renderer still uses the shared 148-byte, 15-attribute layout. FR-006 and SC-005 remain open for the additional cases below.
+
+Both prototypes preserve the original triangles. The CPU prototype intersects each horizontal line of pixel centers with the ancestor rectangles and groups identical consecutive spans into scissor rectangles. Each group redraws the quad. The shader prototype computes signed distances from each original corner to each ancestor edge that cuts the quad. The fragment shader interpolates those distances and returns transparent black outside any edge. Eligibility is independent of stop count. Both skip irrelevant enclosing edges. The shader prototype uses one extra four-float attribute on every gradient, increasing stride from 148 to 164 bytes. It has a hard experimental limit of four cutting edges across the entire ancestor chain.
+
+**Method** — Apple M1 Pro, Metal, macOS debug, Rust 1.97.1. Offscreen 512 × 512 target, 64 rotated rounded borders with three stops and displaced focus. Each block warms 50 frames and measures 150 app updates including the blocking device wait. These are end-to-end frame times, not GPU timestamps. Each comparison ran prototype, current renderer, current renderer, prototype. The table reports the mean of the two block medians in milliseconds. One CPU comparison overlapped compilation, so treat that comparison as directional. A repeated logger initialization warning occurred between app instances outside timed sections.
+
+| Workload | Current in shader comparison | Shader edges | Current in CPU comparison | CPU strips |
+|---|---:|---:|---:|---:|
+| Unclipped | 13.32 | 13.37 | 13.37 | 15.98 |
+| Aligned | 13.81 | 13.25 | 13.84 | 13.85 |
+| Fractional | 13.27 | 13.31 | 15.16 | 14.30 |
+| Rotated 30° | 13.28 | 13.22 | 14.64 | 52.21 |
+
+**Recommendation** — Reject per-strip redraws. Continue testing independent shader coverage. Before adoption, exercise deeply nested clips with more than four cutting edges, heavy overdraw and both web backends. Compare a separate per-draw edge list with the inline attribute prototype before changing the layout budget. A four-edge limit would be a regression for nested clips. The differences in the shader comparison are too small to establish a speedup or performance equivalence.
+
+Local evidence is under `target/focal/quad/` (prototype sources, workload and visual comparator) and `target/focal/logs/{quad,planes}-blocks.log`. The timing workloads were separate from the image checks.
+
+**Rendering comparison** — At each of 1× and 2×, compare the same 15° rounded border against its full image at identical coordinates. Include the initial crop, ordinary and scaled crops with AA on/off and centered/displaced focus, a redundant parent shifted 0.25 units with an inverse child translation, six fractional translations (0.001, 0.0625, 0.125, 0.25, 0.3, 0.375), seven rotations (1°, 5°, 10°, 12°, 20°, 30°, 45°), and white fills with one or two stops. The extra transforms and solid fills run with AA off. Of 50 cases the current renderer failed eight with ten retained-pixel mismatches, including one at 1×. Both prototypes passed all 50 with zero channel error, spill or mask errors. This comparison excludes the separate hide/reveal checks. Reports are in `target/focal/quad/target/focal/{original,strips,planes}/border-{1,2}.json`.
+
+## Per-draw edge list — follow-up
+
+The accepted direction keeps the quad and stores edges outside the vertex. The renderer composes the node and ancestor transforms on the CPU, skips noncutting edges and evaluates the remaining half-planes against the interpolated local point. A shared, unfiltered RGBA32Float texture supports WebGL2 and WebGPU without a storage buffer or an extra vertex attribute. The texture grows to accommodate the frame's lists. Each edge uses 16 bytes plus any row padding, and each processed fragment reads up to one texel per cutting edge. The zero index bypasses reads. An eight-edge GPU fixture and a 32-edge CPU comparison exercise nesting beyond the inline prototype.
+
+### Clipping cost
+
+Apple M1 Pro, Metal, Rust 1.97.1 macOS debug, 512 × 512 offscreen. Each workload used 64 displaced three-stop radial borders rotated 15°. Ordinary borders measured 56 × 32 with 36 × 64 parents. Fractional parents shifted 0.125 units and rotated parents turned 30°. The overdraw case used 192 × 192 borders under 4 × 64 parents rotated 30°. Each block had 35 warm-up frames and 100 measured updates including a blocking device wait. Values are means of the two block medians in milliseconds. Each workload retained 64 prepared draws, 64 separate batch ranges and one pipeline. Logger reinitialization warnings occurred outside timing between app instances.
+
+| Workload | Previous renderer | Inline prototype | Edge list | Edge list repeat | Edge list with conservative scissor |
+|---|---:|---:|---:|---:|---:|
+| Unclipped | 13.185 | 13.276 | 13.180 | 13.248 | 13.299 |
+| Aligned | 13.811 | 13.335 | 13.264 | 13.279 | 13.442 |
+| Fractional | 13.286 | 13.290 | 13.171 | 13.263 | 13.376 |
+| Rotated | 13.132 | 13.165 | 13.269 | 13.354 | 13.515 |
+| Narrow opening | 13.133 | 13.482 | 14.400 | 14.562 | 14.002 |
+
+The first three columns ran in forward and reverse order. The last two ran in a separate comparison, bounded first and last. The conservative scissor saved 0.56 ms on the narrow opening while ordinary clipped workloads increased by 0.11–0.16 ms against the unbounded list. It keeps overdraw bounded for large hidden regions. The 50% area cutoff is a heuristic. Polygon intersections supply only the outward-rounded bounds. Triangle positions, stop spacing and exact edge coverage remain independent of this optimization. All 18 story files matched the unbounded list byte for byte. The stress case still costs more than the earlier renderer. These short comparisons establish the trade-off on this machine only. See `target/focal/logs/edges-timing.log`, `target/focal/logs/edges-paired.log` and `target/focal/edges/radial_focus.rs`.

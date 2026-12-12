@@ -56,7 +56,8 @@ specs/008-radial-gradient-focal-point/
 crates/bevy_ui/src/gradients.rs                 public field, defaults, docs and tests
 crates/bevy_ui/src/geometry.rs                  existing UiPosition resolution, reused unchanged
 crates/bevy_ui_render/src/gradient.rs           extraction, regular vertices and renderer tests
-crates/bevy_ui_render/src/gradient.wesl         flat payload and distance evaluation
+crates/bevy_ui_render/src/gradient/clip.rs      shared clip texture and local edge equations
+crates/bevy_ui_render/src/gradient.wesl         clip evaluation, flat payload and distance evaluation
 tests/radial_gradient.rs                      root integration tests using existing RON dev dependency
 examples/testbed/ui.rs                          scene registration
 examples/testbed/radial_scene.rs                placement, clipping and resize controls
@@ -93,7 +94,7 @@ Deliver one observable story at a time. Capture baseline images first. Pair each
 | Story | Red-to-green evidence | Acceptance |
 |---|---|---|
 | 1. Circular placement | Resolve offsets once in the shared extraction path. Exercise a nonzero circle, empty and single stops, and neighboring layers. Prove the old distance calculation fails with the new payload before changing it. Include the 125% terminal stop, 0.25 starting hint and translucent midpoint cases from the validation guide. | FR-001–003, SC-001–002. Fixed circle, midpoint color and half-opacity together. |
-| 2. Ellipse and border | Exercise explicit and automatic radii, center-relative anchors, scale, clipped vertices, border masks, each stop segment and linear/conic controls. Compare hidden-focus crops of transformed rounded borders, then change stops, size and offset during complete clipping and compare the first visible frame. Check the regular layout and both antialias modes. | FR-001–003, FR-006, SC-001–003 and SC-005. Four extrema, retained colors, no spill or holes. |
+| 2. Ellipse and border | Exercise explicit and automatic radii, center-relative anchors, scale, nested clip edges, border masks, each stop segment and linear/conic controls. Compare hidden-focus crops of transformed rounded borders, then change stops, size and offset during complete clipping and compare the first visible frame. Check the regular layout and both antialias modes. | FR-001–003, FR-006, SC-001–003 and SC-005. Four extrema, retained colors, no spill or holes. |
 | 3. Compatibility | Reuse Story 1 resolution. Test constructor, default, reset, moving center, percentages, responsive values crossing zero, named RON and reflection. Repair only demonstrated lifecycle or compatibility failures. Compare centered output with both existing examples. | FR-001, FR-004, SC-003. No visible change and at most one step per channel. |
 | 4. Resize | Drive the extraction path through layout changes without editing the request. Check exact contact, strictly interior subpixel offset, exterior ellipse corners, nonuniform transforms, zero axes, invalid input and two recovery cycles. | FR-005, SC-004. Finite focal payload, preserved request and directional inset. |
 
@@ -109,6 +110,6 @@ No constitution exceptions were identified. Phase 1 ends with this design. Imple
 
 ## Implementation decisions from the Metal comparisons
 
-A rotated border under a translated rectangular ancestor clip differed even with a centered gradient and antialiasing disabled. Inverse-transforming the clipped corners did not fix the error. For rotated radial nodes under translated, pixel-aligned clips, keep the full quad and set a viewport-relative scissor for that draw. Restore the viewport afterward. This adds two state changes for an affected draw, with no new shader variant or vertex attribute. Fractional and rotated ancestor clips continue to use polygon clipping. The follow-up verified a fractional translation and a rotated ancestor at 1× and 2×.
+Preserve the original quad for all radial fills, including single-stop borders. Polygon clipping changed interpolation at rounded corners. Scissoring aligned clips fixed only a subset of cases, and redrawing narrow strips made rotated clips expensive. The approved follow-up uses a per-draw edge list in a shared texture. Each radial stop interval references the same list. Fully enclosing edges require no fragment tests. For a cut that would otherwise shade a large hidden region, use the outward-rounded screen bounds of the clipped polygon as an optional scissor. Keep the original triangles. Apply the scissor only when its rectangle has less than half the projected quad area, then restore the camera viewport. The regular vertex layout, batch ranges and pipeline variants stay unchanged. Linear and conic gradients retain polygon clipping. See the [experiment](research.md#full-quad-clipping-experiment--2026-12-12) and [transport contract](data-model.md#radial-clipping).
 
 The approved article follow-up adds the [independent ray reference](research.md#reference-geometry-and-interactive-controls) and a RadialFocusEditor scene. Its static 100-unit square follows MDN geometry. The large panel uses the agreed center-relative displacement. Handle travel is limited to the panel and keeps the focus inside. No radius editing or spread modes are included.

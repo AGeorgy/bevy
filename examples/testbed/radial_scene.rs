@@ -109,6 +109,56 @@ pub(super) fn setup(mut commands: Commands) {
                 sample.insert(Adjustable);
             }
         } else {
+            // The outer clip contains the whole rotated border. Cancel its scale
+            // so the inner crop has the same screen coordinates as the control.
+            let root = if col == 3 {
+                let wrapper = Node {
+                    width: px(240),
+                    height: px(240),
+                    ..default()
+                };
+                let outer = commands
+                    .spawn((
+                        ChildOf(root),
+                        Node {
+                            overflow: Overflow::clip(),
+                            ..wrapper.clone()
+                        },
+                        UiTransform::from_scale(Vec2::splat(2.)),
+                    ))
+                    .id();
+                // The scaled crop starts at the tile origin. Narrowing it to 55
+                // logical units gives the same visible width as the 110-unit crop.
+                let scaled = commands
+                    .spawn((
+                        ChildOf(outer),
+                        ScaledClip,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: px(60),
+                            top: px(60),
+                            width: px(120),
+                            height: px(120),
+                            overflow: Overflow::clip(),
+                            ..default()
+                        },
+                    ))
+                    .id();
+                commands
+                    .spawn((
+                        ChildOf(scaled),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: px(-60),
+                            top: px(-60),
+                            ..wrapper
+                        },
+                        UiTransform::from_scale(Vec2::splat(0.5)),
+                    ))
+                    .id()
+            } else {
+                root
+            };
             let mut parent = commands.spawn((
                 ChildOf(root),
                 Node {
@@ -146,6 +196,8 @@ pub(super) fn setup(mut commands: Commands) {
 
 #[derive(Component)]
 pub(super) struct ClipParent;
+#[derive(Component)]
+pub(super) struct ScaledClip;
 #[derive(Component)]
 pub(super) struct Rotated;
 
