@@ -253,6 +253,12 @@ fn interpolate_gradient(
         return vec4(0.);
     }
 
+    // Each stop interval is a separate alpha-blended draw. At a shared
+    // radial stop only the following interval owns the endpoint.
+    if enabled(flags, RADIAL) && distance == end_distance && !enabled(flags, FILL_END) {
+        return vec4(0.);
+    }
+
     var t = (distance - start_distance) / (end_distance - start_distance);
 
     if t < 0.0 {

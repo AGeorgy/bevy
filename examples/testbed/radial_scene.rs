@@ -152,25 +152,58 @@ pub(super) struct Rotated;
 #[derive(Component)]
 pub(super) struct Adjustable;
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Mode {
+    Centered,
+    Shifted,
+    Offset,
+    ShiftedOffset,
+    Wide,
+    Narrow,
+    Original,
+    Contact,
+    Smaller,
+    Collapsed,
+}
+
+pub(super) fn labels(mut commands: Commands) {
+    commands.spawn((
+        DespawnOnExit(Scene::RadialFocus),
+        Node { position_type:PositionType::Absolute,left:px(12),bottom:px(2),..default() },
+        Text::new("1 Reset   2 Shift   3 Offset   4 Both   5/6 Width   7 Original   8 Rim   9 Shrink   0 Collapse   C Clip / show / hide   Space Editor"),
+        TextFont {font_size:FontSize::Px(14.),..default()},
+    ));
+}
+
 pub(super) fn controls(
     keys: Res<ButtonInput<KeyCode>>,
     mut samples: Query<(&mut Node, &mut BackgroundGradient), With<Adjustable>>,
+    mut clips: Query<&mut Node, (With<ClipParent>, Without<Adjustable>)>,
 ) {
+    use Mode::*;
+    if keys.just_pressed(KeyCode::KeyC) {
+        for mut node in &mut clips {
+            node.width = if node.width == px(110) {
+                px(240)
+            } else if node.width == px(240) {
+                px(0)
+            } else {
+                px(110)
+            };
+        }
+    }
     for (mode, key) in [
-        KeyCode::Digit1,
-        KeyCode::Digit2,
-        KeyCode::Digit3,
-        KeyCode::Digit4,
-        KeyCode::Digit5,
-        KeyCode::Digit6,
-        KeyCode::Digit7,
-        KeyCode::Digit8,
-        KeyCode::Digit9,
-        KeyCode::Digit0,
-    ]
-    .into_iter()
-    .enumerate()
-    {
+        (Centered, KeyCode::Digit1),
+        (Shifted, KeyCode::Digit2),
+        (Offset, KeyCode::Digit3),
+        (ShiftedOffset, KeyCode::Digit4),
+        (Wide, KeyCode::Digit5),
+        (Narrow, KeyCode::Digit6),
+        (Original, KeyCode::Digit7),
+        (Contact, KeyCode::Digit8),
+        (Smaller, KeyCode::Digit9),
+        (Collapsed, KeyCode::Digit0),
+    ] {
         if keys.just_pressed(key) {
             for (mut node, mut bg) in &mut samples {
                 configure(&mut node, &mut bg, mode);
@@ -179,17 +212,22 @@ pub(super) fn controls(
     }
 }
 
-pub(super) fn configure(node: &mut Node, bg: &mut BackgroundGradient, mode: usize) {
+pub(super) fn configure(node: &mut Node, bg: &mut BackgroundGradient, mode: Mode) {
+    use Mode::*;
     let Gradient::Radial(g) = &mut bg.0[0] else {
         unreachable!()
     };
     let circle = matches!(g.shape, RadialGradientShape::Circle(_));
-    if mode >= 6 {
+    if matches!(mode, Original | Contact | Smaller | Collapsed) {
         let (width, height) = resize_dimensions(circle, mode);
         node.left = px(0);
         node.width = px(width);
         node.height = px(height);
-        let radius = if mode == 9 { percent(0) } else { percent(50) };
+        let radius = if mode == Collapsed {
+            percent(0)
+        } else {
+            percent(50)
+        };
         g.shape = if circle {
             RadialGradientShape::Circle(radius)
         } else {
@@ -206,30 +244,67 @@ pub(super) fn configure(node: &mut Node, bg: &mut BackgroundGradient, mode: usiz
         RadialGradientShape::Ellipse(px(80), px(40))
     };
     let width = match mode {
-        4 => 200.,
-        5 => 160.,
+        Wide => 200.,
+        Narrow => 160.,
         _ => 240.,
     };
     node.left = px((240. - width) / 2.);
     node.width = px(width);
-    g.position = UiPosition::CENTER.at_px(if (1..=3).contains(&mode) { 20. } else { 0. }, 0.);
+    g.position = if matches!(mode, Shifted | ShiftedOffset) {
+        UiPosition::CENTER.at_px(20., 0.)
+    } else {
+        UiPosition::CENTER
+    };
     g.focal_offset = match mode {
-        2 | 3 => UiPosition::CENTER.at_px(-20., -10.),
-        4 | 5 => UiPosition::CENTER.at_percent(25., 0.),
+        Offset | ShiftedOffset => UiPosition::CENTER.at_px(-20., -10.),
+        Wide | Narrow => UiPosition::CENTER.at_percent(25., 0.),
         _ => default(),
     };
-    if mode == 2 {
-        g.position = UiPosition::CENTER;
+}
+
+pub(super) fn resize_dimensions(circle: bool, mode: Mode) -> (i32, i32) {
+    use Mode::*;
+    match (circle, mode) {
+        (true, Contact) => (60, 60),
+        (true, Smaller) => (40, 40),
+        (false, Contact) => (80, 45),
+        (false, Smaller) => (48, 27),
+        (true, _) => (120, 120),
+        (false, _) => (160, 90),
     }
 }
 
-pub(super) fn resize_dimensions(circle: bool, mode: usize) -> (i32, i32) {
-    match (circle, mode) {
-        (true, 7) => (60, 60),
-        (true, 8) => (40, 40),
-        (false, 7) => (80, 45),
-        (false, 8) => (48, 27),
-        (true, _) => (120, 120),
-        (false, _) => (160, 90),
+#[test]
+fn clip_control_cycles_without_moving_the_child() {
+    let mut app = App::new();
+    app.init_resource::<ButtonInput<KeyCode>>()
+        .add_systems(Update, controls);
+    let parent = app
+        .world_mut()
+        .spawn((
+            ClipParent,
+            Node {
+                width: px(110),
+                ..default()
+            },
+        ))
+        .id();
+    let child = app
+        .world_mut()
+        .spawn((
+            ChildOf(parent),
+            Node {
+                left: px(40),
+                ..default()
+            },
+        ))
+        .id();
+    for width in [240, 0, 110] {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        keys.press(KeyCode::KeyC);
+        app.update();
+        assert_eq!(app.world().get::<Node>(parent).unwrap().width, px(width));
+        assert_eq!(app.world().get::<Node>(child).unwrap().left, px(40));
     }
 }

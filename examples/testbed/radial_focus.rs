@@ -632,7 +632,16 @@ pub(super) fn run_story() {
             let i = (y * WIDTH as usize * scale as usize + x) * 4;
             <[u8; 4]>::try_from(&bytes[i..i + 4]).unwrap()
         };
-        let oval = geometry(&pixel, scale as usize, 0, 2, [30., -10.], [80., 40.]);
+        let markers = contour_markers(&mut app, handle.clone(), &dir, scale);
+        let oval = geometry(
+            &pixel,
+            &markers,
+            scale as usize,
+            0,
+            2,
+            [30., -10.],
+            [80., 40.],
+        );
         println!("oval {oval}");
         passed &= oval["pass"] == true;
         let border = border_checks(&mut app, handle.clone(), scale, &dir, bytes);
@@ -643,7 +652,7 @@ pub(super) fn run_story() {
         let mut rows = vec![oval, json!({"border":border})];
         for row in 0..2 {
             let focus = if row == 0 { [0., 0.] } else { [-20., -10.] };
-            let metrics = geometry(&pixel, scale as usize, 0, row, focus, [60., 60.]);
+            let metrics = geometry(&pixel, &markers, scale as usize, 0, row, focus, [60., 60.]);
             passed &= metrics["pass"] == true;
             println!("{metrics}");
             rows.push(metrics);
@@ -673,8 +682,50 @@ fn readback(app: &mut App, handle: RenderTarget) -> Image {
     panic!("GPU readback timed out")
 }
 
+// A separate hard stop marks the rim, so the contour measurement does not
+// depend on how quickly the ordinary blue-to-black transition becomes dark.
+fn contour_markers(app: &mut App, image: RenderTarget, dir: &Path, scale: u32) -> Vec<u8> {
+    use bevy::ui::ColorStop;
+    let world = app.world_mut();
+    let mut saved = Vec::new();
+    for (entity, mut bg) in world
+        .query::<(Entity, &mut BackgroundGradient)>()
+        .iter_mut(world)
+    {
+        if let [Gradient::Radial(g)] = bg.0.as_mut_slice() {
+            saved.push((
+                entity,
+                std::mem::replace(
+                    &mut g.stops,
+                    vec![
+                        ColorStop::new(Color::WHITE, percent(0)),
+                        ColorStop::new(Color::WHITE, percent(100)),
+                        ColorStop::new(Color::BLACK, percent(100)),
+                    ],
+                ),
+            ));
+        }
+    }
+    let marker = readback(app, image).try_into_dynamic().unwrap().to_rgba8();
+    marker
+        .save(dir.join(format!("contours-{scale}.png")))
+        .unwrap();
+    for (entity, stops) in saved {
+        let mut bg = app
+            .world_mut()
+            .get_mut::<BackgroundGradient>(entity)
+            .unwrap();
+        let Gradient::Radial(g) = &mut bg.0[0] else {
+            unreachable!()
+        };
+        g.stops = stops;
+    }
+    marker.into_raw()
+}
+
 fn geometry(
     pixel: &impl Fn(usize, usize) -> [u8; 4],
+    markers: &[u8],
     scale: usize,
     col: usize,
     row: usize,
@@ -704,7 +755,9 @@ fn geometry(
                 best = p[0];
                 peak = [x as f64 + 0.5, y as f64 + 0.5];
             }
-            if p[2] > 0 {
+            let index = (origin[1] as i32 + y) as usize * WIDTH as usize * scale
+                + (origin[0] as i32 + x) as usize;
+            if markers[4 * index] > 127 {
                 bounds[0] = bounds[0].min(x);
                 bounds[1] = bounds[1].max(x + 1);
                 bounds[2] = bounds[2].min(y);
@@ -717,19 +770,39 @@ fn geometry(
     for end in [[r[0], 0.], [-r[0], 0.], [0., r[1]], [0., -r[1]]] {
         let d = [end[0] * s - f[0], end[1] * s - f[1]];
         let length = d[0].hypot(d[1]);
-        // The blue stop separates a white-to-blue ramp from a blue-to-black ramp.
-        // Look for its minimum red + missing blue along this ray.
-        let mut min = u16::MAX;
-        let mut error = f64::INFINITY;
-        for i in 0..=(length * 4.).ceil() as usize {
-            let t = i as f64 / (length * 4.);
-            let p = at(f[0] + t * d[0], f[1] + t * d[1]);
-            let score = p[0] as u16 + 255 - p[2] as u16;
-            if score < min {
-                min = score;
-                error = (t - 0.5).abs() * length;
+        // Find the 50% crossing from actual pixel-center intensities. In
+        // linear space the sum of red and blue falls from 2 to 0 along this ray.
+        let linear = |byte: u8| {
+            let v = f64::from(byte) / 255.;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let intensity = |t: f64| {
+            let x = f[0] + t * d[0] - 0.5;
+            let y = f[1] + t * d[1] - 0.5;
+            let mut value = 0.;
+            for i in [x.floor(), x.floor() + 1.] {
+                for j in [y.floor(), y.floor() + 1.] {
+                    let p = at(i + 0.5, j + 0.5);
+                    value +=
+                        (linear(p[0]) + linear(p[2])) * (1. - (x - i).abs()) * (1. - (y - j).abs());
+                }
+            }
+            value
+        };
+        let (mut lo, mut hi) = (0., 1.);
+        for _ in 0..20 {
+            let t = (lo + hi) * 0.5;
+            if intensity(t) > 1. {
+                lo = t;
+            } else {
+                hi = t;
             }
         }
+        let error = ((lo + hi) * 0.5 - 0.5).abs() * length;
         errors.push(error);
     }
     let contour = (0..2).all(|axis| {
@@ -902,31 +975,74 @@ fn border_checks(
         }
     }
     assert!(band > 0);
-    let inspect = |bytes: &[u8], reference: &[u8], width: u32| {
+    let mut reports = Vec::new();
+    let mut inspect = |label: &str,
+                       bytes: &[u8],
+                       reference: &[u8],
+                       width: u32,
+                       border_width: f32,
+                       angle: f32,
+                       shift: f32| {
         let mut errors = 0;
         let mut retained = 0;
         let mut spill = 0;
+        let mut mask_errors = 0;
+        let mut first = None;
+        let mut max = [0; 4];
+        let s = scale as f32;
+        let parent = Rot2::degrees(-angle);
+        let half_pixel = (parent.cos.abs() + parent.sin.abs()) * 0.5 / s;
+        let pivot = Vec2::new(55., 120.);
         for y in 0..240 * scale {
             for x in 0..240 * scale {
+                let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) / s;
+                let local = parent * (p - pivot - Vec2::new(shift, 0.)) + pivot;
+                let edge = (-local.x)
+                    .max(local.x - width as f32)
+                    .max(-local.y)
+                    .max(local.y - 240.);
                 let a = pixel(reference, 3, x, y);
                 let b = pixel(bytes, 3, x, y);
-                if x < width * scale {
+                let mut bad = false;
+                if width == 0 || edge >= half_pixel {
+                    if b[3] != 0 {
+                        spill += 1;
+                        bad = true;
+                    }
+                } else if edge <= -half_pixel {
                     if a[3] != 0 {
                         retained += 1;
                     }
-                    if !matches_reference(&a, &b) {
-                        if errors < 8 {
-                            println!("clip mismatch {x} {y} {a:?} {b:?}");
-                        }
-                        errors += 1;
+                    for k in 0..4 {
+                        max[k] = max[k].max(a[k].abs_diff(b[k]));
                     }
-                } else if b[3] != 0 {
-                    spill += 1;
+                    if !matches_reference(&a, &b) {
+                        errors += 1;
+                        bad = true;
+                    }
+                }
+                // Independent mask in border-local units. The furthest point of a
+                // pixel is at most half its diagonal from the center.
+                let half = Vec2::new(border_width * 0.5, 40.);
+                let point = Rot2::degrees(-15.) * (local - Vec2::new(40. + half.x, 120.));
+                let q = point.abs() - half + Vec2::splat(24.);
+                let sd = q.max(Vec2::ZERO).length() + q.max_element().min(0.) - 24.;
+                let margin = std::f32::consts::FRAC_1_SQRT_2 / s;
+                let outside = sd > margin || sd < -14. - margin;
+                let solid = sd < -margin && sd > -14. + margin && edge <= -half_pixel && width > 0;
+                if (outside && b[3] != 0) || (solid && b[3] != 255) {
+                    mask_errors += 1;
+                    bad = true;
+                }
+                if bad && first.is_none() {
+                    first = Some(json!({"xy":[x,y],"expected":a,"actual":b,"distance":sd}));
                 }
             }
         }
-        println!("clip width {width}, retained {retained}, errors {errors}, spill {spill}");
-        errors == 0 && spill == 0 && (width == 0 || retained > 0)
+        let report = json!({"label":label,"width":width,"angle":angle,"translation":shift,"retained":retained,"mismatches":errors,"max_error":max,"spill":spill,"mask_errors":mask_errors,"first_failure":first});
+        println!("{report}");
+        reports.push(report);
+        errors == 0 && spill == 0 && mask_errors == 0 && (width == 0 || retained > 0)
     };
 
     let set_width = |app: &mut App, width: f32| {
@@ -942,7 +1058,7 @@ fn border_checks(
         .try_into_dynamic()
         .unwrap()
         .to_rgba8();
-    passed &= inspect(original, &reference, 110);
+    passed &= inspect("initial", original, &reference, 110, 160., 0., 0.);
     for (aa, dx) in [(true, 0.), (false, 0.), (false, 30.), (true, 30.)] {
         let w = app.world_mut();
         let camera = w
@@ -979,14 +1095,47 @@ fn border_checks(
             .unwrap()
             .to_rgba8();
         println!("control scale={scale} aa={aa} dx={dx}");
-        passed &= inspect(&cropped, &full, 110);
+        passed &= inspect(
+            &format!("aa={aa},offset={dx}"),
+            &cropped,
+            &full,
+            110,
+            160.,
+            0.,
+            0.,
+        );
+    }
+    for (angle, shift) in [(0., 0.3), (12., 0.)] {
+        let world = app.world_mut();
+        let entity = world
+            .query_filtered::<Entity, With<ClipParent>>()
+            .single(world)
+            .unwrap();
+        world.entity_mut(entity).insert(UiTransform {
+            rotation: Rot2::degrees(angle),
+            ..UiTransform::from_xy(px(shift), px(0))
+        });
+        let cropped = readback(app, image.clone())
+            .try_into_dynamic()
+            .unwrap()
+            .to_rgba8();
+        app.world_mut().get_mut::<Node>(entity).unwrap().overflow = Overflow::visible();
+        let full = readback(app, image.clone())
+            .try_into_dynamic()
+            .unwrap()
+            .to_rgba8();
+        passed &= inspect("transformed", &cropped, &full, 110, 160., angle, shift);
+        app.world_mut().get_mut::<Node>(entity).unwrap().overflow = Overflow::clip();
+        app.world_mut()
+            .entity_mut(entity)
+            .insert(UiTransform::IDENTITY);
     }
     set_width(app, 0.);
     let hidden = readback(app, image.clone())
         .try_into_dynamic()
         .unwrap()
         .to_rgba8();
-    passed &= inspect(&hidden, &reference, 0);
+    passed &= inspect("hidden", &hidden, &reference, 0, 160., 0., 0.);
     let w = app.world_mut();
     for (mut node, mut border) in w
         .query_filtered::<(&mut Node, &mut BorderGradient), With<Rotated>>()
@@ -1010,9 +1159,14 @@ fn border_checks(
         .unwrap();
     set_width(app, 240.);
     let edited = readback(app, image).try_into_dynamic().unwrap().to_rgba8();
-    passed &= inspect(&reveal, &edited, 110);
+    passed &= inspect("reveal", &reveal, &edited, 110, 150., 0., 0.);
     assert!((0..240 * scale)
         .any(|y| (0..110 * scale).any(|x| pixel(original, 3, x, y) != pixel(&reveal, 3, x, y))));
+    fs::write(
+        dir.join(format!("border-{scale}.json")),
+        serde_json::to_vec_pretty(&reports).unwrap(),
+    )
+    .unwrap();
     passed
 }
 
@@ -1173,19 +1327,43 @@ fn mdn_reference() {
     }
 }
 
+fn peak_and_holes(
+    width: u32,
+    height: u32,
+    sample: impl Fn(u32, u32) -> [u8; 4],
+) -> (u8, [f64; 2], usize) {
+    let mut max = 0;
+    let mut peak = [0.; 2];
+    let mut holes = 0;
+    for y in 0..height {
+        for x in 0..width {
+            let p = sample(x, y);
+            holes += usize::from(p[3] != 255);
+            if p[0] > max {
+                max = p[0];
+                peak = [
+                    x as f64 + 0.5 - width as f64 / 2.,
+                    y as f64 + 0.5 - height as f64 / 2.,
+                ];
+            }
+        }
+    }
+    (max, peak, holes)
+}
+
 fn placement_cases(app: &mut App, image: RenderTarget, scale: u32, dir: &Path) -> bool {
-    use super::radial_scene::{configure, Adjustable};
+    use super::radial_scene::{configure, Adjustable, Mode::*};
     let mut measurements = vec![];
     let mut passed = true;
     for (mode, expected) in [
-        (0, [0., 0.]),
-        (1, [20., 0.]),
-        (2, [-20., -10.]),
-        (3, [0., -10.]),
-        (1, [20., 0.]),
-        (4, [50., 0.]),
-        (5, [40., 0.]),
-        (0, [0., 0.]),
+        (Centered, [0., 0.]),
+        (Shifted, [20., 0.]),
+        (Offset, [-20., -10.]),
+        (ShiftedOffset, [0., -10.]),
+        (Shifted, [20., 0.]),
+        (Wide, [50., 0.]),
+        (Narrow, [40., 0.]),
+        (Centered, [0., 0.]),
     ] {
         let w = app.world_mut();
         let mut count = 0;
@@ -1203,22 +1381,14 @@ fn placement_cases(app: &mut App, image: RenderTarget, scale: u32, dir: &Path) -
             .to_rgba8();
         let s = scale as f64;
         for top in [0, 480] {
-            let mut max = 0;
-            let mut peak = [0.; 2];
-            for y in 0..240 * scale {
-                for x in 0..240 * scale {
-                    let p = shot.get_pixel(x, top * scale + y);
-                    if p[0] > max {
-                        max = p[0];
-                        peak = [x as f64 + 0.5 - 120. * s, y as f64 + 0.5 - 120. * s];
-                    }
-                }
-            }
+            let (max, peak, _) = peak_and_holes(240 * scale, 240 * scale, |x, y| {
+                shot.get_pixel(x, top * scale + y).0
+            });
             let target = expected.map(|v| v * s);
             let ok = max > 0 && within_pixel(peak, target);
             passed &= ok;
             measurements
-                .push(json!({"mode":mode,"top":top,"expected":target,"actual":peak,"pass":ok}));
+                .push(json!({"mode":format!("{mode:?}"),"top":top,"expected":target,"actual":peak,"pass":ok}));
         }
     }
     fs::write(
@@ -1230,7 +1400,7 @@ fn placement_cases(app: &mut App, image: RenderTarget, scale: u32, dir: &Path) -
 }
 
 fn resize_cases(app: &mut App, image: RenderTarget, scale: u32, dir: &Path) -> bool {
-    use super::radial_scene::{configure, resize_dimensions, Adjustable};
+    use super::radial_scene::{configure, resize_dimensions, Adjustable, Mode::*};
     let mut passed = true;
     let mut report = vec![];
     // Compare collapsed shapes separately, then never touch the gradients
@@ -1249,20 +1419,20 @@ fn resize_cases(app: &mut App, image: RenderTarget, scale: u32, dir: &Path) -> b
             }
         }
     };
-    set(app, 9, false);
+    set(app, Collapsed, false);
     let collapsed = readback(app, image.clone())
         .try_into_dynamic()
         .unwrap()
         .to_rgba8();
-    set(app, 9, true);
+    set(app, Collapsed, true);
     let control = readback(app, image.clone())
         .try_into_dynamic()
         .unwrap()
         .to_rgba8();
     assert!(matches_reference(collapsed.as_raw(), control.as_raw()));
-    set(app, 6, false);
+    set(app, Original, false);
     for cycle in 0..2 {
-        for mode in [6, 7, 8, 9, 6] {
+        for mode in [Original, Contact, Smaller, Collapsed, Original] {
             let w = app.world_mut();
             for (mut node, bg) in w
                 .query_filtered::<(&mut Node, &BackgroundGradient), With<Adjustable>>()
@@ -1274,17 +1444,17 @@ fn resize_cases(app: &mut App, image: RenderTarget, scale: u32, dir: &Path) -> b
                 assert_eq!(g.focal_offset, UiPosition::CENTER.at_px(24., -18.));
                 let circle = matches!(g.shape, RadialGradientShape::Circle(_));
                 let (width, height) = resize_dimensions(circle, mode);
-                node.width = px(if mode == 9 { 0 } else { width });
+                node.width = px(if mode == Collapsed { 0 } else { width });
                 node.height = px(height);
             }
             let shot = readback(app, image.clone())
                 .try_into_dynamic()
                 .unwrap()
                 .to_rgba8();
-            if cycle == 0 && mode == 7 {
+            if cycle == 0 && mode == Contact {
                 shot.save(dir.join(format!("contact-{scale}.png"))).unwrap();
             }
-            if mode == 9 {
+            if mode == Collapsed {
                 for top in [0, 480] {
                     assert_eq!(shot.get_pixel(10 * scale, (top + 10) * scale)[3], 0);
                 }
@@ -1295,28 +1465,11 @@ fn resize_cases(app: &mut App, image: RenderTarget, scale: u32, dir: &Path) -> b
                 let top = if circle { 0 } else { 480 * scale };
                 let w = width as u32 * scale;
                 let h = height as u32 * scale;
-                let mut max = 0;
-                let mut peak = [0.; 2];
-                let mut holes = 0;
-                for y in 0..h {
-                    for x in 0..w {
-                        let p = shot.get_pixel(x, top + y);
-                        if p[3] != 255 {
-                            holes += 1;
-                        }
-                        if p[0] > max {
-                            max = p[0];
-                            peak = [
-                                x as f64 + 0.5 - w as f64 / 2.,
-                                y as f64 + 0.5 - h as f64 / 2.,
-                            ];
-                        }
-                    }
-                }
+                let (max, peak, holes) = peak_and_holes(w, h, |x, y| shot.get_pixel(x, top + y).0);
                 let s = scale as f64;
                 let length = match mode {
-                    7 => 30. * s - 0.5,
-                    8 => {
+                    Contact => 30. * s - 0.5,
+                    Smaller => {
                         if circle {
                             20. * s - 0.5
                         } else {
@@ -1328,9 +1481,9 @@ fn resize_cases(app: &mut App, image: RenderTarget, scale: u32, dir: &Path) -> b
                 let expected = [0.8 * length, -0.6 * length];
                 let ok = holes == 0 && within_pixel(peak, expected) && max > 0;
                 if !ok {
-                    println!("resize {mode} circle={circle} expected={expected:?} measured={peak:?} holes={holes}");
+                    println!("resize {mode:?} circle={circle} expected={expected:?} measured={peak:?} holes={holes}");
                 }
-                report.push(json!({"cycle":cycle,"circle":circle,"mode":mode,"expected":expected,"peak":peak,"holes":holes,"pass":ok}));
+                report.push(json!({"cycle":cycle,"circle":circle,"mode":format!("{mode:?}"),"expected":expected,"peak":peak,"holes":holes,"pass":ok}));
                 passed &= ok;
             }
         }
@@ -1341,4 +1494,112 @@ fn resize_cases(app: &mut App, image: RenderTarget, scale: u32, dir: &Path) -> b
     )
     .unwrap();
     passed
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn exact_stop_opacity() {
+    let mut app = headless();
+    app.finish();
+    app.cleanup();
+    let image = target(&mut app, 256, 256, 1.);
+    app.world_mut().spawn((
+        Camera2d,
+        Camera {
+            clear_color: ClearColorConfig::Custom(Color::NONE),
+            ..default()
+        },
+        image.clone(),
+        IsDefaultUiCamera,
+    ));
+    // The odd width puts the gradient center on a pixel center. For the
+    // displaced circle, the midpoint between x=30 and x=60 is exactly x=45.
+    app.world_mut().spawn((
+        Node {
+            width: px(121),
+            height: px(121),
+            ..default()
+        },
+        BackgroundGradient::from(RadialGradient {
+            shape: RadialGradientShape::Circle(px(60)),
+            focal_offset: UiPosition::CENTER.at_px(30., 0.),
+            stops: vec![
+                Color::WHITE.into(),
+                Color::srgba(0., 0., 1., 0.5).into(),
+                Color::BLACK.into(),
+            ],
+            ..default()
+        }),
+    ));
+    for _ in 0..15 {
+        frame(&mut app);
+    }
+    let shot = readback(&mut app, image)
+        .try_into_dynamic()
+        .unwrap()
+        .to_rgba8();
+    let alpha = shot.get_pixel(105, 60)[3];
+    assert!(
+        alpha.abs_diff(128) <= 1,
+        "midpoint alpha {alpha}, expected 128"
+    );
+}
+
+/// Large unmarked controls for human direction review, taken from the live scene.
+#[test]
+#[ignore = "requires GPU"]
+fn lighting_references() {
+    let mut app = headless();
+    app.add_systems(Startup, super::radial_scene::setup);
+    app.finish();
+    app.cleanup();
+    let image = target(&mut app, 1440, 640, 4.);
+    let output = image.clone();
+    app.add_systems(
+        PostStartup,
+        move |mut commands: Commands,
+              mut camera: Single<(Entity, &mut RenderTarget)>,
+              mut tiles: Query<
+            (&Node, Option<&BackgroundGradient>, &mut Visibility),
+            Without<ChildOf>,
+        >,
+              oval: Single<
+            &BackgroundGradient,
+            (With<super::radial_scene::Adjustable>, With<ChildOf>),
+        >| {
+            commands.entity(camera.0).insert(IsDefaultUiCamera);
+            *camera.1 = output.clone();
+            let mut circle = None;
+            for (node, bg, mut visibility) in &mut tiles {
+                if node.left == px(0) && node.top == px(240) {
+                    circle = bg.cloned();
+                }
+                *visibility = Visibility::Hidden;
+            }
+            for (left, width, gradient) in [(0, 160, circle.unwrap()), (160, 200, (*oval).clone())]
+            {
+                commands.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: px(left),
+                        top: px(0),
+                        width: px(width),
+                        height: px(160),
+                        ..default()
+                    },
+                    gradient,
+                ));
+            }
+        },
+    );
+    for _ in 0..15 {
+        frame(&mut app);
+    }
+    let shot = readback(&mut app, image)
+        .try_into_dynamic()
+        .unwrap()
+        .to_rgba8();
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/focal/review");
+    fs::create_dir_all(&folder).unwrap();
+    shot.save(folder.join("lighting.png")).unwrap();
 }

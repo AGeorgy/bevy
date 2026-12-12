@@ -73,7 +73,10 @@ fn main() {
     .add_systems(OnEnter(Scene::LayoutRounding), layout_rounding::setup)
     .add_systems(OnEnter(Scene::LinearGradient), linear_gradient::setup)
     .add_systems(OnEnter(Scene::RadialGradient), radial_gradient::setup)
-    .add_systems(OnEnter(Scene::RadialFocus), radial_scene::setup)
+    .add_systems(
+        OnEnter(Scene::RadialFocus),
+        (radial_scene::setup, radial_scene::labels),
+    )
     .add_systems(OnEnter(Scene::RadialFocusEditor), radial_editor::setup)
     .add_systems(OnEnter(Scene::Transformations), transformations::setup)
     .add_systems(OnEnter(Scene::ViewportCoords), viewport_coords::setup)

@@ -1105,7 +1105,7 @@ mod radial_gradient_tests {
     }
 
     #[test]
-    fn controls() {
+    fn radial_anchors_and_percentages() {
         let node = Vec2::new(200., 120.);
         assert_eq!(
             offset(UiPosition::CENTER.at_percent(25., 25.), node, 1.),
@@ -1115,6 +1115,11 @@ mod radial_gradient_tests {
             offset(UiPosition::RIGHT.at_px(10., 0.), node, 1.),
             Vec2::new(90., 0.)
         );
+    }
+
+    #[test]
+    fn radial_layout_and_layer_isolation() {
+        let node = Vec2::new(200., 120.);
         let p = radial_payload(node, Vec2::splat(60.), Vec2::ZERO, Affine2::IDENTITY);
         assert_eq!((p.start, p.dir, p.focus), (node, Vec2::X, Vec2::ZERO));
         assert_eq!(size_of::<UiGradientVertex>(), 148);
@@ -1123,6 +1128,10 @@ mod radial_gradient_tests {
         let layers = [Vec2::ZERO, Vec2::X, Vec2::ZERO]
             .map(|d| radial_payload(node, Vec2::splat(60.), d, Affine2::IDENTITY));
         assert_eq!(layers.map(|v| v.start), [node, node + Vec2::X, node]);
+    }
+
+    #[test]
+    fn empty_and_single_stop_gradients() {
         let mut g = RadialGradient::default();
         assert!(Gradient::Radial(g.clone()).is_empty());
         g.stops.push(ColorStop::auto(LinearRgba::WHITE));
