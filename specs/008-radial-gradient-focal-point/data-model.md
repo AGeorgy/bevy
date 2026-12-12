@@ -36,13 +36,11 @@ The slot names below correspond to `UiGradientVertex.focal_offset` (formerly UV)
 | g_dir.x | Existing ratio rx / ry with existing zero-height guard | rx / ry |
 | g_dir.y | Zero sentinel | Positive a = 1 − dot(f,f) |
 
-Rename the unused UV field consistently in Rust and WESL. Emit the focal payload identically for every original corner and stop segment. Interpolate the local point across the original triangles. Keep the point for border and background coverage. Linear and conic use zero focal offset and unchanged start/direction semantics. Interpret the sentinel only inside the radial branch. Check 148 bytes per regular vertex and 15 attributes.
+Rename the unused UV field consistently in Rust and WESL. Emit the focal payload identically for every emitted vertex and stop segment. Keep the point for border and background coverage. Linear and conic use zero focal offset and unchanged start/direction semantics. Interpret the sentinel only inside the radial branch. Check 148 bytes per regular vertex and 15 attributes.
 
 ## Radial clipping
 
-Compose each ancestor’s world-to-clip map with the node transform. Each row maps a local sample to one coordinate in the ancestor. The row’s absolute coefficients dotted with the node half-size give the maximum displacement on that axis. Discard fully excluded nodes and omit edges that contain the entire quad. Reject empty and collinear intersections before rounding scissor bounds. Each remaining inward-facing edge accepts a local point P when `dot(normal, P) + bias > 0`. At equality use a half-open convention in screen space. A plane with inward normal pointing down, or right when horizontal, owns the boundary. Opposite planes cannot both accept that sample, including after reflection.
-
-Each RGBA32Float texel holds the normal, bias and two flags (bit 0 ends a list, bit 1 excludes equality). The frame shares a growable texture across draws. A flat, one-based list index travels through the spare z component of the existing position attribute. Zero bypasses edge reads. The vertex shader still projects with z = 0. Read successive texels until the first exclusion or the list terminator. This allows nested rectangles to contribute more than four edges without increasing the vertex stride. The frame can hold at most the smaller of the squared device dimension limit and 2²⁴ entries. This keeps every one-based f32 address exact. Bound both texture dimensions after rounding up. A list that cannot fit is rolled back in full. Earlier draws keep their addresses. The affected draw uses polygon clipping and the renderer warns once. This preserves the clip at the cost of possible interpolation differences near rounded edges during overflow. The next frame starts empty.
+Resolve the focal geometry before the existing polygon clipper runs. Interpolate the local point at intersections as Bevy already does. Every vertex of a stop interval receives the same flat focal payload. No clipping data is added to the shader or render pass. Preserve the original linear fill for single-stop gradients.
 
 ## Distance contract
 

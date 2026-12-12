@@ -4,9 +4,13 @@
 
 **Created**: 2026-12-12
 
-**Status**: Ready for planning
+**Status**: Implemented. See [current verification](tasks.md#focal-point-only-scope) for outstanding checks.
 
 **Input**: [Assessment decision, Option B](../../.specify/assessments/radial-gradient-focal-point/decision.md)
+
+## Scope
+
+Add a performant, independent focal point to existing radial gradients. Reuse Bevy’s clipping, border smoothing and stop interpolation. Only regressions introduced by focal support belong here. Compare existing behavior against the same artwork rendered by pre-feature Bevy. Fixes for inherited rendering defects are separate work.
 
 ## Clarifications
 
@@ -16,7 +20,7 @@
 - Q: What is the origin of a focal offset? → A: Measure it from the gradient’s own center. A fixed offset follows that center when it moves.
 - Q: What stays visible when a parent clips the gradient? → A: Crop the current artwork, preserving full-shape placement even when the focus is hidden.
 - Q: What variation is acceptable for unchanged artwork? → A: Allow up to one step per channel on a 0–255 scale with no visible change, gaps or leakage.
-- Q: Where may clipping change edge coverage? → A: Only pixels crossed by the clip may blend with the underlay because of clipping. Fully excluded pixels stay untouched.
+- Q: Which clipping changes belong here? → A: Prevent new regressions from focal support. Leave existing clipping and antialiasing behavior intact.
 - Q: How is uncertain lighting direction judged? → A: Keep it open for independent reassessment. Incorrect directions fail.
 - Q: Does the fade move with the focus? → A: Color and opacity move together within fixed geometric boundaries.
 - Q: What size determines a percentage offset? → A: Use the full UI element’s width horizontally and height vertically, even when clipped.
@@ -52,8 +56,8 @@ A UI author wants the same control on a wide oval, including when its center sit
 1. **Given** the oval, **When** the focus moves to the target, **Then** its highlight reaches that point while the four outer extrema stay fixed and the midpoint is halfway from the focus to each extremum.
 2. **Given** a border showing only part of that gradient, **When** the focus moves, **Then** the visible band matches the corresponding portion of the same background gradient and the border does not paint its interior.
 3. **Given** a focus one pixel inside the short axis endpoint, **When** the oval is displayed over a contrasting background, **Then** the short transition stays on that side and no gaps appear in an opaque gradient.
-4. **Given** a rotated rounded border, **When** a parent clips across its corner and hides the focal point, **Then** the exposed band matches the same crop of the full border without stretching or moving the highlight.
-5. **Given** a fully clipped gradient, **When** its focus, stops or size change and the parent reveals it, **Then** the first visible portion matches the updated artwork with no stale frame.
+4. **Given** a rotated rounded border with opaque stops and a hidden focus, **When** the focus moves, **Then** visible colors change while pixel coverage stays the same as the centered border under the same clip.
+5. **Given** a fully clipped gradient, **When** the offset changes and the parent reveals it, **Then** the first visible frame uses the updated offset.
 
 ---
 
@@ -104,7 +108,7 @@ An author wants a highlight to stay on the same side of a shrinking button and r
 - **FR-003** Along each straight path from the focus to the rim, the color progression MUST start at the focus and reach the original rim color at the rim. Color and opacity MUST move together. Each intermediate stop retains its fraction of that path and its authored color and opacity, with existing blending rules.
 - **FR-004** By default, the focal point MUST coincide with the gradient’s own center and follow it through repositioning and resizing. An omitted, explicitly zero or reset offset MUST give the same centered result through later movement and resizing. Moving the center alone MUST preserve the requested displacement, subject to FR-005.
 - **FR-005** When the requested offset places the focus on or beyond the rim, the displayed focus MUST remain just inside the current outline on the ray from the gradient center toward the requested point. The authored offset MUST remain unchanged and take effect whenever it is strictly inside again. A shape with no interior MUST match its appearance without a separate focus.
-- **FR-006** Ancestor clips MUST restrict visibility only. Determine the center, radii, focus and stop positions from the full shape before clipping. At every fully retained point, color and opacity MUST match the same point in the current unclipped gradient. For a transformed rounded border, only the intersection of its transformed border band and all ancestor clips may contribute. Exclude the inner opening and the area beyond the outer curve. Complete clipping hides all contributions. The first visible frame MUST reflect current layout and edits made while hidden.
+- **FR-006** Resolve center, radii, focus and stop positions on the full element before applying existing ancestor clips. Moving the focus MUST preserve clipping geometry and the first visible frame MUST use current focal data. Preserve pre-feature behavior for the same centered artwork, including transformed borders.
 
 ### Key Entities
 
@@ -119,9 +123,9 @@ An author wants a highlight to stay on the same side of a shrinking button and r
 
 - **SC-001** In both reference shapes the highlight reaches its requested location within one displayed pixel per axis. The outer center, width and height remain unchanged, allowing one pixel of measurement uncertainty per value.
 - **SC-002** For each reference shape, the halfway color stop lies within one pixel of the halfway point from the focus to each of the four outer extrema. For the complete, unmarked reference images in Stories 1 and 2, a reviewer must identify upper-left lighting on the circle and upper-right lighting on the ellipse. Both answers must be correct. An incorrect direction fails. An uncertain judgment remains open until an independent reviewer reassesses it under the same rule. Position measurements alone cannot settle uncertainty.
-- **SC-003** Both existing examples MUST show no visible change against their original images at the same frame, size, scale, color space, background and device settings. At every corresponding pixel the absolute difference in each red, green, blue and opacity channel MUST be at most 1 on a 0–255 scale. A visible change fails even within that limit. Compare opacity before compositing onto an opaque background. The same channel limit applies to fully retained points in FR-006. For both reference shapes, the default highlight stays within one displayed pixel per axis of the gradient center before and after repositioning and resizing. For Story 3’s displaced and percentage cases the highlight stays within one displayed pixel per axis of the center plus the resolved offset at each size. Border and near-rim cases obey SC-005.
+- **SC-003** Both existing examples MUST show no visible change against their original images at the same frame, size, scale, color space, background and device settings. At every corresponding pixel the absolute difference in each red, green, blue and opacity channel MUST be at most 1 on a 0–255 scale. A visible change fails even within that limit. Compare opacity before compositing onto an opaque background. The same channel limit applies to unchanged artwork under identical clips in FR-006. For both reference shapes, the default highlight stays within one displayed pixel per axis of the gradient center before and after repositioning and resizing. For Story 3’s displaced and percentage cases the highlight stays within one displayed pixel per axis of the center plus the resolved offset at each size. Border and near-rim cases obey SC-005.
 - **SC-004** For both shapes at contact and after further shrinking, the displayed focus stays strictly inside and within one displayed pixel of the rim along the requested direction. Neither opaque fill develops gaps. After each of two shrink-and-grow cycles, the highlight returns to its requested position within one pixel without author intervention.
-- **SC-005** Compare the clipped image with the same current artwork before clipping. Fully retained pixels meet SC-003, including existing smoothing on rounded edges. Only pixels whose area straddles a clip boundary may gain partial blending with the underlay due to clipping. Fully excluded pixels and pixels wholly inside the border opening receive zero contribution from the gradient. No new gaps in opaque regions or spill into excluded regions are allowed, even within the one-pixel geometry tolerance.
+- **SC-005** At 1× and 2×, compare centered and displaced opaque borders under identical transforms and clips. Require unchanged pixel coverage and a visible color change when the focus moves. After editing a hidden offset, compare the first revealed frame to the same artwork at the same crop under SC-003. Compare a centered control to pre-feature Bevy if a clipping artifact is suspected. Inherited differences between clipped and unclipped edge pixels are outside this feature.
 
 ## Assumptions
 

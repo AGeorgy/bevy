@@ -1,5 +1,3 @@
-mod clip;
-
 use core::{
     f32::consts::{FRAC_PI_2, TAU},
     hash::Hash,
@@ -22,7 +20,7 @@ use bevy_math::{
     ops::{cos, sin},
     FloatOrd, Rect, Vec2,
 };
-use bevy_math::{Affine2, Vec2Swizzles, Vec4Swizzles};
+use bevy_math::{Affine2, Vec2Swizzles};
 use bevy_mesh::VertexBufferLayout;
 use bevy_render::{
     render_phase::*,
@@ -72,7 +70,6 @@ impl Plugin for GradientPlugin {
 
 #[derive(Component)]
 pub struct GradientBatch {
-    scissor: Option<Rect>,
     pub range: Range<u32>,
 }
 
@@ -81,7 +78,6 @@ pub struct GradientMeta {
     vertices: RawBufferVec<UiGradientVertex>,
     indices: RawBufferVec<u32>,
     view_bind_group: Option<BindGroup>,
-    clip_edges: clip::ClipEdges,
 }
 
 impl Default for GradientMeta {
@@ -90,7 +86,6 @@ impl Default for GradientMeta {
             vertices: RawBufferVec::new(BufferUsages::VERTEX),
             indices: RawBufferVec::new(BufferUsages::INDEX),
             view_bind_group: None,
-            clip_edges: default(),
         }
     }
 }
@@ -104,12 +99,9 @@ pub struct GradientPipeline {
 pub fn init_gradient_pipeline(mut commands: Commands, asset_server: Res<AssetServer>) {
     let view_layout = BindGroupLayoutDescriptor::new(
         "ui_gradient_view_layout",
-        &BindGroupLayoutEntries::sequential(
+        &BindGroupLayoutEntries::single(
             ShaderStages::VERTEX_FRAGMENT,
-            (
-                uniform_buffer::<ViewUniform>(true),
-                binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
-            ),
+            uniform_buffer::<ViewUniform>(true),
         ),
     );
 
@@ -620,7 +612,7 @@ impl UiGradientVertex {
         VertexBufferLayout::from_vertex_formats(
             VertexStepMode::Vertex,
             vec![
-                // Position.xy and one-based clip edge index (zero for no clip).
+                // position
                 VertexFormat::Float32x3,
                 // normalized focal offset
                 VertexFormat::Float32x2,
@@ -698,39 +690,6 @@ fn convert_color_to_space(color: LinearRgba, space: InterpolationColorSpace) -> 
     }
 }
 
-// Reject empty intersections before rounding. A line through a pixel
-// center can otherwise become a whole column after rounding outward.
-fn clip_bounds(clip: &CalculatedClip, positions: [Vec2; 4]) -> Option<Rect> {
-    let points = clip_polygon(Some(clip), &positions.map(|p| (p, ())), |_, _, _| ());
-    let first = points.first()?.0;
-    if !points
-        .windows(2)
-        .any(|pair| (pair[0].0 - first).perp_dot(pair[1].0 - first) != 0.)
-    {
-        return None;
-    }
-    let bounds = points
-        .iter()
-        .fold(Rect::from_corners(first, first), |r, (p, _)| {
-            r.union_point(*p)
-        });
-    Some(Rect {
-        min: bounds.min.floor(),
-        max: bounds.max.ceil(),
-    })
-}
-
-fn viewport_scissor(rect: Rect, viewport: UVec4) -> [u32; 4] {
-    let min = rect.min.as_uvec2().min(viewport.zw());
-    let max = rect.max.as_uvec2().min(viewport.zw());
-    [
-        viewport.x + min.x,
-        viewport.y + min.y,
-        max.x - min.x,
-        max.y - min.y,
-    ]
-}
-
 pub fn prepare_gradient(
     mut commands: Commands,
     render_device: Res<RenderDevice>,
@@ -753,9 +712,12 @@ pub fn prepare_gradient(
 
         ui_meta.vertices.clear();
         ui_meta.indices.clear();
-        ui_meta
-            .clip_edges
-            .begin_frame(render_device.limits().max_texture_dimension_2d);
+        ui_meta.view_bind_group = Some(render_device.create_bind_group(
+            "gradient_view_bind_group",
+            &pipeline_cache.get_bind_group_layout(&gradients_pipeline.view_layout),
+            &BindGroupEntries::single(view_binding),
+        ));
+
         // Buffer indexes
         let mut vertices_index = 0;
         let mut indices_index = 0;
@@ -819,7 +781,11 @@ pub fn prepare_gradient(
                                 ..
                             }) => {
                                 let center = center.resolve(&context, uinode.size);
-                                let offset = focal_offset.resolve(&context, uinode.size);
+                                let offset = if *focal_offset == bevy_ui::UiPosition::CENTER {
+                                    Vec2::ZERO
+                                } else {
+                                    focal_offset.resolve(&context, uinode.size)
+                                };
                                 let size = shape.resolve(&context, uinode.size, center);
                                 (
                                     compute_color_stops(stops, &context, size.x, &mut sorted_stops),
@@ -915,32 +881,8 @@ pub fn prepare_gradient(
 
                     flags |= g_flags;
 
-                    let mut polygon_clip = geometry.clip.as_ref();
-                    let mut edge_start = 0.;
-                    let mut scissor = None;
-                    if g_flags == shader_flags::RADIAL
-                        && let Some(clip) = polygon_clip
-                    {
-                        let Some((draw, bounds)) = ui_meta.clip_edges.prepare(
-                            clip,
-                            geometry.transform,
-                            rect_size * 0.5,
-                            positions,
-                        ) else {
-                            continue;
-                        };
-                        scissor = bounds;
-                        match draw {
-                            clip::DrawClip::Full => polygon_clip = None,
-                            clip::DrawClip::Polygon => (),
-                            clip::DrawClip::Edges(start) => {
-                                edge_start = start;
-                                polygon_clip = None;
-                            }
-                        }
-                    }
                     let vertices = clip_polygon(
-                        polygon_clip,
+                        geometry.clip.as_ref(),
                         &[
                             (positions[0], corner_points[0]),
                             (positions[1], corner_points[1]),
@@ -981,7 +923,7 @@ pub fn prepare_gradient(
 
                         for &(position, point) in &vertices {
                             ui_meta.vertices.push(UiGradientVertex {
-                                position: position.extend(edge_start).into(),
+                                position: position.extend(0.).into(),
                                 focal_offset,
                                 flags: stop_flags,
                                 radius: uinode.border_radius.into(),
@@ -1019,7 +961,6 @@ pub fn prepare_gradient(
                         batches.push((
                             item.entity(),
                             GradientBatch {
-                                scissor,
                                 range: vertices_index..(vertices_index + vertices_count),
                             },
                         ));
@@ -1029,13 +970,6 @@ pub fn prepare_gradient(
                 }
             }
         }
-        let edge_view = ui_meta.clip_edges.upload(&render_device, &render_queue);
-        ui_meta.view_bind_group = Some(render_device.create_bind_group(
-            "gradient_view_bind_group",
-            &pipeline_cache.get_bind_group_layout(&gradients_pipeline.view_layout),
-            &BindGroupEntries::sequential((view_binding, &edge_view)),
-        ));
-
         ui_meta.vertices.write_buffer(&render_device, &render_queue);
         ui_meta.indices.write_buffer(&render_device, &render_queue);
         *previous_len = batches.len();
@@ -1069,13 +1003,13 @@ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetGradientViewBindGroup
 pub struct DrawGradient;
 impl<P: PhaseItem> RenderCommand<P> for DrawGradient {
     type Param = SRes<GradientMeta>;
-    type ViewQuery = Read<ExtractedView>;
+    type ViewQuery = ();
     type ItemQuery = Read<GradientBatch>;
 
     #[inline]
     fn render<'w>(
         _item: &P,
-        view: &'w ExtractedView,
+        _view: (),
         batch: Option<&'w GradientBatch>,
         ui_meta: SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
@@ -1095,18 +1029,8 @@ impl<P: PhaseItem> RenderCommand<P> for DrawGradient {
         pass.set_vertex_buffer(0, vertices.slice(..));
         // Define how to "connect" the vertices
         pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
-        let viewport = view.viewport;
-        if let Some(rect) = batch.scissor {
-            let [x, y, width, height] = viewport_scissor(rect, viewport);
-            if width == 0 || height == 0 {
-                return RenderCommandResult::Skip;
-            }
-            pass.set_scissor_rect(x, y, width, height);
-        }
+        // Draw the vertices
         pass.draw_indexed(batch.range.clone(), 0, 0..1);
-        if batch.scissor.is_some() {
-            pass.set_scissor_rect(viewport.x, viewport.y, viewport.z, viewport.w);
-        }
         RenderCommandResult::Success
     }
 }
@@ -1240,36 +1164,6 @@ mod radial_gradient_tests {
             resolved.iter().map(|s| s.1).collect::<Vec<_>>(),
             [0., 40., 80., 100.]
         );
-    }
-
-    #[test]
-    fn coarse_bounds_round_outward_and_respect_the_viewport() {
-        let mut clip = CalculatedClip::default();
-        clip.push_rect(Rect::new(0.25, 4.5, 6.25, 50.1), Affine2::IDENTITY);
-        let positions = [Vec2::ZERO, Vec2::X * 80., Vec2::splat(80.), Vec2::Y * 80.];
-        let bounds = clip_bounds(&clip, positions).unwrap();
-        assert_eq!(bounds, Rect::new(0., 4., 7., 51.));
-        assert_eq!(
-            viewport_scissor(bounds, UVec4::new(40, 20, 60, 30)),
-            [40, 24, 7, 26]
-        );
-    }
-
-    #[test]
-    fn touching_ancestor_clips_have_no_area() {
-        let positions = [
-            Vec2::ZERO,
-            Vec2::X * 128.,
-            Vec2::splat(128.),
-            Vec2::Y * 128.,
-        ];
-        for angle in [0., 0.35] {
-            let map = Affine2::from_angle(angle);
-            let mut clip = CalculatedClip::default();
-            clip.push_rect(Rect::new(0., 0., 64.5, 128.), map);
-            clip.push_rect(Rect::new(64.5, 0., 128., 128.), map);
-            assert!(clip_bounds(&clip, positions).is_none());
-        }
     }
 
     #[test]

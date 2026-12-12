@@ -44,6 +44,14 @@ The [specification](spec.md) selects interior focus with automatic centering and
 
 [MDN’s center and focal point example](https://developer.mozilla.org/en-US/docs/Web/SVG/Tutorials/SVG_from_scratch/Gradients#center_and_focal_point) uses a 100 × 100 rectangle starting at (10, 10) in a 120 × 120 frame. The gradient’s outer center is (60, 60), its radius is 50, and its focus is (35, 35). The corresponding Bevy displacement is (−25%, −25%) of the rectangle. The reference uses red and blue in sRGB. The comparison concerns gradient geometry and stops, excluding SVG text, stroke and guide marks.
 
+## Scope decision
+
+The user chose existing Bevy clipping semantics and focal-point performance. The previous absolute crop test required a clipped rounded border to reproduce every pixel of a separately triangulated full border. The existing renderer already differs at some edge pixels when clipping changes the triangles. A new focus needs to preserve the same geometry and sampling coordinates under a given clip.
+
+An isolated debug build used the UI and renderer from `0a077b635` and the same centered fixtures as the narrowed build. Both ran the previous 40 border comparisons at each of 1× and 2× on Apple M1 Pro Metal, with displacement disabled throughout because pre-feature Bevy has no independent focus. The 80 checks include repeated controls. In both builds the comparison to a separately rendered full shape flagged 61 pixels across 32 checks, including a missing opaque pixel at tile coordinate (186, 279) at 2×. Comparing the same render between builds instead yielded byte-identical RGBA for all 80 crop/reference pairs, 92,160,000 bytes in total. The feature adds no differences in these controls.
+
+The feature therefore reuses `clip_polygon` and the existing render pass. The experiments below are historical. The shader edge list, custom scissor and shared UI antialiasing work are outside the current feature. Earlier diagnostic test names refer to the corresponding historical commits, not the current testbed.
+
 ## Full-quad clipping experiment — 2026-12-12
 
 **Status** — Investigation only. The renderer still uses the shared 148-byte, 15-attribute layout. FR-006 and SC-005 remain open for the additional cases below.

@@ -42,18 +42,18 @@ IDs are sequential. [P] marks work on separate files that can overlap within the
 
 ## Phase 4: User Story 2 — Shade an oval without distorting its outline (P1)
 
-**Goal** — Preserve the full ellipse through clipping and border masking. **Independent acceptance** — A 160 × 80 ellipse with (+30, −10) reads upper right. Its extrema stay fixed and the exposed border matches the current unclipped crop, including first exposure.
+**Goal** — Resolve focal offsets on the full ellipse. **Independent acceptance** — A 160 × 80 ellipse with (+30, −10) reads upper right. Its extrema stay fixed. Moving the focus preserves the opaque border’s coverage under the same clip, including on reveal.
 
 ### Tests
 
 - [X] T015 [P] [US2] Add tests in `crates/bevy_ui_render/src/gradient.rs` for unequal axes, all four automatic shapes, a displaced center, multiple segments, rounded border clipping, hidden edits, and nonradial controls. Add shader pipeline validation for all 11 color spaces with antialiasing on and off. Require successful pipeline creation for every combination.
-- [X] T016 [P] [US2] Extend `examples/testbed/ui.rs` with paired background and border ellipses, a near-rim focus, rotated corners and nested clips. Run the T004 comparator against known ray samples and a full reference with focus hidden, then fully hide, edit and reveal.
+- [X] T016 [P] [US2] Extend `examples/testbed/ui.rs` with paired background and border ellipses, a near-rim focus, rotated corners and nested clips. Run the T004 comparator against known ray samples and a matching crop with the focus hidden, then fully hide, edit and reveal.
 
 ### Implementation and evidence
 
 - [X] T017 [US2] Apply [ResolvedGradient::Radial.size and ResolvedGradient::Radial.center](data-model.md#resolved-geometry) to elliptical and automatic shapes in `crates/bevy_ui_render/src/gradient.rs`. Preserve horizontal stop units and validate scaled distances in `crates/bevy_ui_render/src/gradient.wesl`. Rerun T015 geometry cases.
 - [X] T018 [US2] Preserve [UiGradientVertex.focal_offset, UiGradientVertex.g_start and UiGradientVertex.g_dir](data-model.md#regular-vertex-contract) across clipping and every segment in `crates/bevy_ui_render/src/gradient.rs`. Ensure latest size, offset and stops reach the first revealed frame. Rerun T015–T016 including shader validation.
-- [X] T019 [US2] Run the original story matrix at 1× and 2× display scale for SC-001/002 and record upper-right unmarked direction evidence in `target/focal/us2/`. Compare all retained pixels to SC-003, allow additional blending only across the clip, require zero spill into excluded regions and border openings, and archive first-reveal evidence for FR-006 and SC-005. This check covers the original fixtures only. The separate [magnified UI transform regression](research.md#shared-ui-border-antialiasing) remains open.
+- [X] T019 [US2] Run the story comparator at 1× and 2× and record upper-right lighting. Verify a hidden focus changes visible colors without changing an opaque border’s coverage. Compare the first revealed crop to the same displaced control under the same clip. See the [scope decision](#focal-point-only-scope).
 
 ## Phase 5: User Story 3 — Preserve existing artwork (P1)
 
@@ -92,7 +92,7 @@ IDs are sequential. [P] marks work on separate files that can overlap within the
 - [X] T032 [P] Run candidate-only native checks (use after mode, never regenerate the before set) in `specs/008-radial-gradient-focal-point/quickstart.md`, verify the targeted tests actually ran, and check formatting and the three existing examples. Include `cargo test --example radial_gradient` for the public example from T038. Record failures and reruns.
 - [X] T033 [P] Run both Wasm checks and both browser smoke cases for `examples/testbed/ui.rs` per [web compatibility](quickstart.md#web-compatibility). Archive backend identity, shader diagnostics and captures under `target/focal/web/`. Leave unavailable backends open.
 - [X] T034 [P] Review `crates/bevy_ui/src/gradients.rs` public documentation and `_release-content/migration-guides/radial_gradient_focal_point.md` against the approved contract and six example literals. Record any migration gaps.
-- [ ] T035 Compare centered and offset workloads with T002 under `target/focal/performance/` using the [repeat and escalation rule](quickstart.md#performance-comparison). Record timing and structural deltas, justify offset cost and hold acceptance for unresolved regressions.
+- [X] T035 Compare centered and offset workloads with the original T002 harness on macOS debug using the [repeat and escalation rule](quickstart.md#performance-comparison). Record timing and structural deltas, justify offset cost and hold acceptance for unresolved regressions.
 - [X] T036 Obtain independent standards and specification reviews against `.specify/memory/constitution.md` and `specs/008-radial-gradient-focal-point/spec.md`. Resolve findings with failing checks and passing reruns as applicable. Keep unverified visual or performance evidence open.
 - [ ] T037 Reconcile FR-001–006 and SC-001–005 with the recorded results in `specs/008-radial-gradient-focal-point/tasks.md`. Update `specs/008-radial-gradient-focal-point/quickstart.md` with final reproducible commands. Close only verified outcomes.
 
@@ -123,6 +123,24 @@ Demonstrate US1 as the first vertical slice after preserving the original eviden
 ## Notes
 
 Use the [validation guide](quickstart.md) for all measurements. Incorrect light direction fails. Uncertain perception requires independent reassessment. Keep visual gaps open when only CPU or shader checks are available. Checklist approval covers requirements quality only.
+
+## Focal point only scope
+
+The requester limited this feature to performant focal-point support. FR-006 and SC-005 require compatibility with the same clip in pre-feature Bevy. The baseline is the implementation before focal support, not an idealized unclipped border. No changes to the common clipper, border antialiasing, single-stop rendering or centered stop ownership are required.
+
+- Removed the radial edge-list module, GPU edge texture, fragment clipping loop, scissor handling and related testbed infrastructure. The ordinary polygon path handles every gradient. The existing shader layout still uses 148 bytes and 15 attributes.
+- Rebuilt the original UI and renderer from `0a077b635` and the focal-only renderer with the same centered probe. The [comparison](research.md#scope-decision) found identical results under matching clips.
+- In the current story the hidden offset changed 1,175 opaque pixels at 1× and 4,853 at 2× without changing alpha. Restoring the offset while fully hidden gave the expected artwork on the first revealed frame at both scales.
+- Removing the entire endpoint guard made a displaced half-opacity sample read 191 while its centered control read 128. Restricting the guard to nonzero focal displacement produced alpha 128 at and immediately past the displaced stop. The centered path retains Bevy’s original blending rules.
+- Native macOS debug Metal verification passed 17 renderer tests, seven ordinary testbed tests, two public example tests, authoring, reflection, serialization, the story and six selected GPU tests. These include the exact rim regression, 22 shader combinations and ten original image comparisons (9,216,000 pixel comparisons, zero RGBA difference). Evidence is in `target/focal/scope/` and `target/focal/after/alpha-14/`. Earlier browser results predate this change.
+
+### T035 — Focal-only Metal comparison
+
+Apple M1 Pro, Rust 1.97.1, debug. Five pairs of the original 64-circle benchmark alternated build order. Each run warmed up for 120 frames and measured 600 updates including GPU completion. The freshly built original from `0a077b635` had median/p95 of 12.462/14.173 ms and slowest runs of 12.749/14.954 ms. The focal-only centered build measured 12.463/14.092 ms. Both passed against the matched original. The median paired frame difference was +0.0012 ms. Five separate displaced runs measured 12.446/13.746 ms. All runs preserved 64 draw ranges, one variant, 148-byte stride and 15 attributes. Differences this small do not establish a speedup or predict release cost. See `target/focal/scope/performance.log`, `target/focal/scope/paired-*/` and `target/focal/after/performance-offset-2/`. The comparison of identical crops is recorded in `target/focal/scope/comparison.json`. T037 remains open for final review of this narrower revision.
+
+## Historical implementation evidence
+
+The records below describe earlier revisions. They preserve the investigation history. Clipping-specific fixes, fixtures and acceptance decisions below are superseded by the focal-point-only scope above. Use the current [quickstart](quickstart.md) for executable checks.
 
 ## Baseline execution record
 

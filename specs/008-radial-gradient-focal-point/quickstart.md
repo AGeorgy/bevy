@@ -45,14 +45,14 @@ Starting with T008, the separate native story fixture runs via `BEVY_RADIAL_FOCU
 - Calibrate with synthetic pairs covering equality, a one-step pass, a two-step failure, a two-pixel shift, an opaque hole and a spill. Compare alpha before opaque composition. For color comparisons use the same representation on both sides.
 - Compute targets from the authored full shape and known ray fractions independently of production distance math. At each of the four extrema E the expected midpoint is halfway from the known effective focus F to E. Locate the measured transition from image samples along the ray using the distinct reference stop colors. Use a separate high-contrast rim marker in the gradient stops for contour measurements when the terminal color extends past the rim. Keep lighting-review images unmarked. Measure at pixel centers in display space. Enforce SC-001/002 position limits, including a one-pixel maximum midpoint distance. Use the [sample reference](#sample-reference) for opacity, hints and extended stops. Keep geometric midpoint measurements separate from channel comparisons.
 - For the shader failure case use a 60-pixel circle with focus (−20, −10) relative to its center at 1×. The horizontal extrema give midpoint targets (−40, −5) and (20, −5). The original centered distance cannot place both correctly. Require a midpoint failure with a passing zero-offset control. Keep the same payload and fixture for the passing rerun.
-- For FR-002 change only the middle radial layer in a three-layer stack. Compare each untouched layer in isolation, its geometry and ordering, and the unobscured region of the composite. Allow the changed fade to reveal underlying artwork. For FR-006 compare every fully retained pixel with the current unclipped reference, including the first frame after hidden edits. Derive excluded, retained and crossing pixels from the intended transformed masks independently of actual output. Apply SC-003 and SC-005 below.
+- For FR-002 change only the middle radial layer in a three-layer stack. Compare each untouched layer in isolation, its geometry and ordering, and the unobscured region of the composite. Allow the changed fade to reveal underlying artwork. For FR-006 use identical clip geometry on each side of the comparison.
 - For SC-004 compare decoded focus and inset in display space, and use image evidence for coverage and recovered highlight location. Keep both geometric and image evidence for two complete cycles.
 
 ### Sample reference
 
 For the isolated numerical cases use a single sample per pixel, no postprocessing, a transparent target and fully covered pixels. Use physical pixel centers (column + 0.5, row + 0.5) mapped into the gradient’s local coordinates at the actual scale. Independently intersect the forward ray from the known focus F through sample X with the known circle or ellipse. Let u be the distance from F to X divided by the distance from F to that intersection. At F use zero. Continue past the rim for u > 1. Use a double-precision geometric reference independent of the production shader.
 
-For each of the four rays toward the extrema, compare actual pixel centers bracketing the nominal midpoint. Calculate the expected alpha separately at each center as `0.5 + abs(u − 0.5)` for 0 ≤ u ≤ 1 and 1 beyond the rim. Only u = 0.5 has expected alpha 0.5. Never compare a filtered average of neighbors with the ideal minimum. For example, at 1× with an integer-aligned center and F = (−20, −10), the pixel center (−40.5, −5.5) has expected alpha about 0.51266, or 131/255 after rounding. Include this case and a two-step error in the synthetic tests. Compare each measured byte with the rounded expected byte, allowing at most one step.
+For each of the four rays toward the extrema, compare actual pixel centers bracketing the nominal midpoint. Calculate the expected alpha separately at each center as `0.5 + abs(u − 0.5)` for 0 ≤ u ≤ 1 and 1 beyond the rim. Use this reference for displaced samples. Centered gradients retain existing stop blending. Never compare a filtered average of neighbors with the ideal minimum. For example, at 1× with an integer-aligned center and F = (−20, −10), the pixel center (−40.5, −5.5) has expected alpha about 0.51266, or 131/255 after rounding. Include this case and a two-step error in the synthetic tests. Compare each measured byte with the rounded expected byte, allowing at most one step.
 
 Use two additional isolated opaque black-to-white gradients in linear RGBA with explicit stops. Compare raw linear RGB in a linear target before display conversion. Alpha stays 1. The table gives exact ray landmarks. For nearby actual pixels evaluate the functions at their own u, using the same one-step limit per channel.
 
@@ -112,7 +112,7 @@ unset CARGO_TARGET_DIR CARGO_PROFILE_DEV_DEBUG CARGO_INCREMENTAL
 python3 -m http.server 8000 --bind 127.0.0.1 --directory target/focal/web/webgl2
 ```
 
-Serve the second backend by changing the final directory to `webgpu` after stopping the first server. Use the wasm-bindgen CLI matching Cargo.lock (0.2.128 for these results). Open localhost port 8000 at 1280 × 720, scale 1. Focus the canvas and advance with Space, counting 15 actual scene transitions from Image. Wait for each scene to respond. Bevy must report Gl or BrowserWebGpu as appropriate. Record the browser, adapter, shader diagnostics and canvas capture. The unmarked highlight targets in canvas pixels are (120,120), (100,350) and (150,590). Compare the rotated clipped band with the neighboring full band at equal tile-local positions, then press C three times to show the full band, hide it and restore the original crop. Require no spill or unexpected fallback. The controls are outside the measured crop. Archive results under the corresponding backend directory. Temporary build files and generated bindings can be discarded after inspection.
+Serve the second backend by changing the final directory to `webgpu` after stopping the first server. Use the wasm-bindgen CLI matching Cargo.lock (0.2.128 for these results). Open localhost port 8000 at 1280 × 720, scale 1. Focus the canvas and advance with Space, counting 15 actual scene transitions from Image. Wait for each scene to respond. Bevy must report Gl or BrowserWebGpu as appropriate. Record the browser, adapter, shader diagnostics and canvas capture. The unmarked highlight targets in canvas pixels are (120,120), (100,350) and (150,590). Press C three times to show the full band, hide it and restore the original crop. Compare the restored crop with the initial crop at the same coordinates. Require no new spill or unexpected fallback. The controls are outside the measured crop. Archive results under the corresponding backend directory. Temporary build files and generated bindings can be discarded after inspection.
 
 ## Observe rendered output
 
@@ -131,12 +131,12 @@ Close the first run before the second. Use the existing scene for regression che
 | Defaults | Compare omission, zero and reset. Move the gradient center right 20 pixels, then resize. Repeat with a fixed offset (−20, −10). | Zero follows the center. The fixed offset travels with it while interior. |
 | Responsive | Use radius 60 and a centered-anchor 25% horizontal offset. Shrink the element width from 200 to 160 at 1×. | Focus is 50 then 40 pixels right of the gradient center. Clipping alone leaves it unchanged. |
 | Translucency | Give the circular midpoint half opacity over a contrasting layer and move the highlight. | Midpoint color and half opacity remain together halfway along each ray. Only the fade moves within the unchanged boundaries. |
-| Ancestor clipping | Hide the focus and cut across a rotated rounded border. Fully hide it, edit offset, stops and size, then reveal it. | The first visible frame matches the corresponding portion of the latest unclipped artwork. |
+| Ancestor clipping | Hide the focus by cropping the rotated border, then edit the offset while fully hidden and reveal it. | Coverage is unchanged by focal movement. The first visible frame uses the updated offset. |
 | Resize | Step twice through original, contact, smaller, collapsed and original sizes with offset (+24, −18) | Circle contacts at radius 30. Ellipse contacts at radii (40, 22.5). At contact and beyond, focus remains strictly inside along the same ray within one displayed pixel of the rim. Collapse matches no-focus behavior. Growth restores the request. |
 
 For each full shape compare the midpoint stop with the halfway point from the highlight to each of the four extrema. Measure from pixel centers with one displayed pixel tolerance for each target, center coordinate and dimension. Record the reviewer’s direction judgments for both complete unmarked images before revealing the expected directions. The circle must read upper left and the ellipse upper right. An incorrect direction fails. Uncertainty remains open for independent reassessment under the same rule. Check the opaque scenes for seams and unintended underlay exposure, including transformed and clipped copies. Verify strict interior placement numerically as a screenshot cannot distinguish every subpixel offset.
 
-For SC-005 compare the same transformed artwork with and without the ancestor clip. Fully retained pixels, including smoothed corners, must meet the one-step limit. Only pixels straddling a clip boundary may acquire additional blending. Fully excluded pixels and the border opening must receive zero gradient contribution. No geometry tolerance excuses a hole or spill. Capture the first revealed frame separately from the settled image.
+For SC-005 compare the same rotated border before and after moving the focus under an identical crop. With opaque stops alpha must stay identical while some fully covered pixels change color. Edit the offset while hidden and compare the first revealed crop with the matching displaced control.
 
 ## Performance comparison
 
@@ -161,13 +161,10 @@ On macOS debug, run from the repository root with the baseline toolchain. Choose
 cargo run --example radial_gradient
 cargo run --example testbed_ui -- RadialFocus
 cargo run --example testbed_ui -- RadialFocusEditor
-BEVY_RADIAL_FOCUS_CHECK=1 BEVY_RADIAL_STAGE=review/native cargo run --example testbed_ui -- RadialFocus
+BEVY_RADIAL_FOCUS_CHECK=1 BEVY_RADIAL_STAGE=review/focal-only cargo run --example testbed_ui -- RadialFocus
 cargo test --example testbed_ui radial_focus::lighting_references -- --exact --ignored --nocapture
 cargo test --example testbed_ui radial_focus::fractional_ellipse_rim_color -- --exact --ignored --nocapture
 cargo test --example testbed_ui radial_focus::exact_stop_opacity -- --exact --ignored --nocapture
-cargo test --example testbed_ui radial_focus::nested_clip_edges -- --exact --ignored --nocapture
-cargo test --example testbed_ui radial_focus::touching_clip_edges -- --exact --ignored --nocapture
-cargo test --example testbed_ui radial_focus::magnified_border_clip_parity -- --exact --ignored --nocapture
 cargo test --example testbed_ui radial_focus::mdn_reference -- --exact --ignored --nocapture
 cargo test --example testbed_ui radial_focus::all_gradient_pipelines -- --exact --ignored --nocapture
 BEVY_RADIAL_BASELINE=after cargo test --example testbed_ui radial_focus::baseline_equivalence -- --exact --ignored --nocapture
@@ -177,25 +174,10 @@ In RadialFocus, keys 1–6 select zero, shifted center, fixed offset, shifted ce
 
 For a larger unmarked comparison, the lighting_references test reuses the scene’s displaced circle and ellipse at 4× and writes `target/focal/review/lighting.png`.
 
-The exact-stop regression places a 121 × 121 node at the target origin with radius 60 and focal displacement (+30, 0). Pixel (105, 60) samples the midpoint. A centered copy samples the same stop at (218, 60). At (105, 188) the distance is 30 and the middle stop is one representable step below 30, with a first stop at −100. Require alpha 128 ± 1 in all three cases.
+For a displaced 121 × 121 circle with radius 60 and offset (+30, 0), pixel (105, 60) samples the translucent midpoint. At (105, 188) the distance is 30 and the middle stop is one representable step below 30 with a first stop at −100. Require alpha 128 ± 1 in both displaced cases.
 
 For the ellipse with focus at (0, −39), require an opaque tile and a peak within one physical pixel per axis of the focus. Check both pixel columns straddling the vertical axis between the top rim and the focus. Compare their colors with the ray intersection at each pixel center, allowing one step per channel. The testbed logs these samples under `near rim`.
 
-Compare the rotated border with an ordinary 110-unit crop and a 55-unit crop under 2× scale. A child cancels the scale so both crops cover the same area. Exercise centered and displaced gradients with antialiasing on and off at both display scales. Require the same retained pixels as the full border under SC-005.
+Compare the 110-unit crop before and after moving the focus. Do not compare rounded-edge rasterization across different clip geometries as a focal-point acceptance test.
 
-The separate contour capture uses coincident white and black stops at 100%. For each scale the comparator writes `contours-*.png`, `measurements-*.json` and `border-*.json` alongside the ordinary captures. The independent mask checks the transformed rounded band and opening, plus ancestor visibility, with separate counts for channel failures, spill and geometric coverage errors. Inspect the first offending coordinate on failure.
-
-
-The full story checks 40 border comparisons at each scale. In addition to the scaled and ordinary crops, it tests a redundant fractional ancestor, one and two identical white stops, and 13 fractional or rotated transforms with antialiasing both on and off. The separate nested_clip_edges test intersects two 100-unit square clips rotated 45° apart over a 160 × 160 gradient. Compare every pixel center to the analytic octagon. All eight edges must contribute.
-
-## Boundary and capacity regressions
-
-In `touching_clip_edges`, the shared edge passes through x = 64.5. Require zero painted pixels at contact and with a one-unit gap. For a one-unit overlap only column 63 may be painted, for exactly 128 pixels. The CPU tests also cover an oblique line intersection and reflected boundary ownership.
-
-Run `cargo test -p bevy_ui_render --lib gradient::clip` for dimension rounding, the 2²⁴ address boundary, rollback and frame recovery. These checks inject small limits and use arithmetic at the upper boundary. They do not allocate a 256 MiB device texture.
-
-The opening check transforms all four pixel corners back into border-local coordinates. If all four corners lie in the convex opening, the entire pixel lies there. At 15° the straight-edge test distinguishes 0.65 pixels of clearance from 0.55. The magnified parity check compares every retained pixel against the unclipped reference at 1× and 2× UI transform scale and requires zero contribution beyond the parent crop.
-
-### Separate shared UI antialiasing regression
-
-Run `cargo test --example testbed_ui radial_focus::magnified_border_boundaries -- --exact --ignored --nocapture` separately. This strict check expects zero alpha for every pixel wholly inside the opening or wholly beyond the outer curve of a 64-unit rounded border translated by −0.25 units. It counts both regions before asserting, so a failure in one cannot mask a failure in the other. At 2× UI magnification it currently fails even without ancestor clipping. The parity check above must not be used as evidence that the underlying smoothing issue is fixed. See [the reproduction](research.md#shared-ui-border-antialiasing).
+The separate contour capture uses coincident white and black stops at 100%. Inspect the per-scale scene, contour, measurement and reveal files in the chosen stage.

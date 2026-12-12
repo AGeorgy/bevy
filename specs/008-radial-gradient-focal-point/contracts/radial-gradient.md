@@ -31,7 +31,7 @@ The origin is the current gradient center. Keep the existing sizing rules of `Ui
 
 ## Migration and compatibility
 
-Each non-final radial stop interval excludes its end. Compare the sample distance directly with the end distance before interpolation, even when the interpolation factor rounds to one. This corrects double blending at translucent stops for both centered and displaced gradients. A 50% opaque stop over transparent black gives alpha 128 ± 1 instead of about 191. Keep the existing SC-003 example comparisons and tolerances unchanged.
+Keep the original stop blending for centered gradients. For a displaced ray reaching a shared stop, the following interval owns its endpoint so an exact midpoint is blended only once. Clipping and border smoothing follow the existing renderer.
 
 Keep reflection and feature-gated serialization. Default missing named fields to `UiPosition::default()` via `#[reflect(default)]` and feature-gated `serde(default)`. Test old named RON, zero and nonzero offset round trips, and constructing from a reflected value missing the field. Unversioned positional binary data may require migration. No promise of compatibility with older readers of new data.
 

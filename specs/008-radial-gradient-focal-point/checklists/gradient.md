@@ -29,7 +29,7 @@
 ## Clipping and scenario coverage
 
 - [x] CHK009 Does the specification distinguish the full gradient outline from the portion visible through an ancestor clip, including which defines the center and radii? [Coverage, Spec §Key Entities, §FR-002] [Spec §FR-006]
-- [x] CHK010 Is the expected color at each retained point defined relative to the same unclipped gradient when the clip hides the focal point? [Coverage, Spec §FR-003, Plan §Test interface] [Spec §FR-006, §SC-005]
+- [x] CHK010 Is focal movement checked under the same clip, including when the focus is hidden? [Coverage, Spec §FR-003, Plan §Test interface] [Spec §FR-006, §SC-005]
 - [x] CHK011 Are border-only coverage, the unpainted interior and correspondence with the background band defined independently of focal placement? [Coverage, Spec §User Story 2]
 - [x] CHK012 Are the expected boundaries of a partially clipped, transformed border clear where rounded edges intersect the clip? [Edge case, Spec §SC-003] [Spec §FR-006, §SC-005]
 - [x] CHK013 Is the expected appearance after complete clipping and subsequent exposure specified if the gradient changed while hidden? [Recovery, Spec §FR-002] [Spec §FR-006]
@@ -45,7 +45,7 @@
 - [x] CHK017 Are position and contour tolerances expressed in displayed pixels with an explicit reference scale and per-axis measurement convention? [Measurability, Spec §SC-001, §Assumptions, Quickstart §Observe rendered output]
 - [x] CHK018 Is the midpoint criterion defined for all four extrema of both complete reference shapes, separately from partially visible shapes? [Measurability, Spec §SC-002, Quickstart §Observe rendered output]
 - [x] CHK019 Does the no-visible-change rule specify how to classify small color or opacity differences under matched viewing conditions? [Measurability, Spec §SC-003]
-- [x] CHK020 Does the coverage criterion define allowable edge variation separately from an actual gap or color outside a clip? [Measurability, Spec §SC-003, §SC-004] [Spec §SC-005]
+- [x] CHK020 Does the coverage criterion distinguish a new focal regression from existing rasterization under an identical clip? [Measurability, Spec §SC-003, §SC-004] [Spec §SC-005]
 - [x] CHK021 Is the expected lighting direction stated for each unmarked reference with a clear rule for an inconclusive reviewer judgment? [Clarity, Spec §SC-002]
 - [x] CHK022 Do the acceptance criteria distinguish measurable highlight positions from gradients without a unique brightest point? [Assumption, Spec §Assumptions, §SC-001]
 
@@ -63,7 +63,7 @@ The written criteria cover all 22 questions. This assessment is separate from re
 | CHK009–013 | FR-006, Story 2 and SC-005 define the full reference geometry, retained samples when the focus is hidden, the transformed border opening and the first visible frame after hidden edits. |
 | CHK014–016 | Edge Cases, FR-005 and SC-004 cover interior, contact, exterior, collapse and recovery. Containment keeps direction and bounds the inset. A strictly interior request never receives the inset. |
 | CHK017–018, CHK022 | SC-001/002, Assumptions and the [reference scenes](../quickstart.md#observe-rendered-output) tie location and four midpoint checks to complete reference shapes with distinct highlights. Clipped portions use retained samples instead. |
-| CHK019–021 | SC-002/003/005 distinguish channel error, visible changes, partial edge blending and prohibited spill. Both lighting directions are named. Uncertainty requires independent reassessment. |
+| CHK019–021 | SC-002/003/005 distinguish channel error and new changes in coverage from inherited edge behavior. Both lighting directions are named. Uncertainty requires independent reassessment. |
 
 Two details to carry into task generation: use a displaced center to distinguish the offset origin from the element center, and secure a transparent baseline before changing the gradient path. Window screenshots alone cannot establish the opacity criterion.
 
@@ -72,4 +72,4 @@ Two details to carry into task generation: use a displaced center to distinguish
 - CHK003–006 — [Contract](../contracts/radial-gradient.md) and FR-001/004 distinguish the offset origin, sizing basis, reset behavior and migration costs.
 - CHK009–013 — Story 2, FR-006 and SC-005 define retained colors, hidden edits, rounded edges and border openings. See the [validation guide](../quickstart.md).
 - CHK007 and CHK019–021 — FR-002/003 and SC-002/003/005 separate geometric coverage from opacity, set channel limits and define independent reassessment.
-- The requester approved CHK001–022 on 2026-12-12 after the API and requirements review. Implementation and visual verification remain pending. `$speckit-implement` reads these markers as a gate and must not modify them. [The built-in checklist](requirements.md) is maintained separately by `$speckit-specify` and `$speckit-clarify`.
+- The requester approved CHK001–022 on 2026-12-12 after the API and requirements review. The later scope decision narrows clipping to nonregression checks. `$speckit-implement` reads these markers as a gate and must not modify them. [The built-in checklist](requirements.md) is maintained separately by `$speckit-specify` and `$speckit-clarify`.

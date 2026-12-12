@@ -56,8 +56,7 @@ specs/008-radial-gradient-focal-point/
 crates/bevy_ui/src/gradients.rs                 public field, defaults, docs and tests
 crates/bevy_ui/src/geometry.rs                  existing UiPosition resolution, reused unchanged
 crates/bevy_ui_render/src/gradient.rs           extraction, regular vertices and renderer tests
-crates/bevy_ui_render/src/gradient/clip.rs      shared clip texture and local edge equations
-crates/bevy_ui_render/src/gradient.wesl         clip evaluation, flat payload and distance evaluation
+crates/bevy_ui_render/src/gradient.wesl         focal payload and radial distance evaluation
 tests/radial_gradient.rs                      root integration tests using existing RON dev dependency
 examples/testbed/ui.rs                          scene registration
 examples/testbed/radial_scene.rs                placement, clipping and resize controls
@@ -77,7 +76,7 @@ The original assessment used a mesh development branch. This feature starts from
 
 ## Evidence required before changing behavior
 
-For T001–T005 the requester selected native macOS debug only to limit build storage. The local comparison used the same debug profile. The offscreen test target reuses the example registrations and avoids a second CI-feature build. Release timing and web checks remain outside this run. The earlier macOS debug T035 acceptance applied to the pre-edge-list renderer. For the current renderer, [T035 and T037 remain open pending timing disposition](tasks.md#clipping-cost-and-t035-recheck). T033 was verified separately during the remaining-task pass.
+The requester selected macOS debug to limit build storage. The earlier web smoke and timing results apply to the revisions that produced them. See [current verification](tasks.md#focal-point-only-scope).
 
 Keep the original display captures and repeatable alpha references for both examples. Use the same authored layers, order, layout, camera mapping, scale, fixed frame and color settings as the examples. The preferred source is the original scene setup with capture-only instrumentation. A separate fixture must demonstrate equivalence using the [baseline protocol](quickstart.md#baseline-equivalence) before it can stand in for an example. If a capture is missing or unstable, leave setup open and stop before authoring or renderer changes.
 
@@ -94,7 +93,7 @@ Deliver one observable story at a time. Capture baseline images first. Pair each
 | Story | Red-to-green evidence | Acceptance |
 |---|---|---|
 | 1. Circular placement | Resolve offsets once in the shared extraction path. Exercise a nonzero circle, empty and single stops, and neighboring layers. Prove the old distance calculation fails with the new payload before changing it. Include the 125% terminal stop, 0.25 starting hint and translucent midpoint cases from the validation guide. | FR-001–003, SC-001–002. Fixed circle, midpoint color and half-opacity together. |
-| 2. Ellipse and border | Exercise explicit and automatic radii, center-relative anchors, scale, nested clip edges, border masks, each stop segment and linear/conic controls. Compare hidden-focus crops of transformed rounded borders, then change stops, size and offset during complete clipping and compare the first visible frame. Check the regular layout and both antialias modes. | FR-001–003, FR-006, SC-001–003 and SC-005. Four extrema, retained colors, no spill or holes. |
+| 2. Ellipse and border | Test the four automatic shapes and fixed radii. Compare centered and displaced opaque coverage under identical crops, then edit the focus while hidden and check the first visible frame. | FR-001–003, FR-006, SC-001–003 and SC-005. Preserve the existing clipping path. |
 | 3. Compatibility | Reuse Story 1 resolution. Test constructor, default, reset, moving center, percentages, responsive values crossing zero, named RON and reflection. Repair only demonstrated lifecycle or compatibility failures. Compare centered output with both existing examples. | FR-001, FR-004, SC-003. No visible change and at most one step per channel. |
 | 4. Resize | Drive the extraction path through layout changes without editing the request. Check exact contact, strictly interior subpixel offset, exterior ellipse corners, nonuniform transforms, zero axes, invalid input and two recovery cycles. | FR-005, SC-004. Finite focal payload, preserved request and directional inset. |
 
@@ -110,6 +109,6 @@ No constitution exceptions were identified. Phase 1 ends with this design. Imple
 
 ## Implementation decisions from the Metal comparisons
 
-Preserve the original quad for all radial fills, including single-stop borders. Polygon clipping changed interpolation at rounded corners. Scissoring aligned clips fixed only a subset of cases, and redrawing narrow strips made rotated clips expensive. The approved follow-up uses a per-draw edge list in a shared texture. Each radial stop interval references the same list. Fully enclosing edges require no fragment tests. Use half-open edge ownership and reject empty intersections before rounding. For a draw that cannot fit within the device texture or exact f32 address range, roll back its partial list and fall back to polygon clipping with a one-time warning. For a cut that would otherwise shade a large hidden region, use the outward-rounded screen bounds of the clipped polygon as an optional scissor. Keep the original triangles. Apply the scissor only when its rectangle has less than half the projected quad area, then restore the camera viewport. The regular vertex layout, batch ranges and pipeline variants stay unchanged. Linear and conic gradients retain polygon clipping. See the [experiment](research.md#full-quad-clipping-experiment--2026-12-12) and [transport contract](data-model.md#radial-clipping).
+The requester narrowed the feature to independent focus and performance. Use the existing polygon clipper for all gradient types. Pass only the normalized offset and focal coefficient as flat data. Restore the original single-stop path and leave the shared UI shader unchanged. No clip texture, extra bind group entry, edge loop or per-draw scissor is required. The earlier experiments are [historical comparisons](research.md#full-quad-clipping-experiment--2026-12-12).
 
 The approved article follow-up adds the [independent ray reference](research.md#reference-geometry-and-interactive-controls) and a RadialFocusEditor scene. Its static 100-unit square follows MDN geometry. The large panel uses the agreed center-relative displacement. Handle travel is limited to the panel and keeps the focus inside. No radius editing or spread modes are included.
