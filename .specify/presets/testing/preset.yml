@@ -1,0 +1,14 @@
+schema_version: "1.0"
+preset:
+  id: testing
+  name: Testing policy
+  version: "1.0.0"
+  description: Request test-driven development for behavior changes in new feature specifications.
+requires:
+  speckit_version: ">=1.5.0,<2"
+provides:
+  templates:
+    - type: template
+      name: spec-template
+      file: templates/testing.md
+      strategy: append
