@@ -89,14 +89,18 @@ IDs are sequential. [P] marks work on separate files that can overlap within the
 
 ## Phase 7: Polish and cross-cutting concerns
 
-- [ ] T032 [P] Run candidate-only native checks (use after mode, never regenerate the before set) in `specs/008-radial-gradient-focal-point/quickstart.md`, verify the targeted tests actually ran, and check formatting and all three examples. Record failures and reruns.
+- [ ] T032 [P] Run candidate-only native checks (use after mode, never regenerate the before set) in `specs/008-radial-gradient-focal-point/quickstart.md`, verify the targeted tests actually ran, and check formatting and the three existing examples. Include `cargo test --example radial_gradient` for the public example from T038. Record failures and reruns.
 - [ ] T033 [P] Run both Wasm checks and both browser smoke cases for `examples/testbed/ui.rs` per [web compatibility](quickstart.md#web-compatibility). Archive backend identity, shader diagnostics and captures under `target/focal/web/`. Leave unavailable backends open.
 - [ ] T034 [P] Review `crates/bevy_ui/src/gradients.rs` public documentation and `_release-content/migration-guides/radial_gradient_focal_point.md` against the approved contract and six example literals. Record any migration gaps.
 - [ ] T035 Compare centered and offset workloads with T002 under `target/focal/performance/` using the [repeat and escalation rule](quickstart.md#performance-comparison). Record timing and structural deltas, justify offset cost and hold acceptance for unresolved regressions.
 - [ ] T036 Obtain independent standards and specification reviews against `.specify/memory/constitution.md` and `specs/008-radial-gradient-focal-point/spec.md`. Resolve findings with failing checks and passing reruns as applicable. Keep unverified visual or performance evidence open.
 - [ ] T037 Reconcile FR-001–006 and SC-001–005 with the recorded results in `specs/008-radial-gradient-focal-point/tasks.md`. Update `specs/008-radial-gradient-focal-point/quickstart.md` with final reproducible commands. Close only verified outcomes.
 
+- [ ] T038 Add the public `examples/ui/styling/radial_gradient.rs` example and register it in `Cargo.toml` and `examples/README.md`. Show a centered reference beside a mouse-controlled highlight for both a circle and an ellipse. Explain the controls on screen. Write failing tests for center-relative pointer offsets and reset, then implement and rerun them. Run `cargo run --example radial_gradient` in macOS debug and record visual evidence that the outlines stay fixed and reset restores the default centered appearance. Preserve both existing gradient examples as regression references.
+
 ## Dependencies and execution order
+
+T038 was added after numbering. Run it after T031 and before T032 so the public example is included in final checks and review.
 
 Setup → foundational evidence → US1 → US2 → US3 → US4 → final review. All stories are P1. US1 supplies shared authoring and transport. US2 adds ellipse coverage for the two-shape acceptance checks in US3 and US4. US4 depends on the responsive resolution exercised in US3. Complete one story at a time because they share renderer files.
 
