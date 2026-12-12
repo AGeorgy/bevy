@@ -93,11 +93,23 @@ The baseline run predates the new tests. Record which tests exist at that revisi
 Use the repository [Wasm guide](../../examples/README.md#wasm) and the `wasm32-unknown-unknown` target. Run separately because enabling WebGPU overrides WebGL2.
 
 ```sh
-cargo check --target wasm32-unknown-unknown --example testbed_ui --features webgl2
-cargo check --target wasm32-unknown-unknown --example testbed_ui --features webgpu
+export CARGO_TARGET_DIR="$PWD/target/focal/web/temp"
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+for backend in webgl2 webgpu; do
+  out="$PWD/target/focal/web/$backend"
+  mkdir -p "$out"
+  cargo check --locked --target wasm32-unknown-unknown --example testbed_ui --features "$backend" || break
+  cargo build --locked --target wasm32-unknown-unknown --example testbed_ui --features "$backend" || break
+  wasm-bindgen --target web --out-dir "$out" --out-name testbed_ui \
+    "$CARGO_TARGET_DIR/wasm32-unknown-unknown/debug/examples/testbed_ui.wasm" || break
+  sed 's@./target/wasm_example.js@./testbed_ui.js@' examples/wasm/index.html > "$out/index.html"
+  ln -sfn "$PWD/assets" "$out/assets"
+done
+unset CARGO_TARGET_DIR CARGO_PROFILE_DEV_DEBUG CARGO_INCREMENTAL
+python3 -m http.server 8000 --bind 127.0.0.1 --directory target/focal/web/webgl2
 ```
 
-Build and serve each variant separately following that guide. Select RadialFocus with the scene cycle on web. Record browser, adapter, active backend, pipeline errors and a capture of centered, displaced and clipped controls. Require the intended backend, successful shader creation and correct placement and clipping on each. A compile check or silent backend fallback cannot close the browser check.
+Serve the second backend by changing the final directory to `webgpu` after stopping the first server. Use the wasm-bindgen CLI matching Cargo.lock (0.2.128 for these results). Open localhost port 8000 at 1280 × 720, scale 1. Focus the canvas and advance with Space, counting 15 actual scene transitions from Image. Wait for each scene to respond. Bevy must report Gl or BrowserWebGpu as appropriate. Record the browser, adapter, shader diagnostics and canvas capture. The unmarked highlight targets in canvas pixels are (120,120), (100,350) and (150,590). Compare the rotated clipped band with the neighboring full band at equal tile-local positions, then press C three times to show the full band, hide it and restore the original crop. Require no spill or unexpected fallback. The controls are outside the measured crop. Archive results under the corresponding backend directory. Temporary build files and generated bindings can be discarded after inspection.
 
 ## Observe rendered output
 
@@ -148,9 +160,15 @@ cargo run --example testbed_ui -- RadialFocus
 cargo run --example testbed_ui -- RadialFocusEditor
 BEVY_RADIAL_FOCUS_CHECK=1 BEVY_RADIAL_STAGE=review/native cargo run --example radial_gradient
 cargo run --example testbed_ui -- RadialFocus
+cargo test --example testbed_ui radial_focus::lighting_references -- --exact --ignored --nocapture
+cargo test --example testbed_ui radial_focus::exact_stop_opacity -- --exact --ignored --nocapture
 cargo test --example testbed_ui radial_focus::mdn_reference -- --exact --ignored --nocapture
 cargo test --example testbed_ui radial_focus::all_gradient_pipelines -- --exact --ignored --nocapture
 BEVY_RADIAL_BASELINE=after cargo test --example testbed_ui radial_focus::baseline_equivalence -- --exact --ignored --nocapture
 ```
 
-In RadialFocus, keys 1–6 select zero, shifted center, fixed offset, shifted center with that offset, and the 200- and 160-unit percentage cases. Keys 7, 8, 9 and 0 select the original size, rim contact, smaller size and collapsed radius. The automated test also changes the layout twice without rewriting the offset. The MDN test measures the unmarked red-to-blue reference at physical pixel centers at 1× and 2× and dispatches synthetic pointer drags on both handles. Manual input remains a separate check. See [the reference geometry](research.md#reference-geometry-and-interactive-controls).
+In RadialFocus, keys 1–6 select zero, shifted center, fixed offset, shifted center with that offset, and the 200- and 160-unit percentage cases. Keys 7, 8, 9 and 0 select the original size, rim contact, smaller size and collapsed radius. The automated test also changes the layout twice without rewriting the offset. C cycles the clipped example between full, hidden and cropped. The MDN test measures the unmarked red-to-blue reference at physical pixel centers at 1× and 2× and dispatches synthetic pointer drags on both handles. Manual input remains a separate check. See [the reference geometry](research.md#reference-geometry-and-interactive-controls).
+
+For a larger unmarked comparison, the lighting_references test reuses the scene’s displaced circle and ellipse at 4× and writes `target/focal/review/lighting.png`.
+
+The exact-stop regression places a 121 × 121 node at the target origin with radius 60 and focal displacement (+30, 0). Pixel (105, 60) samples the midpoint. Require alpha 128 ± 1. The separate contour capture uses coincident white and black stops at 100%. For each scale the comparator writes `contours-*.png`, `measurements-*.json` and `border-*.json` alongside the ordinary captures. The independent mask checks the transformed rounded band and opening, plus ancestor visibility, with separate counts for channel failures, spill and geometric coverage errors. Inspect the first offending coordinate on failure.

@@ -90,11 +90,11 @@ IDs are sequential. [P] marks work on separate files that can overlap within the
 ## Phase 7: Polish and cross-cutting concerns
 
 - [X] T032 [P] Run candidate-only native checks (use after mode, never regenerate the before set) in `specs/008-radial-gradient-focal-point/quickstart.md`, verify the targeted tests actually ran, and check formatting and the three existing examples. Include `cargo test --example radial_gradient` for the public example from T038. Record failures and reruns.
-- [ ] T033 [P] Run both Wasm checks and both browser smoke cases for `examples/testbed/ui.rs` per [web compatibility](quickstart.md#web-compatibility). Archive backend identity, shader diagnostics and captures under `target/focal/web/`. Leave unavailable backends open.
+- [X] T033 [P] Run both Wasm checks and both browser smoke cases for `examples/testbed/ui.rs` per [web compatibility](quickstart.md#web-compatibility). Archive backend identity, shader diagnostics and captures under `target/focal/web/`. Leave unavailable backends open.
 - [X] T034 [P] Review `crates/bevy_ui/src/gradients.rs` public documentation and `_release-content/migration-guides/radial_gradient_focal_point.md` against the approved contract and six example literals. Record any migration gaps.
 - [X] T035 Compare centered and offset workloads with T002 under `target/focal/performance/` using the [repeat and escalation rule](quickstart.md#performance-comparison). Record timing and structural deltas, justify offset cost and hold acceptance for unresolved regressions.
-- [ ] T036 Obtain independent standards and specification reviews against `.specify/memory/constitution.md` and `specs/008-radial-gradient-focal-point/spec.md`. Resolve findings with failing checks and passing reruns as applicable. Keep unverified visual or performance evidence open.
-- [ ] T037 Reconcile FR-001–006 and SC-001–005 with the recorded results in `specs/008-radial-gradient-focal-point/tasks.md`. Update `specs/008-radial-gradient-focal-point/quickstart.md` with final reproducible commands. Close only verified outcomes.
+- [X] T036 Obtain independent standards and specification reviews against `.specify/memory/constitution.md` and `specs/008-radial-gradient-focal-point/spec.md`. Resolve findings with failing checks and passing reruns as applicable. Keep unverified visual or performance evidence open.
+- [X] T037 Reconcile FR-001–006 and SC-001–005 with the recorded results in `specs/008-radial-gradient-focal-point/tasks.md`. Update `specs/008-radial-gradient-focal-point/quickstart.md` with final reproducible commands. Close only verified outcomes.
 
 - [X] T038 Add the public `examples/ui/styling/radial_gradient.rs` example and register it in `Cargo.toml` and `examples/README.md`. Show a centered reference beside a mouse-controlled highlight for both a circle and an ellipse. Explain the controls on screen. Write failing tests for center-relative pointer offsets and reset, then implement and rerun them. Run `cargo run --example radial_gradient` in macOS debug and record visual evidence that the outlines stay fixed and reset restores the default centered appearance. Preserve both existing gradient examples as regression references.
 
@@ -172,9 +172,9 @@ Use the [validation guide](quickstart.md) for all measurements. Incorrect light 
 
 ## Verification status
 
-- T033 — WebGL2 and WebGPU builds and browser checks are outside the requested macOS debug scope.
+- T033 — Passed both web backends in the requested follow-up. The earlier macOS debug restriction applied to the initial implementation pass.
 - T035 — Accepted for macOS debug on 2026-12-12. Five-run medians of frame median / p95 in ms from target/focal/ were 11.6693 / 12.5198 (before/performance), 12.3690 / 14.3021 (after/performance), 12.0020 / 13.4007 (after/performance-1 repeat) and 12.1186 / 13.8278 (after/performance-offset). Both centered runs exceed the original upper bounds 11.8324 / 13.0006. Structure matched in every run. The same saved reference was used for both comparisons. Fresh paired comparison completed below. The workload does not exercise scissoring. No release claims.
-- T036–T037 — Independent standards and specification reviews and final closure remain open. No manual device-input check. Non-axis-aligned or fractional ancestor clips retain polygon clipping and have no equivalent Metal precision evidence.
+- T036 — Both independent reviews completed and findings rechecked. See the acceptance record below. Manual physical device input remains unverified.
 
 ### T035 — Alternating debug measurements, 2026-12-12
 
@@ -193,3 +193,30 @@ The requester chose to retain one shared pipeline. Tested five shader alternativ
 Moving the focus calculation into extraction improved static gradient preparation but shifted work to changing gradients. Kept the calculation in preparation and reused its normalization, avoiding square roots for interior offsets. The debug microbenchmark matched all 24,576 payloads and reduced median helper time from 86.6 to 69.4 ns for interior offsets and 197.8 to 185.0 ns for constrained offsets. These changes do not address the previously observed GPU cost for zero offsets.
 
 All 13 renderer tests, 22 Metal pipeline combinations, MDN checks, baseline RGBA comparisons, clipping, placement and recovery checks passed after the changes. See local `target/focal/single-pipeline/method.md`, `long.txt`, `cpu.txt` and `native/`. No release or web results. The requester accepted these macOS debug results on 2026-12-12, including the measured shader overhead. Keep the simplified shared shader and CPU improvements.
+
+## Final review and acceptance — 2026-12-12
+
+### T033 — Browser evidence
+
+Rust 1.97.1 and wasm-bindgen 0.2.128. The separate WebGL2 and WebGPU checks, debug builds and Chromium 151.0.7922.34 smoke runs passed. Adapter evidence confirms ANGLE Metal on Apple M1 Pro for WebGL2 and Apple metal-3, non-fallback BrowserWebGpu for WebGPU. The first time-based WebGPU scene cycle reached only 13 of 15 transitions. The corrected driver waits for frame boundaries and verifies 15 transitions. On both backends the three highlight locations were within 0.5 px per axis. The retained band had 2,583 painted pixels, zero mismatches and zero spill. C showed the full band, hid it and restored the original crop. No pipeline or shader errors. HTTP 404s were confined to optional asset .meta probes. Local logs, captures and measurements are under `target/focal/web/{webgl2,webgpu}/`. These checks cover Chromium on this Mac.
+
+### T036 — Independent standards and specification reviews
+
+Two reviewers checked the feature against the shared Spec Kit base through 92fa00700 and independently rechecked the fixes. No remaining findings in the tested cases.
+
+- Standards: Reopened and then closed T014 and T019 after replacing quarter-step midpoint estimates and blue-channel bounds. The revised tool interpolates linear reference colors from actual pixel centers, captures the rim separately and checks border geometry independently. Reports now include failure counts and the first offending coordinate. The missing C control failed at width 110 instead of 240 and passed after adding labeled controls. Named modes, shared peak detection, the common position resolver and split unit tests address the four maintainability observations.
+- Spec: A pixel exactly on a translucent radial stop received both adjacent segments (alpha 191 instead of 128). The next segment now owns a shared radial endpoint. The exact-stop Metal regression passed within one step. Additional tests cover a 0.3-unit parent translation and a 12-degree parent rotation at both scales. See `target/focal/logs/review-stop-{red,green}.log`, `review-clip-{red,green}.log` and `final-masks.log`.
+- Final reruns: 87 UI library tests, 15 renderer library tests, six ordinary testbed tests, two public example tests and both integration configurations passed. All four example checks, nightly formatting, 22 Metal shader combinations, MDN and the frame-100 compatibility comparisons passed. The existing macOS linker warning about compact unwind offsets remains. The previous timing acceptance is unchanged. No new release timing claim.
+
+### T037 — Traceability
+
+| Outcomes | Evidence and result |
+|---|---|
+| FR-001, FR-004, SC-001 | In `target/focal/review/final-masks/`, placement-1/2.json cover 32 centered, reset, moved and responsive positions within 0.5 px per axis. Independent contour captures show unchanged circle and ellipse extrema at 1× and 2×. |
+| FR-002, FR-003 | The two sample reports show zero maximum error for alpha, hint and 125% extension. Isolated neighbors differ by at most one step. The pixel-aligned shared endpoint now passes. |
+| FR-005, SC-004 | Both resize reports cover two layout-only cycles, 32 positions with no holes and at most 0.9 px per-axis error. The collapsed comparison and numeric containment tests passed. |
+| FR-006, SC-005 | Both border reports cover 18 cases including the transformed clip and first revealed frame, with zero spill, mask violations or retained mismatches. Maximum retained difference was one channel step. |
+| SC-002 | Maximum midpoint error 0.171 displayed pixels across both reference shapes at both scales. After requesting a clearer image, the requester identified the circle as upper left and the ellipse as upper right in the unmarked 4× Metal capture (`target/focal/review/lighting.png`). Both directions passed. |
+| SC-003 | Ten original-scene and control comparisons in `target/focal/after/alpha-4/` covered 9,216,000 pixel comparisons. All RGBA differences were zero. |
+
+T037 closed on 2026-12-12. FR-001–006 and SC-001–005 are covered by the results above. The corrected per-scale reports and original unmarked images are under `target/focal/review/final-masks/`. The quickstart includes the separate web builds, scene controls, exact-stop regression and large unmarked comparison. Browser smoke results apply to the tested Chromium backends. The physical mouse and release timing were outside this verification pass.
