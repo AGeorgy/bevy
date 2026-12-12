@@ -1,0 +1,39 @@
+# Research — Radial gradient focal points
+
+The [specification](spec.md) selects interior focus with automatic centering and directional containment on resize. Implementation references below use `09695a8fb` (fork main). The assessment retains its historical source revision. Paths below are repository-relative.
+
+## Authoring and compatibility
+
+**Decision** — Use `focal_offset: UiPosition` as a displacement from the current gradient center. Zero is the default. The requester chose full UI element dimensions for percentage offsets. Preserve existing anchor, logical pixel, viewport and font sizing rules.
+
+**Rationale** — `crates/bevy_ui/src/geometry.rs:1062–1226` defaults to CENTER and resolves a vector relative to the node center. Adding that vector to the gradient center gives the requested displacement without introducing a second state for automatic placement. At 1× scale, 25% of 200 pixels is 50 pixels even for a radius of 60. The [contract](contracts/radial-gradient.md) covers construction and migration. All six existing example literals use struct update syntax.
+
+**Alternatives considered** — The previous optional absolute position allowed a node-anchored focus to stay behind as the gradient moved. That use case was an assumption. With a fixed offset the focus follows the center, as requested. Both approaches support `..default()` and both affect exhaustive literals. A plain vector loses responsive units. Sizing percentages against the gradient diameter or radius would give 30 or 15 pixels in the same example.
+
+**Clipping and evidence** — Keep the full node’s dimensions through resolution. In `crates/bevy_ui_render/src/gradient.rs`, `prepare_gradient` clips geometry after gradient resolution. Keep local sample positions through clipping and account for edits while fully hidden. An opaque screenshot loses alpha information, so pair the visual baseline with transparent-target evidence. Treat screenshots alone as incomplete for SC-003.
+
+## Layout and containment
+
+**Decision** — Resolve the outer shape unchanged, then project only on-rim or exterior requests along the center-to-request ray into the ellipse. Use a half-physical-pixel inset capped at half the ray length. Preserve all interior requests and recompute from authored input on layout changes.
+
+**Rationale** — `crates/bevy_ui_render/src/gradient.rs:343–368,548–602` already tracks computed node, target and gradient changes. `crates/bevy_ui/src/gradients.rs:607–658` returns two radii for all six sizing choices. Axis normalization handles eccentric ellipses and the inset meets SC-004 for untransformed nodes. For transformed content measure the inset in displayed pixels using the transformed ray length. See [geometry](data-model.md).
+
+**Alternatives considered** — Bounding-box clamping admits exterior points near corners. Center fallback loses lighting direction. Storing the last valid focus introduces resize history. Insetting every point near the edge would violate strict interior placement.
+
+## Distance and numerical conditioning
+
+**Decision** — Evaluate the positive ray distance in horizontal-radius units, retaining the original centered function. Use the rationalized expression on the cancellation-prone side. Pass the positive denominator coefficient from extraction to avoid subtracting nearly equal rounded values per fragment.
+
+**Rationale** — `gradient.rs:294–338,548–581` resolves stops against horizontal radius. `gradient.wesl:109–159,228–270` consumes a distance before applying stop ranges, hints and fill rules. The [derivation](data-model.md) gives the same distance at every point on the rim while allowing asymmetric transitions. Translating the existing distance would displace that rim.
+
+**Alternatives considered** — Dividing by a normalized direction fails at the focus. Clamping the result to the rim would change stops beyond 100%. A single quadratic expression loses precision for rays pointing inward from near the rim.
+
+**Arithmetic check** — In double precision, evaluated six (radii, requested offset) pairs in pixels: ((60,60),(-20,-10)), ((80,40),(30,-10)), ((80,40),(0,-39)), ((30,30),(24,18)), ((40,22.5),(24,18)), ((20,10),(24,18)). For each integer degree and fractions 0, 0.25, 0.5, 1 and 1.25 along the line from effective focus to rim, compared distance with fraction times horizontal radius. Maximum absolute error across 10,800 samples was 3.41 × 10⁻¹³ pixels (rounded). This checks the algebra only. Quantization, clipping, shader output and frame cost still need measurement.
+
+## Transport and validation
+
+**Decision** — Reuse the regular gradient UV attribute for a flat normalized focal offset. Keep regular vertex sizes, pipeline keys and batching unchanged. Use existing Rust, GPU pipeline and testbed infrastructure.
+
+**Rationale** — `crates/bevy_ui_render/src/gradient.wesl:46–135` forwards UV without reading it in the fragment. The fragment uses the separate node-local point for coverage. `gradient.rs:147–184,775–790,890–965` shows the redundant second radial direction component and the 15-attribute layout. The pipeline selects 11 color spaces. Add validation for both antialias settings using this branch’s pipeline. `examples/testbed/ui.rs` accepts a scene name and uses a fixed window, so change node dimensions within a dedicated scene.
+
+**Alternatives considered** — An extra attribute increases upload cost across regular gradients. A separate pipeline creates new permutations. Compiler-only tests cannot detect a mirrored offset or a seam between stops. Keep image checks separate from shader validation.
