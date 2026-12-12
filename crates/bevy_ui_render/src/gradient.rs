@@ -16,11 +16,11 @@ use bevy_ecs::{
         *,
     },
 };
-use bevy_math::Vec2Swizzles;
 use bevy_math::{
     ops::{cos, sin},
     FloatOrd, Rect, Vec2,
 };
+use bevy_math::{Affine2, Vec2Swizzles, Vec4Swizzles};
 use bevy_mesh::VertexBufferLayout;
 use bevy_render::{
     render_phase::*,
@@ -71,6 +71,7 @@ impl Plugin for GradientPlugin {
 #[derive(Component)]
 pub struct GradientBatch {
     pub range: Range<u32>,
+    scissor: Option<Rect>,
 }
 
 #[derive(Resource)]
@@ -142,41 +143,7 @@ impl SpecializedRenderPipeline for GradientPipeline {
     type Key = UiGradientPipelineKey;
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        let vertex_layout = VertexBufferLayout::from_vertex_formats(
-            VertexStepMode::Vertex,
-            vec![
-                // position
-                VertexFormat::Float32x3,
-                // uv
-                VertexFormat::Float32x2,
-                // flags
-                VertexFormat::Uint32,
-                // border radius x values (top left, top right, bottom right, bottom left)
-                VertexFormat::Float32x4,
-                // border radius y values (top left, top right, bottom right, bottom left)
-                VertexFormat::Float32x4,
-                // border
-                VertexFormat::Float32x4,
-                // size
-                VertexFormat::Float32x2,
-                // point
-                VertexFormat::Float32x2,
-                // start_point
-                VertexFormat::Float32x2,
-                // dir
-                VertexFormat::Float32x2,
-                // start_color
-                VertexFormat::Float32x4,
-                // start_len
-                VertexFormat::Float32,
-                // end_len
-                VertexFormat::Float32,
-                // end color
-                VertexFormat::Float32x4,
-                // hint
-                VertexFormat::Float32,
-            ],
-        );
+        let vertex_layout = UiGradientVertex::layout();
         let color_space = match key.color_space {
             InterpolationColorSpace::Oklaba => "IN_OKLAB",
             InterpolationColorSpace::Oklcha => "IN_OKLCH",
@@ -221,10 +188,86 @@ impl SpecializedRenderPipeline for GradientPipeline {
     }
 }
 
+struct RadialPayload {
+    start: Vec2,
+    dir: Vec2,
+    focus: Vec2,
+}
+
+fn radial_payload(center: Vec2, size: Vec2, offset: Vec2, transform: Affine2) -> RadialPayload {
+    let ratio = if size.y != 0. { size.x / size.y } else { 1. };
+    let centered = RadialPayload {
+        start: center,
+        dir: Vec2::new(if ratio.is_finite() { ratio } else { 1. }, 0.),
+        focus: Vec2::ZERO,
+    };
+    if offset == Vec2::ZERO
+        || !offset.is_finite()
+        || !size.is_finite()
+        || size.min_element() <= 0.
+        || !ratio.is_finite()
+    {
+        return centered;
+    }
+    // Normalize the requested displacement against the full ellipse, before clipping.
+    // Keep interior requests unchanged even within half a pixel of the rim.
+    let delta = offset.as_dvec2();
+    let radii = size.as_dvec2();
+    let distance_squared = (delta / radii).length_squared();
+    let mut start = if distance_squared >= 1. {
+        let rim = delta / distance_squared.sqrt();
+        let length = transform.transform_vector2(rim.as_vec2()).length();
+        if !length.is_finite() || length <= 0. {
+            return centered;
+        }
+        // Inset by half a physical pixel, or half of the ray for very small nodes.
+        let inset = (0.5 / f64::from(length)).min(0.5);
+        (center.as_dvec2() + rim * (1. - inset)).as_vec2()
+    } else {
+        center + offset
+    };
+    if !start.is_finite() || start == center {
+        return centered;
+    }
+    // Rounding the absolute position can put an interior request on the rim.
+    // Move one representable step toward the center in that case only.
+    let normalized = |p: Vec2| (p.as_dvec2() - center.as_dvec2()) / radii;
+    let mut f = normalized(start);
+    let mut a = 1. - f.length_squared();
+    if a <= 0. {
+        for axis in 0..2 {
+            if start[axis] > center[axis] {
+                start[axis] = start[axis].next_down();
+            } else if start[axis] < center[axis] {
+                start[axis] = start[axis].next_up();
+            }
+        }
+        f = normalized(start);
+        a = 1. - f.length_squared();
+        if a <= 0. || start == center {
+            return centered;
+        }
+    }
+    RadialPayload {
+        start,
+        dir: Vec2::new(ratio, a as f32),
+        focus: f.as_vec2(),
+    }
+}
+
 pub enum ResolvedGradient {
-    Linear { angle: f32 },
-    Conic { center: Vec2, start: f32 },
-    Radial { center: Vec2, size: Vec2 },
+    Linear {
+        angle: f32,
+    },
+    Conic {
+        center: Vec2,
+        start: f32,
+    },
+    Radial {
+        center: Vec2,
+        size: Vec2,
+        offset: Vec2,
+    },
 }
 
 pub struct ExtractedGradient {
@@ -524,7 +567,7 @@ pub fn queue_gradient(
 #[derive(Copy, Clone, Pod, Zeroable)]
 struct UiGradientVertex {
     position: [f32; 3],
-    uv: [f32; 2],
+    focal_offset: [f32; 2],
     flags: u32,
     radius: [[f32; 4]; 2],
     border: [f32; 4],
@@ -537,6 +580,46 @@ struct UiGradientVertex {
     end_len: f32,
     end_color: [f32; 4],
     hint: f32,
+}
+
+impl UiGradientVertex {
+    fn layout() -> VertexBufferLayout {
+        VertexBufferLayout::from_vertex_formats(
+            VertexStepMode::Vertex,
+            vec![
+                // position
+                VertexFormat::Float32x3,
+                // normalized focal offset
+                VertexFormat::Float32x2,
+                // flags
+                VertexFormat::Uint32,
+                // border radius x values (top left, top right, bottom right, bottom left)
+                VertexFormat::Float32x4,
+                // border radius y values (top left, top right, bottom right, bottom left)
+                VertexFormat::Float32x4,
+                // border
+                VertexFormat::Float32x4,
+                // size
+                VertexFormat::Float32x2,
+                // point
+                VertexFormat::Float32x2,
+                // start_point
+                VertexFormat::Float32x2,
+                // dir
+                VertexFormat::Float32x2,
+                // start_color
+                VertexFormat::Float32x4,
+                // start_len
+                VertexFormat::Float32,
+                // end_len
+                VertexFormat::Float32,
+                // end color
+                VertexFormat::Float32x4,
+                // hint
+                VertexFormat::Float32,
+            ],
+        )
+    }
 }
 
 fn convert_color_to_space(color: LinearRgba, space: InterpolationColorSpace) -> [f32; 4] {
@@ -582,6 +665,38 @@ fn convert_color_to_space(color: LinearRgba, space: InterpolationColorSpace) -> 
     }
 }
 
+// Keep the original triangles for pixel-aligned clips. Re-triangulating a rotated
+// quad slightly changes the interpolated local position at rounded border edges.
+fn axis_aligned_clip(clip: &CalculatedClip) -> Option<Rect> {
+    let mut intersection = Rect {
+        min: Vec2::NEG_INFINITY,
+        max: Vec2::INFINITY,
+    };
+    for region in clip.rects()? {
+        let map = region.world_to_clip_local;
+        if map.matrix2 != bevy_math::Mat2::IDENTITY {
+            return None;
+        }
+        intersection = intersection.intersect(Rect {
+            min: region.rect.min - map.translation,
+            max: region.rect.max - map.translation,
+        });
+    }
+    (intersection.min.round() == intersection.min && intersection.max.round() == intersection.max)
+        .then_some(intersection)
+}
+
+fn viewport_scissor(rect: Rect, viewport: UVec4) -> [u32; 4] {
+    let min = rect.min.as_uvec2().min(viewport.zw());
+    let max = rect.max.as_uvec2().min(viewport.zw());
+    [
+        viewport.x + min.x,
+        viewport.y + min.y,
+        max.x - min.x,
+        max.y - min.y,
+    ]
+}
+
 pub fn prepare_gradient(
     mut commands: Commands,
     render_device: Res<RenderDevice>,
@@ -613,6 +728,7 @@ pub fn prepare_gradient(
         // Buffer indexes
         let mut vertices_index = 0;
         let mut indices_index = 0;
+
         let mut sorted_stops = vec![];
 
         for ui_phase in phases.values_mut() {
@@ -666,15 +782,21 @@ pub fn prepare_gradient(
                             }
                             Gradient::Radial(RadialGradient {
                                 position: center,
+                                focal_offset,
                                 shape,
                                 stops,
                                 ..
                             }) => {
                                 let center = center.resolve(&context, uinode.size);
+                                let offset = focal_offset.resolve(&context, uinode.size);
                                 let size = shape.resolve(&context, uinode.size, center);
                                 (
                                     compute_color_stops(stops, &context, size.x, &mut sorted_stops),
-                                    ResolvedGradient::Radial { center, size },
+                                    ResolvedGradient::Radial {
+                                        center,
+                                        size,
+                                        offset,
+                                    },
                                 )
                             }
                             Gradient::Conic(ConicGradient {
@@ -718,19 +840,12 @@ pub fn prepare_gradient(
                         }
                     };
 
-                    let uinode_rect = Rect {
-                        min: Vec2::ZERO,
-                        max: uinode.size,
-                    };
-
-                    let rect_size = uinode_rect.size();
+                    let rect_size = uinode.size;
 
                     // Specify the corners of the node
                     let corner_points = QUAD_VERTEX_POSITIONS.map(|pos| pos * rect_size);
                     let positions =
                         corner_points.map(|pos| geometry.transform.transform_point2(pos));
-
-                    let uvs = { [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y] };
 
                     let mut flags = if let NodeType::Border(borders) = gradient.node_type {
                         borders
@@ -738,37 +853,63 @@ pub fn prepare_gradient(
                         0
                     };
 
-                    let (g_start, g_dir, g_flags) = match resolved_gradient {
+                    let (g_start, g_dir, focal_offset, g_flags) = match resolved_gradient {
                         ResolvedGradient::Linear { angle } => {
                             let corner_index = (angle - FRAC_PI_2).rem_euclid(TAU) / FRAC_PI_2;
                             (
                                 corner_points[corner_index as usize].into(),
                                 // CSS angles increase in a clockwise direction
                                 [sin(angle), -cos(angle)],
+                                [0.; 2],
                                 0,
                             )
                         }
                         ResolvedGradient::Conic { center, start } => {
-                            (center.into(), [start, 0.], shader_flags::CONIC)
+                            (center.into(), [start, 0.], [0.; 2], shader_flags::CONIC)
                         }
-                        ResolvedGradient::Radial { center, size } => (
-                            center.into(),
-                            Vec2::splat(if size.y != 0. { size.x / size.y } else { 1. }).into(),
-                            shader_flags::RADIAL,
-                        ),
+                        ResolvedGradient::Radial {
+                            center,
+                            size,
+                            offset,
+                        } => {
+                            let p = radial_payload(center, size, offset, geometry.transform);
+                            (
+                                p.start.to_array(),
+                                p.dir.to_array(),
+                                p.focus.to_array(),
+                                shader_flags::RADIAL,
+                            )
+                        }
                     };
 
                     flags |= g_flags;
 
+                    let matrix = geometry.transform.matrix2;
+                    let scissor = geometry
+                        .clip
+                        .as_ref()
+                        .filter(|_| {
+                            g_flags == shader_flags::RADIAL
+                                && (matrix.x_axis.y != 0. || matrix.y_axis.x != 0.)
+                        })
+                        .and_then(axis_aligned_clip)
+                        .filter(|rect| !positions.iter().all(|p| rect.contains(*p)));
+                    if scissor.is_some_and(|rect| rect.is_empty()) {
+                        continue;
+                    }
                     let vertices = clip_polygon(
-                        geometry.clip.as_ref(),
+                        if scissor.is_some() {
+                            None
+                        } else {
+                            geometry.clip.as_ref()
+                        },
                         &[
-                            (positions[0], (uvs[0], corner_points[0])),
-                            (positions[1], (uvs[1], corner_points[1])),
-                            (positions[2], (uvs[2], corner_points[2])),
-                            (positions[3], (uvs[3], corner_points[3])),
+                            (positions[0], corner_points[0]),
+                            (positions[1], corner_points[1]),
+                            (positions[2], corner_points[2]),
+                            (positions[3], corner_points[3]),
                         ],
-                        |a, b, t| (a.0.lerp(b.0, t), a.1.lerp(b.1, t)),
+                        |a, b, t| a.lerp(b, t),
                     );
                     if vertices.is_empty() {
                         continue;
@@ -800,10 +941,10 @@ pub fn prepare_gradient(
                             stop_flags |= shader_flags::FILL_END;
                         }
 
-                        for &(position, (uv, point)) in &vertices {
+                        for &(position, point) in &vertices {
                             ui_meta.vertices.push(UiGradientVertex {
                                 position: position.extend(0.).into(),
-                                uv: uv.into(),
+                                focal_offset,
                                 flags: stop_flags,
                                 radius: uinode.border_radius.into(),
                                 border: [
@@ -840,6 +981,7 @@ pub fn prepare_gradient(
                         batches.push((
                             item.entity(),
                             GradientBatch {
+                                scissor,
                                 range: vertices_index..(vertices_index + vertices_count),
                             },
                         ));
@@ -882,13 +1024,13 @@ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetGradientViewBindGroup
 pub struct DrawGradient;
 impl<P: PhaseItem> RenderCommand<P> for DrawGradient {
     type Param = SRes<GradientMeta>;
-    type ViewQuery = ();
+    type ViewQuery = Read<ExtractedView>;
     type ItemQuery = Read<GradientBatch>;
 
     #[inline]
     fn render<'w>(
         _item: &P,
-        _view: (),
+        view: &'w ExtractedView,
         batch: Option<&'w GradientBatch>,
         ui_meta: SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
@@ -908,8 +1050,269 @@ impl<P: PhaseItem> RenderCommand<P> for DrawGradient {
         pass.set_vertex_buffer(0, vertices.slice(..));
         // Define how to "connect" the vertices
         pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
-        // Draw the vertices
+        let viewport = view.viewport;
+        if let Some(rect) = batch.scissor {
+            let [x, y, width, height] = viewport_scissor(rect, viewport);
+            if width == 0 || height == 0 {
+                return RenderCommandResult::Skip;
+            }
+            pass.set_scissor_rect(x, y, width, height);
+        }
         pass.draw_indexed(batch.range.clone(), 0, 0..1);
+        if batch.scissor.is_some() {
+            pass.set_scissor_rect(viewport.x, viewport.y, viewport.z, viewport.w);
+        }
         RenderCommandResult::Success
+    }
+}
+
+#[cfg(test)]
+mod radial_gradient_tests {
+    use super::*;
+    use bevy_ui::UiPosition;
+
+    fn offset(p: UiPosition, node: Vec2, scale: f32) -> Vec2 {
+        p.resolve(
+            &ValContext {
+                scale_factor: scale,
+                ..ValContext::DEFAULT
+            },
+            node,
+        )
+    }
+
+    #[test]
+    fn circle_payload_and_distances() {
+        let c = Vec2::new(30., 10.);
+        let delta = offset(UiPosition::CENTER.at_px(-20., -10.), Vec2::splat(240.), 1.);
+        let p = radial_payload(c, Vec2::splat(60.), delta, Affine2::IDENTITY);
+        assert_eq!(p.start, c + delta);
+        assert_eq!(p.focus, delta / 60.);
+        assert!((p.dir.y - 31. / 36.).abs() < 1e-6);
+        for end in [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y] {
+            for t in [0., 0.5, 1., 1.25] {
+                let d = p.start.lerp(c + end * 60., t) - p.start;
+                let b = d.dot(p.focus);
+                let k = (b * b + p.dir.y * d.length_squared()).sqrt();
+                let distance = if b < 0. {
+                    d.length_squared() / (k - b)
+                } else {
+                    (k + b) / p.dir.y
+                };
+                assert!((distance - t * 60.).abs() < 0.0001);
+            }
+        }
+    }
+
+    #[test]
+    fn controls() {
+        let node = Vec2::new(200., 120.);
+        assert_eq!(
+            offset(UiPosition::CENTER.at_percent(25., 25.), node, 1.),
+            Vec2::new(50., 30.)
+        );
+        assert_eq!(
+            offset(UiPosition::RIGHT.at_px(10., 0.), node, 1.),
+            Vec2::new(90., 0.)
+        );
+        let p = radial_payload(node, Vec2::splat(60.), Vec2::ZERO, Affine2::IDENTITY);
+        assert_eq!((p.start, p.dir, p.focus), (node, Vec2::X, Vec2::ZERO));
+        assert_eq!(size_of::<UiGradientVertex>(), 148);
+        let layout = UiGradientVertex::layout();
+        assert_eq!((layout.attributes.len(), layout.array_stride), (15, 148));
+        let layers = [Vec2::ZERO, Vec2::X, Vec2::ZERO]
+            .map(|d| radial_payload(node, Vec2::splat(60.), d, Affine2::IDENTITY));
+        assert_eq!(layers.map(|v| v.start), [node, node + Vec2::X, node]);
+        let mut g = RadialGradient::default();
+        assert!(Gradient::Radial(g.clone()).is_empty());
+        g.stops.push(ColorStop::auto(LinearRgba::WHITE));
+        assert_eq!(
+            Gradient::Radial(g).get_single(),
+            Some(LinearRgba::WHITE.into())
+        );
+    }
+
+    #[test]
+    fn ellipse_and_automatic_shapes() {
+        use bevy_ui::RadialGradientShape::*;
+        let center = Vec2::new(10., -5.);
+        for shape in [
+            ClosestCorner,
+            FarthestCorner,
+            ClosestSide,
+            FarthestSide,
+            Ellipse(Val::Px(80.), Val::Px(40.)),
+        ] {
+            let size = shape.resolve(&ValContext::DEFAULT, Vec2::new(220., 160.), center);
+            let offset = Vec2::new(30., -10.);
+            let p = radial_payload(center, size, offset, Affine2::IDENTITY);
+            assert_eq!(p.start, center + offset, "{shape:?}");
+            assert_eq!(p.focus, offset / size);
+            assert_eq!(p.dir.x, size.x / size.y);
+            let d = Vec2::new(size.x, 0.) - offset;
+            let d = d * Vec2::new(1., p.dir.x);
+            assert!((p.focus + d / size.x - Vec2::X).length() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn clipped_gradient_keeps_local_coordinates_and_stop_lengths() {
+        let transform = Affine2::from_angle(0.25);
+        let corners = [
+            Vec2::new(-80., -40.),
+            Vec2::new(80., -40.),
+            Vec2::new(80., 40.),
+            Vec2::new(-80., 40.),
+        ];
+        let quad = corners.map(|p| (transform.transform_point2(p), p));
+        let clip = CalculatedClip::Rects(
+            [bevy_ui::CalculatedClipRect {
+                rect: Rect::new(-100., -100., 0., 100.),
+                world_to_clip_local: Affine2::IDENTITY,
+            }]
+            .into_iter()
+            .collect(),
+        );
+        let points = clip_polygon(Some(&clip), &quad, Vec2::lerp);
+        assert!(points.len() >= 3);
+        for (world, p) in points {
+            assert!(world.x <= 1e-4);
+            assert!(world.abs_diff_eq(transform.transform_point2(p), 1e-4));
+        }
+        let stops =
+            [0., 50., 100., 125.].map(|v| ColorStop::new(LinearRgba::WHITE, Val::Percent(v)));
+        let resolved = compute_color_stops(&stops, &ValContext::DEFAULT, 80., &mut vec![]);
+        assert_eq!(
+            resolved.iter().map(|s| s.1).collect::<Vec<_>>(),
+            [0., 40., 80., 100.]
+        );
+    }
+
+    #[test]
+    fn nested_scissor_preserves_viewport_and_falls_back_for_rotation() {
+        let mut clip = CalculatedClip::default();
+        clip.push_rect(Rect::new(-8., -10., 80., 90.), Affine2::IDENTITY);
+        clip.push_rect(
+            Rect::new(-5., 0., 100., 40.),
+            Affine2::from_translation(Vec2::new(-10., -4.)),
+        );
+        let viewport = UVec4::new(40, 20, 60, 30);
+        assert_eq!(
+            viewport_scissor(axis_aligned_clip(&clip).unwrap(), viewport),
+            [45, 24, 55, 26]
+        );
+        clip.push_rect(Rect::new(0., 0., 40., 40.), Affine2::from_angle(0.1));
+        assert!(axis_aligned_clip(&clip).is_none());
+        let mut fractional = CalculatedClip::default();
+        fractional.push_rect(Rect::new(0.25, 0., 40., 40.), Affine2::IDENTITY);
+        assert!(axis_aligned_clip(&fractional).is_none());
+    }
+
+    #[test]
+    fn center_relative_responsive_offsets() {
+        let w = Vec2::new(200., 120.);
+        let position = UiPosition::CENTER.at_percent(25., -25.);
+        assert_eq!(offset(position, w, 1.), Vec2::new(50., -30.));
+        assert_eq!(
+            offset(position, Vec2::new(160., 80.), 1.),
+            Vec2::new(40., -20.)
+        );
+        let anchored = UiPosition::RIGHT.at_px(100., 0.);
+        assert_eq!(offset(anchored, w, 1.), Vec2::ZERO);
+        assert_eq!(
+            offset(anchored, Vec2::new(160., 120.), 1.),
+            Vec2::new(-20., 0.)
+        );
+        let mut g = RadialGradient::default();
+        for origin in [Vec2::ZERO, Vec2::new(20., 0.)] {
+            for dx in [0., -20., 0.] {
+                g.focal_offset = UiPosition::CENTER.at_px(dx, 0.);
+                let delta = offset(g.focal_offset, w, 2.);
+                let payload = radial_payload(origin, Vec2::splat(60.), delta, Affine2::IDENTITY);
+                assert_eq!(payload.start, origin + Vec2::new(dx * 2., 0.));
+            }
+        }
+    }
+
+    #[test]
+    fn containment_and_recovery() {
+        let d = Vec2::new(24., -18.);
+        for radii in [Vec2::splat(30.), Vec2::new(40., 22.5)] {
+            for _ in 0..2 {
+                for scale in [2., 1., 0.5, 0., 2.] {
+                    let p = radial_payload(Vec2::ZERO, radii * scale, d, Affine2::IDENTITY);
+                    if scale == 0. {
+                        assert_eq!(p.start, Vec2::ZERO);
+                        continue;
+                    }
+                    assert!(p.focus.length() < 1. && p.dir.y > 0.);
+                    if scale > 1. {
+                        assert_eq!(p.start, d);
+                    } else {
+                        assert!(
+                            p.start
+                                .abs_diff_eq(d.normalize() * (30. * scale - 0.5), 1e-4),
+                            "{:?}",
+                            p.start
+                        );
+                    }
+                }
+            }
+        }
+        let p = radial_payload(
+            Vec2::ZERO,
+            Vec2::new(80., 40.),
+            Vec2::new(72., 32.),
+            Affine2::IDENTITY,
+        );
+        assert!(p.focus.length() > 0.98 && p.focus.length() < 1.);
+    }
+
+    #[test]
+    fn narrow_focus_payload() {
+        let transform = Affine2::from_scale(Vec2::new(2., 0.5));
+        for (r, axis) in [
+            (Vec2::new(1024., 4.), Vec2::Y),
+            (Vec2::new(4., 1024.), Vec2::X),
+        ] {
+            for d in [3.999, 4., 4.001] {
+                let p = radial_payload(Vec2::ZERO, r, axis * d, transform);
+                assert!(p.dir.y > 0. && p.focus.length() < 1.);
+                if d < 4. {
+                    assert_eq!(p.start, axis * d);
+                } else {
+                    assert!(
+                        (transform.transform_vector2(axis * 4. - p.start).length() - 0.5).abs()
+                            < 1e-5
+                    );
+                }
+                for t in [0., 0.5, 1., 1.25] {
+                    let delta = (axis * 4. - p.start) * t * Vec2::new(1., p.dir.x);
+                    let b = delta.dot(p.focus);
+                    let u = (b + (b * b + p.dir.y * delta.length_squared()).sqrt()) / p.dir.y / r.x;
+                    assert!((u - t).abs() < 0.001);
+                }
+            }
+        }
+        let c = Vec2::new(1000., 0.);
+        let p = radial_payload(
+            c,
+            Vec2::splat(4.),
+            Vec2::new(3.99999, 0.),
+            Affine2::IDENTITY,
+        );
+        assert!(p.start.x < 1004. && p.start.x > 1003.999);
+        assert_eq!(p.focus, (p.start - c) / 4.);
+        assert!(p.dir.y > 0.);
+        for (r, d) in [
+            (Vec2::ZERO, Vec2::X),
+            (Vec2::splat(4.), Vec2::NAN),
+            (Vec2::X, Vec2::Y),
+        ] {
+            let p = radial_payload(c, r, d, transform);
+            assert!(p.dir.is_finite() && p.focus == Vec2::ZERO && p.start == c);
+        }
+        let p = radial_payload(Vec2::ZERO, Vec2::splat(0.25), Vec2::X, transform);
+        assert_eq!(p.start, Vec2::new(0.125, 0.));
     }
 }
