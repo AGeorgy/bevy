@@ -1,6 +1,10 @@
-//! Old named gradients omitted the newly added offset.
+//! Compatibility and rendering tests for radial gradient focal offsets.
 #![cfg(feature = "bevy_ui")]
 use bevy::{prelude::*, reflect::structs::DynamicStruct};
+
+#[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
+#[path = "radial_gradient/render.rs"]
+mod render;
 
 #[test]
 fn old_reflected_gradient() {

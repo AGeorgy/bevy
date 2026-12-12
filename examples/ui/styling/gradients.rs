@@ -42,17 +42,13 @@ struct AppSettings {
 }
 
 fn main() {
-    let mut app = App::new();
-    app.add_plugins(DefaultPlugins);
-    register(&mut app);
-    app.run();
-}
-
-pub(crate) fn register(app: &mut App) {
-    app.init_resource::<AppSettings>()
+    App::new()
+        .add_plugins(DefaultPlugins)
+        .init_resource::<AppSettings>()
         .add_systems(Startup, setup)
         .add_systems(Update, update)
-        .add_observer(on_activate_change_space);
+        .add_observer(on_activate_change_space)
+        .run();
 }
 
 fn setup(mut commands: Commands) {

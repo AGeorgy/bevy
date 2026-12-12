@@ -3,15 +3,6 @@
 //! You can switch scene by pressing the spacebar
 
 mod helpers;
-mod radial_editor;
-#[cfg(all(
-    not(target_arch = "wasm32"),
-    feature = "multi_threaded",
-    feature = "bevy_winit"
-))]
-#[allow(dead_code)]
-mod radial_focus;
-mod radial_scene;
 
 use argh::FromArgs;
 use bevy::prelude::*;
@@ -26,15 +17,6 @@ pub struct Args {
 }
 
 fn main() {
-    #[cfg(all(
-        not(target_family = "wasm"),
-        feature = "multi_threaded",
-        feature = "bevy_winit"
-    ))]
-    if std::env::var_os("BEVY_RADIAL_FOCUS_CHECK").is_some() {
-        radial_focus::run_story();
-        return;
-    }
     #[cfg(not(target_family = "wasm"))]
     let args: Args = argh::from_env();
     #[cfg(target_family = "wasm")]
@@ -73,11 +55,6 @@ fn main() {
     .add_systems(OnEnter(Scene::LayoutRounding), layout_rounding::setup)
     .add_systems(OnEnter(Scene::LinearGradient), linear_gradient::setup)
     .add_systems(OnEnter(Scene::RadialGradient), radial_gradient::setup)
-    .add_systems(
-        OnEnter(Scene::RadialFocus),
-        (radial_scene::setup, radial_scene::labels),
-    )
-    .add_systems(OnEnter(Scene::RadialFocusEditor), radial_editor::setup)
     .add_systems(OnEnter(Scene::Transformations), transformations::setup)
     .add_systems(OnEnter(Scene::ViewportCoords), viewport_coords::setup)
     .add_systems(OnEnter(Scene::ViewportNode), viewport_node::setup)
@@ -113,10 +90,6 @@ fn main() {
         ui_scale::setup(Scene::UiScale125, 1.25),
     )
     .add_systems(OnExit(Scene::UiScale125), ui_scale::reset)
-    .add_systems(
-        Update,
-        radial_scene::controls.run_if(in_state(Scene::RadialFocus)),
-    )
     .add_systems(Update, switch_scene);
 
     match args.scene {
@@ -154,8 +127,6 @@ enum Scene {
     LayoutRounding,
     LinearGradient,
     RadialGradient,
-    RadialFocus,
-    RadialFocusEditor,
     Transformations,
     #[cfg(feature = "bevy_ui_debug")]
     DebugOutlines,
@@ -193,8 +164,6 @@ impl Scene {
         Scene::LayoutRounding,
         Scene::LinearGradient,
         Scene::RadialGradient,
-        Scene::RadialFocus,
-        Scene::RadialFocusEditor,
         Scene::Transformations,
         #[cfg(feature = "bevy_ui_debug")]
         Scene::DebugOutlines,

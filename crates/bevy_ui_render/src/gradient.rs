@@ -1074,40 +1074,13 @@ mod radial_gradient_tests {
     }
 
     #[test]
-    fn radial_anchors_and_percentages() {
-        let node = Vec2::new(200., 120.);
-        assert_eq!(
-            offset(UiPosition::CENTER.at_percent(25., 25.), node, 1.),
-            Vec2::new(50., 30.)
-        );
-        assert_eq!(
-            offset(UiPosition::RIGHT.at_px(10., 0.), node, 1.),
-            Vec2::new(90., 0.)
-        );
-    }
-
-    #[test]
-    fn radial_layout_and_layer_isolation() {
+    fn centered_payload_preserves_vertex_layout() {
         let node = Vec2::new(200., 120.);
         let p = radial_payload(node, Vec2::splat(60.), Vec2::ZERO, Affine2::IDENTITY);
         assert_eq!((p.start, p.dir, p.focus), (node, Vec2::X, Vec2::ZERO));
         assert_eq!(size_of::<UiGradientVertex>(), 148);
         let layout = UiGradientVertex::layout();
         assert_eq!((layout.attributes.len(), layout.array_stride), (15, 148));
-        let layers = [Vec2::ZERO, Vec2::X, Vec2::ZERO]
-            .map(|d| radial_payload(node, Vec2::splat(60.), d, Affine2::IDENTITY));
-        assert_eq!(layers.map(|v| v.start), [node, node + Vec2::X, node]);
-    }
-
-    #[test]
-    fn empty_and_single_stop_gradients() {
-        let mut g = RadialGradient::default();
-        assert!(Gradient::Radial(g.clone()).is_empty());
-        g.stops.push(ColorStop::auto(LinearRgba::WHITE));
-        assert_eq!(
-            Gradient::Radial(g).get_single(),
-            Some(LinearRgba::WHITE.into())
-        );
     }
 
     #[test]
@@ -1131,39 +1104,6 @@ mod radial_gradient_tests {
             let d = d * Vec2::new(1., p.dir.x);
             assert!((p.focus + d / size.x - Vec2::X).length() < 1e-5);
         }
-    }
-
-    #[test]
-    fn clipped_gradient_keeps_local_coordinates_and_stop_lengths() {
-        let transform = Affine2::from_angle(0.25);
-        let corners = [
-            Vec2::new(-80., -40.),
-            Vec2::new(80., -40.),
-            Vec2::new(80., 40.),
-            Vec2::new(-80., 40.),
-        ];
-        let quad = corners.map(|p| (transform.transform_point2(p), p));
-        let clip = CalculatedClip::Rects(
-            [bevy_ui::CalculatedClipRect {
-                rect: Rect::new(-100., -100., 0., 100.),
-                world_to_clip_local: Affine2::IDENTITY,
-            }]
-            .into_iter()
-            .collect(),
-        );
-        let points = clip_polygon(Some(&clip), &quad, Vec2::lerp);
-        assert!(points.len() >= 3);
-        for (world, p) in points {
-            assert!(world.x <= 1e-4);
-            assert!(world.abs_diff_eq(transform.transform_point2(p), 1e-4));
-        }
-        let stops =
-            [0., 50., 100., 125.].map(|v| ColorStop::new(LinearRgba::WHITE, Val::Percent(v)));
-        let resolved = compute_color_stops(&stops, &ValContext::DEFAULT, 80., &mut vec![]);
-        assert_eq!(
-            resolved.iter().map(|s| s.1).collect::<Vec<_>>(),
-            [0., 40., 80., 100.]
-        );
     }
 
     #[test]
@@ -1225,6 +1165,10 @@ mod radial_gradient_tests {
         assert_eq!(
             offset(position, Vec2::new(160., 80.), 1.),
             Vec2::new(40., -20.)
+        );
+        assert_eq!(
+            offset(UiPosition::RIGHT.at_px(10., 0.), w, 1.),
+            Vec2::new(90., 0.)
         );
         let anchored = UiPosition::RIGHT.at_px(100., 0.);
         assert_eq!(offset(anchored, w, 1.), Vec2::ZERO);

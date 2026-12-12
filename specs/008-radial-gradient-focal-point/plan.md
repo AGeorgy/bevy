@@ -20,7 +20,7 @@ Keep default radial gradients centered on their own moving outline. Add `focal_o
 | Dependencies and storage | Existing bevy_ui, bevy_ui_render, Bevy math, reflection, optional Serde and current shader tooling. No new dependency or persistent store. |
 | Project type and scale | Engine library. One center-relative offset per radial layer across backgrounds, borders, two explicit and four automatic shape rules. |
 | Performance goals | Keep 15 regular vertex attributes, 148-byte stride, draw counts, batch boundaries and pipeline variants unchanged. No focal solve for zero displacement. Measure default overhead and explicit-focus cost before acceptance. |
-| Testing | Rust unit and compatibility tests, shader pipeline compilation checks, fixed-frame screenshots and interactive testbed comparisons. [Validation guide](quickstart.md). |
+| Testing | Unit tests, compatibility fixtures, four native GPU regressions and one interactive example. [Validation guide](quickstart.md). |
 | Constraints | Preserve current constructor, defaults, coverage and visual behavior. Adding a public field breaks exhaustive Rust literals and patterns. Include migration guidance. No exterior effects or independently sized inner circle. |
 
 ## Constitution Check
@@ -53,37 +53,28 @@ crates/bevy_ui_render/src/gradient.rs           extraction, regular vertices and
 crates/bevy_ui_render/src/gradient.wesl         focal payload and radial distance evaluation
 tests/radial_gradient.rs                       reflection and serialization tests
 tests/fixtures/radial_gradient_legacy.ron       pre-feature named data
-examples/testbed/ui.rs                          scene registration
-examples/testbed/radial_scene.rs                placement, clipping and resize controls
-examples/testbed/radial_editor.rs               draggable handles and MDN reference
-examples/ui/styling/radial_gradient.rs          public mouse and reset example
-examples/testbed/radial_focus.rs                opt-in fixtures, image comparisons and reports
-examples/ui/styling/gradients.rs                existing comparison fixture
-examples/ui/styling/stacked_gradients.rs        existing displaced comparison fixture
+tests/radial_gradient/render.rs                native offscreen focal regressions
+examples/ui/styling/radial_gradient.rs          public pointer and reset example
 _release-content/migration-guides/radial_gradient_focal_point.md
 ```
 
-**Structure decision** — Keep authoring in bevy_ui and all projection and rendering details private to bevy_ui_render. Share the regular gradient pipeline. Preserve existing example visuals. Register the new scene in the testbed scene list and entry systems. Provide labeled controls to cycle offsets, move the center, vary ancestor clipping and step node dimensions without resizing the window.
+**Structure decision** — Keep authoring in bevy_ui and rendering private to bevy_ui_render. Reuse Bevy’s polygon clipper. The existing examples and UI testbed remain unchanged. The public example demonstrates the feature. Regression tests exercise actual pixels without a stored baseline or custom runner.
 
 ## Compatibility
 
-Use `0a077b635` as the pre-feature reference. Compare the same camera, frame, scale and clipping geometry. The [baseline procedure](quickstart.md#baseline-equivalence) uses transparent targets to check opacity. A focal offset of zero preserves existing blending, including the original treatment of shared stops. A displaced ray assigns a shared endpoint to the following interval to avoid blending it twice.
+Use `0a077b635` as the pre-feature reference. Compare the same camera, frame, scale and clipping geometry. The [original comparison](tasks.md#focal-point-only-scope) used transparent targets to check opacity. A focal offset of zero preserves existing blending, including the original treatment of shared stops. A displaced ray assigns a shared endpoint to the following interval to avoid blending it twice.
 
 ## Test interface
 
 | Story | Red-to-green evidence | Acceptance |
 |---|---|---|
-| 1. Circular placement | Resolve offsets once in the shared extraction path. Exercise a nonzero circle, empty and single stops, and neighboring layers. Prove the old distance calculation fails with the new payload before changing it. Include the 125% terminal stop, 0.25 starting hint and translucent midpoint cases from the validation guide. | FR-001–003, SC-001–002. Fixed circle, midpoint color and half-opacity together. |
-| 2. Ellipse and border | Test the four automatic shapes and fixed radii. Compare centered and displaced opaque coverage under identical crops, then edit the focus while hidden and check the first visible frame. | FR-001–003, FR-006, SC-001–003 and SC-005. Preserve the existing clipping path. |
-| 3. Compatibility | Reuse Story 1 resolution. Test constructor, default, reset, moving center, percentages, responsive values crossing zero, named RON and reflection. Repair only demonstrated lifecycle or compatibility failures. Compare centered output with both existing examples. | FR-001, FR-004, SC-003. No visible change and at most one step per channel. |
-| 4. Resize | Drive the extraction path through layout changes without editing the request. Check exact contact, strictly interior subpixel offset, exterior ellipse corners, nonuniform transforms, zero axes, invalid input and two recovery cycles. | FR-005, SC-004. Finite focal payload, preserved request and directional inset. |
+| 1. Circular placement | Verify the focal payload, midpoint alpha and displaced stop ownership. | FR-001–003, SC-001–002. |
+| 2. Ellipse and border | Sample four ray midpoints and rim colors over a linear underlay. Change a clipped border’s focus and verify the first revealed frame. | FR-001–003, FR-006, SC-001–003 and SC-005. |
+| 3. Compatibility | Exercise default, reset, percentages, anchors and legacy reflected and named data. | FR-001, FR-004, SC-003. |
+| 4. Resize | Verify exact and near contact, eccentric outlines, degenerate shapes and recovery. | FR-005, SC-004. |
 
-Choose a known rim point and sample fixed fractions from the effective focus. Expected stop distance is fraction times horizontal radius. Compare rendered stop positions with those targets. Compilation and CPU arithmetic do not verify shader output. The visual judgment of lighting direction requires a human observer because correct sample coordinates alone cannot establish perception. Use the unmarked views in [quickstart](quickstart.md) for that check. Keep unavailable GPU evidence open.
-
-See [the validation guide](quickstart.md#automated-image-comparison) for the numerical and visual checks, including [exact contact](quickstart.md#precision-cases).
+See the [validation guide](quickstart.md) for reproduction. The [task record](tasks.md#focal-point-only-scope) preserves the earlier direction review and broader comparisons.
 
 ## Implementation decisions from the Metal comparisons
 
 The requester narrowed the feature to independent focus and performance. Use the existing polygon clipper for all gradient types. Pass only the normalized offset and focal coefficient as flat data. Restore the original single-stop path and leave the shared UI shader unchanged. No clip texture, extra bind group entry, edge loop or per-draw scissor is required. See the [scope decision](research.md#scope-decision).
-
-The testbed uses the [independent ray reference](research.md#reference-geometry-and-interactive-controls) and a RadialFocusEditor scene. Its static 100-unit square follows MDN geometry. The large panel uses the agreed center-relative displacement. Handle travel is limited to the panel and keeps the focus inside. No radius editing or spread modes are included.

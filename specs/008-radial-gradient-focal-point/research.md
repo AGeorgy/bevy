@@ -32,17 +32,17 @@ The [specification](spec.md) selects interior focus with automatic centering and
 
 ## Transport and validation
 
-**Decision** — Reuse the regular gradient UV attribute for a flat normalized focal offset. Keep regular vertex sizes, pipeline keys and batching unchanged. Use existing Rust, GPU pipeline and testbed infrastructure.
+**Decision** — Reuse the regular gradient UV attribute for a flat normalized focal offset. Keep regular vertex sizes, pipeline keys and batching unchanged. Keep the focused native GPU tests with the integration tests.
 
-**Rationale** — `crates/bevy_ui_render/src/gradient.wesl:46–135` forwards UV without reading it in the fragment. The fragment uses the separate node-local point for coverage. `gradient.rs:147–184,775–790,890–965` shows the redundant second radial direction component and the 15-attribute layout. The pipeline selects 11 color spaces. Add validation for both antialias settings using this branch’s pipeline. `examples/testbed/ui.rs` accepts a scene name and uses a fixed window, so change node dimensions within a dedicated scene.
+**Rationale** — `crates/bevy_ui_render/src/gradient.wesl:46–135` forwards UV without reading it in the fragment. The fragment uses the separate node-local point for coverage. `gradient.rs:147–184,775–790,890–965` shows the redundant second radial direction component and the 15-attribute layout. The pipeline selects 11 color spaces. The development harness checked all 22 color-space and antialiasing combinations. Its source is preserved at `0f77240cc`.
 
 **Alternatives considered** — An extra attribute increases upload cost across regular gradients. A separate pipeline creates new permutations. Compiler-only tests cannot detect a mirrored offset or a seam between stops. Keep image checks separate from shader validation.
 
 ## Reference geometry and interactive controls
 
-[AmanithVG’s radial gradient tutorial](https://www.amanithvg.com/docs/tut/003-radial-gradients.html) gives an independent geometric reference. For focal point F and sample X, let B be the forward intersection of the ray FX with the outer circle. The stop fraction is |X − F| / |B − F|, with 0 at F. Normalizing both axes extends the same rule to an ellipse. The shader returns this fraction multiplied by the horizontal radius. The test oracle uses a geometric search instead of the shader’s quadratic. The tutorial’s controls inspired the example handles. Our center drag preserves the authored offset, and the focus drag preserves the center.
+[AmanithVG’s radial gradient tutorial](https://www.amanithvg.com/docs/tut/003-radial-gradients.html) gives an independent geometric reference. For focal point F and sample X, let B be the forward intersection of the ray FX with the outer circle. The stop fraction is |X − F| / |B − F|, with 0 at F. Normalizing both axes extends the same rule to an ellipse. The shader returns this fraction multiplied by the horizontal radius. The permanent ellipse test samples known ray midpoints without duplicating the shader’s quadratic.
 
-[MDN’s center and focal point example](https://developer.mozilla.org/en-US/docs/Web/SVG/Tutorials/SVG_from_scratch/Gradients#center_and_focal_point) uses a 100 × 100 rectangle starting at (10, 10) in a 120 × 120 frame. The gradient’s outer center is (60, 60), its radius is 50, and its focus is (35, 35). The corresponding Bevy displacement is (−25%, −25%) of the rectangle. The reference uses red and blue in sRGB. The comparison concerns gradient geometry and stops, excluding SVG text, stroke and guide marks.
+[MDN’s center and focal point example](https://developer.mozilla.org/en-US/docs/Web/SVG/Tutorials/SVG_from_scratch/Gradients#center_and_focal_point) uses a 100 × 100 rectangle starting at (10, 10) in a 120 × 120 frame. The gradient’s outer center is (60, 60), its radius is 50, and its focus is (35, 35). The corresponding Bevy displacement is (−25%, −25%) of the rectangle. The earlier development-only editor used red and blue in sRGB. The public example now supplies the single interactive demonstration. The comparison concerns gradient geometry and stops, excluding SVG text, stroke and guide marks.
 
 ## Scope decision
 
