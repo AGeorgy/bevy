@@ -4,17 +4,18 @@ Run from the Bevy workspace root with the repository Rust toolchain, example ass
 
 ## Capture the unchanged examples
 
-Run once before implementation and again with `phase=after` afterward. Use a clean capture location with no existing `screenshot-100.png`. Keep the two sets separate.
+The current run is **macOS debug only**. All baseline tests use the same testbed example binary. No release, web or separate CI feature build is needed for T001–T005. On this Mac use Rust 1.97.1 and the existing lockfile and cached crates. Omit the offline and locked flags when first resolving dependencies on a fresh machine.
+
+The harness registers both original example setups directly and selects an offscreen UI camera. The capture frame is index 100 after 100 fixed 16 ms ticks, with a 1280 × 720 sRGB target at scale 1. The visible capture retains the original background. The transparent pass removes the solid underlay and clears to transparent black. Both use the same layout, animation and gradient stops. PNGs preserve all four channels. The comparison uses stored sRGB bytes and linear alpha, with no unpremultiplication.
 
 ```sh
-phase=before
-mkdir -p "target/focal/$phase"
-printf '%s\n' '(setup:(fixed_frame_time:Some(0.016)),events:[(100,ScreenshotAndExit)])' > target/focal/capture.ron
-for scene in gradients stacked_gradients; do
-  CI_TESTING_CONFIG=target/focal/capture.ron cargo run --features bevy_ci_testing --example "$scene" &&
-    mv -n screenshot-100.png "target/focal/$phase/$scene.png" || break
-done
+export RUSTUP_TOOLCHAIN=1.97.1
+export BEVY_RADIAL_BASELINE=before
+cargo test --locked --offline --example testbed_ui radial_focus::visible_references -- --exact --ignored --nocapture
+cargo test --locked --offline --example testbed_ui radial_focus::centered_performance -- --exact --ignored --nocapture
 ```
+
+These T002 commands write to `target/focal/before/visible/` and `target/focal/before/performance/`. The collector refuses to overwrite an existing evidence directory. Keep the original evidence outside any Cargo cleanup. At T026 use only the standalone test in after mode for image comparisons. At T035 use after mode for performance. Never repeat before mode on candidate code.
 
 Before changing gradient behavior, retain both the ordinary baseline and a matching transparent-target capture of the gradient layer with its original opacity. Use the same capture setup afterward. Compare corresponding pixels on a 0–255 scale. Maximum absolute error is 1 per red, green, blue and opacity channel. Any visible change fails, even within that limit. Measure opacity before opaque composition. If only window screenshots are available, keep opacity open. Rerun if loading or animation timing differs. A missing capture is an open check.
 
@@ -26,11 +27,11 @@ If a separate fixture is necessary, compare its resolved layer descriptions with
 
 ### Standalone baseline entry point
 
-T003–T005 deliver the following native example-test entry point before the RadialFocus scene exists. Register the helper module in `examples/testbed/ui.rs` during T003. Provide an explicitly invoked capture test named `radial_focus::baseline_equivalence` in T004. It uses the original centered gradient path, needs no focal field and has no dependency on T008. These are planned commands, available after the corresponding tasks.
+The native test-only helper in `examples/testbed/radial_focus.rs` runs independently of the planned RadialFocus scene. Run from the repository root with the toolchain above. The first command runs the four synthetic comparison tests. The second runs the explicit GPU test.
 
 ```sh
-cargo test --example testbed_ui radial_focus::comparison
-BEVY_RADIAL_BASELINE=before cargo test --example testbed_ui radial_focus::baseline_equivalence -- --exact --ignored --nocapture
+cargo test --locked --offline --example testbed_ui radial_focus::comparison
+BEVY_RADIAL_BASELINE=before cargo test --locked --offline --example testbed_ui radial_focus::baseline_equivalence -- --exact --ignored --nocapture
 ```
 
 Keep the GPU test ignored during ordinary unit runs. Require exactly one executed baseline test and a fresh report for each explicit invocation. A zero-test result fails the gate. Capture twice into separate run directories below `target/focal/before/alpha/`. Compare the repeats and validate the original crops as described above. At T026 use `BEVY_RADIAL_BASELINE=after` with the same command and compare against the preserved before set. Missing references must fail, never silently regenerate.
@@ -74,7 +75,7 @@ cargo test -p bevy_ui --features serialize --lib gradient
 cargo test -p bevy_ui_render --lib gradient
 cargo test --example testbed_ui radial_focus
 cargo check --example gradients --example stacked_gradients --example testbed_ui
-cargo fmt --all -- --check
+cargo +nightly fmt --all -- --check
 ```
 
 Starting with T020, also run the root integration tests using the existing root RON dev dependency.
@@ -122,6 +123,8 @@ For SC-005 compare the same transformed artwork with and without the ancestor cl
 
 ## Performance comparison
 
-Use the same release profile, adapter, resolution, presentation mode, fixed scene, sample source, layer and stop counts for baseline and candidate. Disable frame caps and capture overhead. Record frame time in milliseconds. Discard 120 warm-up frames and measure 600 frames per run, five runs per configuration. Record the median and p95 of each run, plus draw counts, batch boundaries, vertex layout and pipeline variants. Repeat for the candidate with a nonzero offset.
+For this macOS run compare debug with debug only. The dedicated workload uses 64 centered circles on a 512 × 512 offscreen target at scale 1, three stops per circle and a 30-unit radius. Measure wall time around one application update plus a blocking GPU completion wait. Inspect prepared UI phase items and pipeline descriptors outside the timed interval. Counts describe prepared draw ranges rather than GPU hardware counters. The current debug evidence cannot establish release performance.
+
+Use the same build profile, adapter, resolution, presentation mode, fixed scene, sample source, layer and stop counts for baseline and candidate. Disable frame caps and capture overhead. Record frame time in milliseconds. Discard 120 warm-up frames and measure 600 frames per run, five runs per configuration. Record the median and p95 of each run, plus draw counts, batch boundaries, vertex layout and pipeline variants. Repeat for the candidate with a nonzero offset.
 
 Use the slowest original run for each statistic as the observed upper bound. If the median of the five centered candidate results exceeds either corresponding bound, repeat the matched comparison once. A repeated exceedance blocks acceptance pending investigation and explicit disposition. An inconsistent result stays open until a stable comparison is available. Report nonzero-offset cost separately and justify the change. Any structural regression against the [plan](plan.md#technical-context) blocks acceptance regardless of timings. This comparison defines when to escalate a regression. No slowdown budget has been approved.

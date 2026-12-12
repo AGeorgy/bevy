@@ -73,6 +73,8 @@ The original assessment used a mesh development branch. This feature starts from
 
 ## Evidence required before changing behavior
 
+For T001–T005 the requester selected native macOS debug only to limit build storage. Use the same debug profile for the eventual local comparison. The offscreen test target reuses the example registrations and avoids a second CI-feature build. Release timing and web checks remain outside this run. Keep T033 and T035 open.
+
 Keep the original display captures and repeatable alpha references for both examples. Use the same authored layers, order, layout, camera mapping, scale, fixed frame and color settings as the examples. The preferred source is the original scene setup with capture-only instrumentation. A separate fixture must demonstrate equivalence using the [baseline protocol](quickstart.md#baseline-equivalence) before it can stand in for an example. If a capture is missing or unstable, leave setup open and stop before authoring or renderer changes.
 
 **Baseline entry point** — T003 registers the native helper. T004 establishes its synthetic comparisons and a separately invoked example test for baseline capture. T005 runs that test before the story scene exists. T008 later connects the same comparator to RadialFocus. T026 repeats the standalone capture against the preserved originals. See [commands and evidence](quickstart.md#standalone-baseline-entry-point).

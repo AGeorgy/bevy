@@ -3,6 +3,13 @@
 //! You can switch scene by pressing the spacebar
 
 mod helpers;
+#[cfg(all(
+    test,
+    not(target_arch = "wasm32"),
+    feature = "multi_threaded",
+    feature = "bevy_winit"
+))]
+mod radial_focus;
 
 use argh::FromArgs;
 use bevy::prelude::*;
