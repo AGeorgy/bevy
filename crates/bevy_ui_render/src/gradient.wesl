@@ -23,6 +23,10 @@ import bevy_render::color_operations::{
 
 import bevy_render::maths::PI;
 
+// Clip plane flags, shared with gradient/clip.rs.
+const CLIP_EDGE_END = 1u;
+const CLIP_EDGE_EXCLUSIVE = 2u;
+
 const TAU: f32 = 2. * PI;
 
 const RIGHT_VERTEX = 2u;
@@ -122,10 +126,10 @@ fn fragment(in: GradientVertexOutput) -> @location(0) vec4<f32> {
             // Shared boundaries belong to just one of the adjacent clips.
             let flags = u32(edge.w);
             let distance = dot(edge.xy, in.point) + edge.z;
-            if distance < 0. || (distance == 0. && (flags & 2u) != 0u) {
+            if distance < 0. || (distance == 0. && enabled(flags, CLIP_EDGE_EXCLUSIVE)) {
                 return vec4(0.);
             }
-            if (flags & 1u) != 0u {
+            if enabled(flags, CLIP_EDGE_END) {
                 break;
             }
             index += 1u;

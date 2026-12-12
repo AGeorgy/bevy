@@ -10,6 +10,10 @@ use bevy_render::{
 };
 use bevy_ui::CalculatedClip;
 
+// Stored as exact integers in the fourth float. Keep in sync with gradient.wesl.
+const CLIP_EDGE_END: u32 = 1;
+const CLIP_EDGE_EXCLUSIVE: u32 = 2;
+
 #[derive(Default)]
 pub(super) struct ClipEdges {
     planes: Vec<Vec4>,
@@ -99,15 +103,15 @@ impl ClipEdges {
                         }
                         return Some(DrawClip::Polygon);
                     }
-                    self.planes
-                        .push(Vec4::new(n.x, n.y, bias, if inclusive { 0. } else { 2. }));
+                    let flags = if inclusive { 0 } else { CLIP_EDGE_EXCLUSIVE };
+                    self.planes.push(Vec4::new(n.x, n.y, bias, flags as f32));
                 }
             }
         }
         if self.planes.len() == start {
             return Some(DrawClip::Full);
         }
-        self.planes.last_mut().unwrap().w += 1.;
+        self.planes.last_mut().unwrap().w += CLIP_EDGE_END as f32;
         // The capacity check guarantees an exact one-based f32 index.
         Some(DrawClip::Edges((start + 1) as f32))
     }
@@ -219,7 +223,7 @@ mod tests {
             .planes
             .iter()
             .enumerate()
-            .all(|(i, e)| (e.w as u32 & 1 == 1) == (i % 32 == 31)));
+            .all(|(i, e)| (e.w as u32 & CLIP_EDGE_END != 0) == (i % 32 == 31)));
     }
 
     #[test]
@@ -236,7 +240,7 @@ mod tests {
             assert_eq!(edges.planes.len(), 2);
             for edge in edges.planes {
                 // In screen space the left edge owns its boundary.
-                assert_eq!(edge.w as u32 & 2 == 0, edge.x > 0.);
+                assert_eq!(edge.w as u32 & CLIP_EDGE_EXCLUSIVE == 0, edge.x > 0.);
             }
         }
     }

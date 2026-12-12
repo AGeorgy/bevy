@@ -299,3 +299,14 @@ The final Metal rerun under `target/focal/review/four-final/` matched the pre-fi
 - [ ] Shared UI boundary coverage — The expanded strict regression expects zero coverage in both excluded regions. The 1× control passed. At 2× the unclipped reference still painted 248 wholly interior opening pixels and 36 wholly exterior pixels. Clipping parity passed. See `target/focal/five/gpu.log`.
 
 Final macOS debug verification passed 23 renderer tests, nine ordinary testbed tests, compatibility tests with and without serialization, nightly formatting and example checks. All 80 border comparisons passed with no mismatches, spill or mask errors. All 18 files in `target/focal/review/five/` matched `four-final/` byte for byte. Browser and timing checks were not repeated.
+
+## Sixth review — fractional ellipse contact
+
+- [X] F1 — The CPU regression first returned (90.5, 120.5) on the rim instead of the half-pixel inset (90.2002, 120.09985). The initial Metal test sampled white, white, black at (346, 376) for contact, the nearest smaller vertical f32 offset and twice the contact offset. Factoring the squared clearance and comparing product residuals on rounded ties restored black, white, black with full opacity. The interior sample compensates for that one step by moving the center, while the CPU test also checks the fixed-center position in both directions. Separate tests check the signs of two rounded product ties with exact clearance +1 and −1.
+- [X] S1 — The migration guide links the published bevy_ui 0.19.1 RadialGradient definition. The linked fields match the pre-feature API.
+- [X] S2 — All RGBA conversions share one helper. Warm-up, same-frame metadata and first-reveal scheduling remain separate. All 18 files under `target/focal/review/six/` matched the previous run byte for byte, including 80 border comparisons with zero retained differences, mask errors or spill.
+- [X] S3 — Rust and WESL use named CLIP_EDGE_END and CLIP_EDGE_EXCLUSIVE flags. The touching-edge, nested octagon and 22 pipeline checks passed.
+
+Native macOS debug Metal verification used Rust 1.97.1. See `target/focal/six/cpu-red.log`, `gpu-red.log`, `check.log` and `suite.log` in the same folder. All 25 renderer tests passed. The separate magnified border parity check passed. The strict shared antialiasing defect and the timing decision remain open. No shared border shader change, browser rerun or timing rerun was part of this follow-up.
+
+All nine selected Metal tests passed. The ten scene and opacity-control comparisons under `target/focal/after/alpha-10/` matched the original RGBA values across 9,216,000 pixels. Nine ordinary testbed tests, two public example tests, authoring, reflection, serialization, example checks and nightly formatting also passed.

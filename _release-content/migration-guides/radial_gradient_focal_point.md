@@ -3,7 +3,7 @@ title: Radial gradient focal offset
 pull_requests: []
 ---
 
-`RadialGradient` has a new `focal_offset: UiPosition` field. It lets the color transition start away from the gradient center while keeping the outer shape fixed.
+Bevy 0.20 adds `focal_offset: UiPosition` to the [`RadialGradient` struct from `bevy_ui` 0.19.1](https://docs.rs/bevy_ui/0.19.1/bevy_ui/gradients/struct.RadialGradient.html). It lets the color transition start away from the gradient center while keeping the outer shape fixed.
 
 If you specify every field in a struct literal, add `focal_offset: default()` to preserve the centered appearance. The existing constructor and literals using `..default()` require no changes. Add `..` to exhaustive patterns if you do not need the offset.
 

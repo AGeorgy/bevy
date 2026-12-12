@@ -201,6 +201,26 @@ struct RadialPayload {
     focus: Vec2,
 }
 
+// Signed squared clearance in the common scale of the ellipse. For a
+// requested f32 offset and radii, each scaled component has at most 48
+// significant bits. Near contact, the larger component and radius are
+// comparable, so their sum and difference are exact in f64.
+fn squared_clearance(radius: f64, scaled: bevy_math::DVec2) -> f64 {
+    let components = scaled.abs();
+    let major = components.max_element();
+    let minor = components.min_element();
+    let difference = radius - major;
+    let sum = radius + major;
+    let remaining = difference * sum;
+    let minor_squared = minor * minor;
+    if remaining == minor_squared {
+        // Recover the two product residuals only on a rounded tie. An
+        // epsilon here would also inset genuinely interior requests.
+        return difference.mul_add(sum, -remaining) - minor.mul_add(minor, -minor_squared);
+    }
+    remaining - minor_squared
+}
+
 fn radial_payload(center: Vec2, size: Vec2, offset: Vec2, transform: Affine2) -> RadialPayload {
     let ratio = if size.y != 0. { size.x / size.y } else { 1. };
     let centered = RadialPayload {
@@ -225,9 +245,9 @@ fn radial_payload(center: Vec2, size: Vec2, offset: Vec2, transform: Affine2) ->
     let scale = Vec2::new(size.y, size.x).as_dvec2();
     let radius = radii.x * radii.y;
     let radius_squared = radius * radius;
-    let distance_squared = (delta * scale).length_squared();
-    let mut start = if distance_squared >= radius_squared {
-        let rim = delta * (radius / distance_squared.sqrt());
+    let scaled = delta * scale;
+    let mut start = if squared_clearance(radius, scaled) <= 0. {
+        let rim = delta * (radius / scaled.length());
         let length = transform.transform_vector2(rim.as_vec2()).length();
         if !length.is_finite() || length <= 0. {
             return centered;
@@ -245,7 +265,7 @@ fn radial_payload(center: Vec2, size: Vec2, offset: Vec2, transform: Affine2) ->
     // Move one representable step toward the center in that case only.
     let coefficient = |p: Vec2| {
         let offset = p.as_dvec2() - center.as_dvec2();
-        (radius_squared - (offset * scale).length_squared()) / radius_squared
+        squared_clearance(radius, offset * scale) / radius_squared
     };
     let mut a = coefficient(start);
     if a <= 0. {
@@ -1263,6 +1283,43 @@ mod radial_gradient_tests {
             assert!(payload(rim)
                 .start
                 .abs_diff_eq(rim - rim.normalize() * 0.5, 1e-5));
+        }
+    }
+
+    #[test]
+    fn rounded_product_ties_preserve_the_clearance_sign() {
+        // r² − 2m² is exactly ±1 here, even though (r − m)(r + m) and
+        // m² round to the same f64. Neither case is exact rim contact.
+        for (r, m) in [
+            (318_281_039_i64, 225_058_681_i64),
+            (768_398_401, 543_339_720),
+        ] {
+            let expected = r * r - 2 * m * m;
+            assert_eq!(
+                squared_clearance(r as f64, bevy_math::DVec2::splat(m as f64)),
+                expected as f64
+            );
+        }
+    }
+
+    #[test]
+    fn fractional_ellipse_distinguishes_contact_from_one_step_inside() {
+        let center = Vec2::new(0.4765625, 0.34375);
+        // Exactly representable inputs with normalized displacement (3/5, 4/5).
+        let unit = Vec2::new(3841., 3845.) / 128.;
+        let size = unit * 5.;
+        let rim = unit * Vec2::new(3., 4.);
+        let inside = Vec2::new(rim.x, rim.y.next_down());
+        for sign in [1., -1.] {
+            let payload = |offset| radial_payload(center, size, offset * sign, Affine2::IDENTITY);
+            let interior = payload(inside);
+            assert_eq!(interior.start, center + inside * sign);
+            assert!(interior.dir.y > 0.);
+            let contact = payload(rim);
+            assert_eq!(contact.start, payload(rim * 2.).start);
+            assert!(contact
+                .start
+                .abs_diff_eq(center + (rim - rim.normalize() * 0.5) * sign, 1e-5));
         }
     }
 

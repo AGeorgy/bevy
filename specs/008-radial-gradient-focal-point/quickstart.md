@@ -65,6 +65,9 @@ Use the displaced circle from T012 centered in a 240 × 240 logical-unit node to
 
 ## Precision cases
 
+For the fractional ellipse regression, use radii (150.0390625, 150.1953125), offset (90.0234375, 120.15625) and center (0.4765625, 0.34375). The normalized offset is exactly (3/5, 4/5). Test contact, the next smaller f32 on the vertical axis and twice the contact offset. In the interior case raise the center’s y coordinate by the same step to keep the requested highlight on the sampled pixel. On the 512 × 512 target, pixel (346, 376) must be opaque black, white and black respectively. The CPU test also checks the unchanged interior position at a fixed center in both directions.
+
+
 At 1× include radii (1024, 4) and (4, 1024). On each short axis use offsets 3.999, 4 and 4.001 pixels. Also use (80, 40) with offset (72, 32) outside the ellipse but inside its bounding rectangle. Repeat with scale (2, 0.5) on the node. Include a tiny (0.25, 0.25) shape, zero axes and a nonfinite input as separate numeric cases. Check both the widened result and the narrowed vertex values. Require finite valid payloads, a positive coefficient for nonzero interior requests, unchanged strictly interior offsets within numerical precision, directional containment at contact and the original centered fallback for degenerate inputs. Compare known ray fractions 0, 0.5, 1 and 1.25 in display space, using the one-pixel limit for spatial errors. For subpixel geometry use numeric evidence alongside the resolvable image cases.
 
 ## Automated checks
@@ -160,6 +163,7 @@ cargo run --example testbed_ui -- RadialFocus
 cargo run --example testbed_ui -- RadialFocusEditor
 BEVY_RADIAL_FOCUS_CHECK=1 BEVY_RADIAL_STAGE=review/native cargo run --example testbed_ui -- RadialFocus
 cargo test --example testbed_ui radial_focus::lighting_references -- --exact --ignored --nocapture
+cargo test --example testbed_ui radial_focus::fractional_ellipse_rim_color -- --exact --ignored --nocapture
 cargo test --example testbed_ui radial_focus::exact_stop_opacity -- --exact --ignored --nocapture
 cargo test --example testbed_ui radial_focus::nested_clip_edges -- --exact --ignored --nocapture
 cargo test --example testbed_ui radial_focus::touching_clip_edges -- --exact --ignored --nocapture

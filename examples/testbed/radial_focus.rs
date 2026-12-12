@@ -344,13 +344,9 @@ fn capture(scene: ReferenceScene, transparent: bool, dir: &Path) -> Vec<u8> {
         serde_json::to_vec_pretty(&metadata).unwrap(),
     )
     .unwrap();
-    let rgba = await_readback(&mut app, recv)
-        .try_into_dynamic()
-        .unwrap()
-        .to_rgba8();
-    assert_eq!(rgba.dimensions(), (WIDTH, HEIGHT));
-    rgba.save(dir.join(format!("{scene}.png"))).unwrap();
-    let bytes = rgba.into_raw();
+    let shot = await_readback(&mut app, recv);
+    assert_eq!((shot.width(), shot.height()), (WIDTH, HEIGHT));
+    let bytes = rgba8(shot, Some(&dir.join(format!("{scene}.png"))));
     assert!(
         bytes
             .chunks_exact(4)
@@ -546,12 +542,9 @@ fn read_reference(path: &Path) -> Vec<u8> {
         default(),
         default(),
     )
-    .unwrap()
-    .try_into_dynamic()
-    .unwrap()
-    .to_rgba8();
-    assert_eq!(image.dimensions(), (WIDTH, HEIGHT));
-    image.into_raw()
+    .unwrap();
+    assert_eq!((image.width(), image.height()), (WIDTH, HEIGHT));
+    rgba8(image, None)
 }
 
 fn compare(dir: &Path, reference: &Path, scene: &str, actual: &[u8]) -> bool {
@@ -729,9 +722,14 @@ fn warmed_rgba8(app: &mut App, image: RenderTarget, save_as: Option<&Path>) -> V
     for _ in 0..15 {
         frame(app);
     }
-    let rgba = readback(app, image)
+    rgba8(readback(app, image), save_as)
+}
+
+// Conversion does not advance the app. Each fixture owns its capture timing.
+fn rgba8(image: Image, save_as: Option<&Path>) -> Vec<u8> {
+    let rgba = image
         .try_into_dynamic()
-        .unwrap()
+        .expect("expected an RGBA-compatible image")
         .into_rgba8();
     if let Some(path) = save_as {
         rgba.save(path).unwrap();
@@ -772,16 +770,13 @@ struct StoryCapture<'a> {
 
 impl StoryCapture<'_> {
     fn rgba8(&self, app: &mut App, save_as: Option<&str>) -> Vec<u8> {
-        let rgba = readback(app, self.image.clone())
-            .try_into_dynamic()
-            .expect("expected an RGBA-compatible story capture")
-            .into_rgba8();
-        assert_eq!(rgba.dimensions(), (WIDTH * self.scale, HEIGHT * self.scale));
-        if let Some(name) = save_as {
-            rgba.save(self.dir.join(format!("{name}-{}.png", self.scale)))
-                .unwrap();
-        }
-        rgba.into_raw()
+        let shot = readback(app, self.image.clone());
+        assert_eq!(
+            (shot.width(), shot.height()),
+            (WIDTH * self.scale, HEIGHT * self.scale)
+        );
+        let path = save_as.map(|name| self.dir.join(format!("{name}-{}.png", self.scale)));
+        rgba8(shot, path.as_deref())
     }
 
     fn pixel(&self, bytes: &[u8], x: u32, y: u32) -> [u8; 4] {
@@ -967,11 +962,12 @@ fn change_target(app: &mut App, scale: u32) -> RenderTarget {
 }
 
 fn numerical_cases(app: &mut App, scale: u32, dir: &Path) -> bool {
-    let image = change_target(app, scale);
-    let source = readback(app, image.clone())
-        .try_into_dynamic()
-        .unwrap()
-        .to_rgba8();
+    let capture = StoryCapture {
+        image: change_target(app, scale),
+        scale,
+        dir,
+    };
+    let source = capture.rgba8(app, None);
     let mut samples = Vec::new();
     let mut max = [0u8; 3];
     for (col, landmarks) in [
@@ -988,12 +984,11 @@ fn numerical_cases(app: &mut App, scale: u32, dir: &Path) -> bool {
                 for i in [x.floor() - 0.5, x.floor() + 0.5, x.floor() + 1.5] {
                     for j in [y.floor() - 0.5, y.floor() + 0.5, y.floor() + 1.5] {
                         let u = ray_fraction(f, [i / s, j / s], [60., 60.]);
-                        let actual = source
-                            .get_pixel(
-                                ((col * 240 + 120) as f64 * s + i) as u32,
-                                (360. * s + j) as u32,
-                            )
-                            .0;
+                        let actual = capture.pixel(
+                            &source,
+                            ((col * 240 + 120) as f64 * s + i) as u32,
+                            (360. * s + j) as u32,
+                        );
                         let expected = match col {
                             1 => alpha_byte(u),
                             2 => (255. * intensity(u, 0.25, 1.)).round() as u8,
@@ -1031,27 +1026,23 @@ fn numerical_cases(app: &mut App, scale: u32, dir: &Path) -> bool {
                 .entity_mut(*entity)
                 .insert(BackgroundGradient(vec![layers[index].clone()]));
         }
-        let isolated = readback(app, image.clone())
-            .try_into_dynamic()
-            .unwrap()
-            .to_rgba8();
+        let isolated = capture.rgba8(app, None);
         let mut changed = false;
         for y in 0..240 * scale {
             for x in 960 * scale..1200 * scale {
                 neighbor_error = neighbor_error.max(
                     *max_errors(
-                        &isolated.get_pixel(x, y).0,
-                        &isolated.get_pixel(x, y + 240 * scale).0,
+                        &capture.pixel(&isolated, x, y),
+                        &capture.pixel(&isolated, x, y + 240 * scale),
                     )
                     .iter()
                     .max()
                     .unwrap(),
                 );
-                let a = source.get_pixel(x, y);
-                let b = source.get_pixel(x, y + 240 * scale);
+                let a = capture.pixel(&source, x, y);
+                let b = capture.pixel(&source, x, y + 240 * scale);
                 if y < 40 * scale {
-                    neighbor_error =
-                        neighbor_error.max(*max_errors(&a.0, &b.0).iter().max().unwrap());
+                    neighbor_error = neighbor_error.max(*max_errors(&a, &b).iter().max().unwrap());
                 }
                 changed |= a != b;
             }
@@ -1504,11 +1495,12 @@ fn mdn_reference() {
         for _ in 0..15 {
             frame(&mut app);
         }
-        let shot = readback(&mut app, image.clone())
-            .try_into_dynamic()
-            .unwrap()
-            .to_rgba8();
-        shot.save(dir.join(format!("mdn-{scale}.png"))).unwrap();
+        let capture = StoryCapture {
+            image,
+            scale,
+            dir: &dir,
+        };
+        let shot = capture.rgba8(&mut app, Some("mdn"));
         let mut max = 0;
         let mut count = 0;
         for i in 0..100 * scale {
@@ -1527,7 +1519,7 @@ fn mdn_reference() {
                     (u * 255.).round() as u8,
                     255,
                 ];
-                let actual = shot.get_pixel(850 * scale + i, 310 * scale + j).0;
+                let actual = capture.pixel(&shot, 850 * scale + i, 310 * scale + j);
                 max = max.max(*max_errors(&expected, &actual).iter().max().unwrap());
                 count += 1;
             }
@@ -1567,12 +1559,8 @@ fn mdn_reference() {
             assert_eq!(light.center, Vec2::new(30., 10.));
             assert_eq!(light.offset, offset);
         }
-        let moved = readback(&mut app, image)
-            .try_into_dynamic()
-            .unwrap()
-            .to_rgba8();
+        let moved = capture.rgba8(&mut app, Some("moved"));
         assert_ne!(shot, moved);
-        moved.save(dir.join(format!("moved-{scale}.png"))).unwrap();
     }
 }
 
@@ -1967,14 +1955,16 @@ fn touching_clip_edges() {
             .entity_mut(inner)
             .insert(UiTransform::from_xy(px(dx), px(0.)));
         frame(&mut app);
-        let shot = readback(&mut app, image.clone())
-            .try_into_dynamic()
-            .unwrap()
-            .into_rgba8();
-        let painted = shot.pixels().filter(|p| p[3] != 0).count();
+        let shot = rgba8(readback(&mut app, image.clone()), None);
+        assert_eq!(shot.len(), 128 * 128 * 4);
+        let painted = shot.chunks_exact(4).filter(|p| p[3] != 0).count();
         println!("shift {dx} painted={painted}");
-        for (x, _, p) in shot.enumerate_pixels() {
-            let expected = if dx == -1. && x == 63 { 255 } else { 0 };
+        for (index, p) in shot.chunks_exact(4).enumerate() {
+            let expected = if dx == -1. && index % 128 == 63 {
+                255
+            } else {
+                0
+            };
             errors += usize::from(p[3] != expected);
         }
     }
@@ -2042,22 +2032,22 @@ fn check_magnified_border(strict: bool) {
             ..UiTransform::from_xy(px(-0.25), px(0.))
         });
         frame(&mut app);
-        let full = readback(&mut app, image.clone())
-            .try_into_dynamic()
-            .unwrap()
-            .into_rgba8();
+        let full = rgba8(readback(&mut app, image.clone()), None);
         app.world_mut().get_mut::<Node>(parent).unwrap().overflow = Overflow::clip();
-        let cropped = readback(&mut app, image.clone())
-            .try_into_dynamic()
-            .unwrap()
-            .into_rgba8();
+        let cropped = rgba8(readback(&mut app, image.clone()), None);
+        assert_eq!(full.len(), 128 * 128 * 4);
+        assert_eq!(cropped.len(), full.len());
         let mut inner = 0;
         let mut outer = 0;
-        for (x, y, pixel) in full.enumerate_pixels() {
-            let actual = cropped.get_pixel(x, y);
+        for (index, (pixel, actual)) in full
+            .chunks_exact(4)
+            .zip(cropped.chunks_exact(4))
+            .enumerate()
+        {
+            let (x, y) = (index % 128, index / 128);
             if x < 64 {
                 assert!(
-                    matches_reference(&pixel.0, &actual.0),
+                    matches_reference(pixel, actual),
                     "retained ({x},{y}) at {scale}x"
                 );
             } else {
@@ -2084,4 +2074,47 @@ fn check_magnified_border(strict: bool) {
             );
         }
     }
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn fractional_ellipse_rim_color() {
+    let (mut app, image) = transparent_target(512);
+    let node = app
+        .world_mut()
+        .spawn(Node {
+            width: px(512),
+            height: px(512),
+            ..default()
+        })
+        .id();
+    let center = Vec2::new(0.4765625, 0.34375);
+    let unit = Vec2::new(3841., 3845.) / 128.;
+    let radii = unit * 5.;
+    let rim = unit * Vec2::new(3., 4.);
+    let inside = Vec2::new(rim.x, rim.y.next_down());
+    // Align the interior highlight with the same pixel center as the
+    // contact case. Clamping both inputs would make this pixel black twice.
+    let mut samples = Vec::new();
+    for (offset, origin) in [
+        (rim, center),
+        (inside, center + (rim - inside)),
+        (rim * 2., center),
+    ] {
+        app.world_mut()
+            .entity_mut(node)
+            .insert(BackgroundGradient::from(RadialGradient {
+                position: UiPosition::CENTER.at_px(origin.x, origin.y),
+                shape: RadialGradientShape::Ellipse(px(radii.x), px(radii.y)),
+                focal_offset: UiPosition::CENTER.at_px(offset.x, offset.y),
+                stops: vec![Color::WHITE.into(), Color::BLACK.into()],
+                ..default()
+            }));
+        let shot = warmed_rgba8(&mut app, image.clone(), None);
+        let index = (376 * 512 + 346) * 4;
+        samples.push(<[u8; 4]>::try_from(&shot[index..index + 4]).unwrap());
+    }
+    println!("pixel (346, 376) at contact, one step inside and beyond: {samples:?}");
+    let black = [0, 0, 0, 255];
+    assert_eq!(samples, [black, [255; 4], black]);
 }
