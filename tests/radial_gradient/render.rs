@@ -188,6 +188,93 @@ fn displaced_ellipse_preserves_rim_and_underlay() {
 
 #[test]
 #[ignore = "requires GPU"]
+fn displaced_radial_distances() {
+    let mut scene = Fixture::new(256);
+    // Odd dimensions put the center at the middle of pixel (127, 127).
+    let node = scene
+        .app
+        .world_mut()
+        .spawn(Node {
+            width: px(255),
+            height: px(255),
+            ..default()
+        })
+        .id();
+    scene.warm_up();
+    let mut check = |shape, dx, dy, end: f32, samples: &[(i32, i32, u8)]| {
+        scene
+            .app
+            .world_mut()
+            .entity_mut(node)
+            .insert(BackgroundGradient::from(RadialGradient {
+                shape,
+                focal_offset: UiPosition::CENTER.at_px(dx, dy),
+                stops: vec![Color::WHITE.into(), ColorStop::percent(Color::BLACK, end)],
+                color_space: InterpolationColorSpace::LinearRgba,
+                ..default()
+            }));
+        let shot = scene.capture();
+        for &(x, y, expected) in samples {
+            let pixel = shot((127 + x) as u32, (127 + y) as u32);
+            assert!(
+                pixel[..3].iter().all(|c| c.abs_diff(expected) <= 1) && pixel[3] == 255,
+                "{shape:?} at offset ({x}, {y}) gave {pixel:?}, expected opaque gray {expected}"
+            );
+        }
+    };
+
+    // Halfway from the focus to each cardinal rim point, linear 0.5 is sRGB 188.
+    let circle = RadialGradientShape::Circle(px(60));
+    check(
+        circle,
+        -20.,
+        -10.,
+        100.,
+        &[
+            (-40, -5, 188),
+            (20, -5, 188),
+            (-10, -35, 188),
+            (-10, 25, 188),
+        ],
+    );
+    // Extend the ramp beyond the rim. At the rim 20% white remains (sRGB 124).
+    check(circle, -20., -12., 125., &[(60, 0, 124), (80, 3, 0)]);
+
+    // Check focus, near and far midpoints, and both ends of the short axis.
+    let ellipse = |x: i32, y: i32| RadialGradientShape::Ellipse(px(x), px(y));
+    check(
+        ellipse(1024, 4),
+        0.,
+        2.,
+        100.,
+        &[
+            (0, 2, 255),
+            (0, 3, 188),
+            (0, -1, 188),
+            (0, 4, 0),
+            (0, -4, 0),
+        ],
+    );
+    check(
+        ellipse(4, 1024),
+        2.,
+        0.,
+        100.,
+        &[
+            (2, 0, 255),
+            (3, 0, 188),
+            (-1, 0, 188),
+            (4, 0, 0),
+            (-4, 0, 0),
+        ],
+    );
+    // Short-axis samples alone can miss incorrect scaling along the long axis.
+    check(ellipse(128, 4), 0., 2., 100., &[(64, 1, 188)]);
+    check(ellipse(4, 128), 2., 0., 100., &[(1, 64, 188)]);
+}
+
+#[test]
+#[ignore = "requires GPU"]
 fn exact_stop_opacity() {
     let mut scene = Fixture::new(256);
     // The odd width puts the gradient center on a pixel center. For the

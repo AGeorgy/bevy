@@ -1054,26 +1054,14 @@ mod radial_gradient_tests {
     }
 
     #[test]
-    fn circle_payload_and_distances() {
+    fn circle_payload() {
         let c = Vec2::new(30., 10.);
         let delta = offset(UiPosition::CENTER.at_px(-20., -10.), Vec2::splat(240.), 1.);
         let p = radial_payload(c, Vec2::splat(60.), delta, Affine2::IDENTITY);
         assert_eq!(p.start, c + delta);
         assert_eq!(p.focus, delta / 60.);
         assert!((p.focal_coefficient - 31. / 36.).abs() < 1e-6);
-        for end in [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y] {
-            for t in [0., 0.5, 1., 1.25] {
-                let d = p.start.lerp(c + end * 60., t) - p.start;
-                let b = d.dot(p.focus);
-                let k = (b * b + p.focal_coefficient * d.length_squared()).sqrt();
-                let distance = if b < 0. {
-                    d.length_squared() / (k - b)
-                } else {
-                    (k + b) / p.focal_coefficient
-                };
-                assert!((distance - t * 60.).abs() < 0.0001);
-            }
-        }
+        assert_eq!(p.aspect_ratio, 1.);
     }
 
     #[test]
