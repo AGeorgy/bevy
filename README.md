@@ -1,6 +1,20 @@
 # Radial gradient measurements
 
-These files support the [fork branch](https://github.com/AGeorgy/bevy/tree/c87feba6e6f54d905185bba76924cd01741c0281). The benchmark compares the baseline UI and renderer sources from `09695a8fb` with the feature versions in the same debug workspace. The three changed runtime source files are `crates/bevy_ui/src/gradients.rs`, `crates/bevy_ui_render/src/gradient.rs` and `crates/bevy_ui_render/src/gradient.wesl`.
+These files support the [fork branch](https://github.com/AGeorgy/bevy/tree/9e7e3300d7952ca0ffa7e08613ea7423b27712ec). The benchmark compares the baseline UI and renderer sources from `451aa55b1` with the feature versions in the same debug workspace. The three changed runtime source files are `crates/bevy_ui/src/gradients.rs`, `crates/bevy_ui_render/src/gradient.rs` and `crates/bevy_ui_render/src/gradient.wesl`.
+
+## Metal benchmark
+
+Apple M1 Pro · macOS 27.2.1 · Rust 1.100.0 · debug · 13 December 2026
+
+| 64 circles | Median update | p95 update |
+| --- | ---: | ---: |
+| `main` at `451aa55b1`, centered | 12.248 ms | 14.816 ms |
+| This PR, centered | 12.611 ms | 14.899 ms |
+| This PR, offset (−10, −5) px | 12.233 ms | 13.553 ms |
+
+The centered median was 0.363 ms higher (+2.96%) and the displaced median was 0.015 ms lower (-0.12%) than the baseline. The displaced p95 varied from 13.488 to 14.848 ms across runs. The centered case was slower in three of five rounds, with a median paired difference of +0.048 ms. Run-to-run variation exceeded both differences between medians.
+
+The table shows medians of five run-level statistics for each case. Each round alternated the order of the two centered builds and finished with the displaced case.
 
 ## Repeat a run
 
@@ -12,7 +26,7 @@ export RESULT="$(mktemp -d)"
 unset OFFSET
 # For the displaced feature run only, uncomment the following line.
 # export OFFSET=1
-cargo +1.97.1 test --example testbed_ui -- centered_performance --exact --ignored
+cargo +1.100.0 test --example testbed_ui -- centered_performance --exact --ignored
 cat "$RESULT/report.json"
 ```
 
@@ -22,4 +36,35 @@ The rows in [summary.csv](summary.csv) are in execution order. Each median avera
 
 ## Native example captures
 
-The [interactive example](https://github.com/AGeorgy/bevy/blob/c87feba6e6f54d905185bba76924cd01741c0281/examples/ui/styling/radial_gradient.rs) was run with a 920 × 660 logical window. A temporary capture system called the example’s own focus update with normalized offsets (−0.20, −0.18) for the circle and (+0.23, −0.17) for the ellipse, then triggered reset. The PNGs are direct Bevy window captures. Compare the initial and reset files with `cmp centered.png reset.png`.
+The [interactive example](https://github.com/AGeorgy/bevy/blob/9e7e3300d7952ca0ffa7e08613ea7423b27712ec/examples/ui/styling/radial_gradient.rs) was run with a 920 × 660 logical window. A temporary capture system called the example’s own focus update with normalized offsets (−0.20, −0.18) for the circle and (+0.23, −0.17) for the ellipse, then triggered reset. The PNGs are direct Bevy window captures. Compare the initial and reset files with `cmp centered.png reset.png`.
+
+## Browser checks
+
+The [interactive example](https://github.com/AGeorgy/bevy/blob/9e7e3300d7952ca0ffa7e08613ea7423b27712ec/examples/ui/styling/radial_gradient.rs) was built separately for WebGL2 and WebGPU with Rust 1.100.0 and wasm-bindgen 0.2.128. The [smoke test](browser/smoke.cjs) uses Playwright 1.62.0 with headless Chromium 151.0.7922.34 on macOS, 1280 × 720, device scale 1. Each backend was verified from the browser context and Bevy’s adapter log.
+
+| Backend | Circle peak | Ellipse peak | Pixels changed after reset |
+| --- | --- | --- | ---: |
+| [WebGL2](browser/webgl2/results.json) · [ANGLE Metal](browser/webgl2/adapter.txt) | (792.5, 302.5) | (935, 530.5) | 0 |
+| [WebGPU](browser/webgpu/results.json) · [Metal 3, non-fallback](browser/webgpu/browser.json) | (792.5, 302.5) | (935, 530.5) | 0 |
+
+All four matching PNGs were byte-identical across the two backends. Both passed without shader or pipeline errors. The references and silhouettes remained unchanged. [WebGL2 captures](browser/webgl2) · [WebGPU captures](browser/webgpu)
+
+The test drags the circle from (848, 342) to (792, 302) and the ellipse from (848, 562) to (936, 530). Each peak is the mean of the brightest pixel centers, with a tolerance of one pixel per axis. The script checks the reference shapes, the inactive shape, all four silhouettes, and the full frame after pressing R. These checks cover automated mouse input in Chromium on this Mac.
+
+### Repeat the browser checks
+
+Run from the root of the PR checkout. Copy [smoke.cjs](browser/smoke.cjs) to `target/focal/browser/smoke.cjs` first. Use wasm-bindgen-cli 0.2.128.
+
+```sh
+rustup target add --toolchain 1.100.0 wasm32-unknown-unknown
+out="$PWD/target/focal/browser"
+npm install --prefix "$out" playwright@1.62.0
+export PW="$out/node_modules/playwright"
+node "$PW/cli.js" install chromium --only-shell
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+for backend in webgl2 webgpu; do
+  cargo +1.100.0 build --locked --target wasm32-unknown-unknown --example radial_gradient --features "$backend" || break
+  wasm-bindgen --target web --out-dir "$out/$backend" --out-name radial_gradient target/wasm32-unknown-unknown/debug/examples/radial_gradient.wasm || break
+  node "$out/smoke.cjs" "$backend" || break
+done
+```

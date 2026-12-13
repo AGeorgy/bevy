@@ -1,0 +1,1 @@
+AdapterInfo { name: "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version)", vendor: 4203, device: 0, device_type: IntegratedGpu, device_pci_bus_id: "", driver: "", driver_info: "WebGL 2.0 (OpenGL ES 3.0 Chromium)", backend: Gl, subgroup_min_size: 4, subgroup_max_size: 128, transient_saves_memory: None, limit_bucket: None }
