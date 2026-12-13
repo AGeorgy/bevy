@@ -50,7 +50,7 @@ steps:
   - id: review-spec
     type: gate
     verdict_input: speckit_review_spec_verdict
-    message: "Review the generated spec before planning."
+    message: "Does the spec preserve the user’s goal, constraints, inherited behavior and exclusions? Check for added obligations before planning."
     options: [approve, reject]
     on_reject: abort
 
@@ -63,7 +63,7 @@ steps:
   - id: review-plan
     type: gate
     verdict_input: speckit_review_plan_verdict
-    message: "Review the plan before generating tasks."
+    message: "Does every planned change serve an approved outcome? Check baseline evidence, simpler alternatives and explicit approval for any expansion before generating tasks."
     options: [approve, reject]
     on_reject: abort
 

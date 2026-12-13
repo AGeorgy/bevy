@@ -1,9 +1,9 @@
 schema_version: "1.0"
 preset:
   id: testing
-  name: Testing policy
-  version: "1.0.0"
-  description: Request test-driven development for behavior changes in new feature specifications.
+  name: Scope and testing policy
+  version: "1.1.0"
+  description: Carry user scope and baseline checks through specification, planning, tasks and review.
 requires:
   speckit_version: ">=1.5.0,<2"
 provides:
@@ -11,4 +11,16 @@ provides:
     - type: template
       name: spec-template
       file: templates/testing.md
+      strategy: append
+    - type: template
+      name: plan-template
+      file: templates/plan-scope.md
+      strategy: append
+    - type: template
+      name: tasks-template
+      file: templates/tasks-scope.md
+      strategy: append
+    - type: template
+      name: checklist-template
+      file: templates/checklist-scope.md
       strategy: append
