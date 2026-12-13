@@ -25,7 +25,7 @@ Keep default radial gradients centered on their own moving outline. Add `focal_o
 
 ## Constitution Check
 
-The [project constitution](../../.specify/memory/constitution.md) governs design and verification. The [task record](tasks.md#focal-point-only-scope) distinguishes the current Metal results from earlier experiments. Final review remains open.
+The [project constitution](../../.specify/memory/constitution.md) governs design and verification. The [task record](tasks.md#focal-point-only-scope) distinguishes the current Metal results from earlier experiments. The [final review](tasks.md#final-checks) records the verified revision and remaining limits.
 
 ## Project Structure
 
@@ -73,7 +73,7 @@ Use `0a077b635` as the pre-feature reference. Compare the same camera, frame, sc
 | 3. Compatibility | Exercise default, reset, percentages, anchors and legacy reflected and named data. | FR-001, FR-004, SC-003. |
 | 4. Resize | Verify exact and near contact, eccentric outlines, degenerate shapes and recovery. | FR-005, SC-004. |
 
-See the [validation guide](quickstart.md) for reproduction. The [task record](tasks.md#focal-point-only-scope) preserves the earlier direction review and broader comparisons.
+**Manual exception for SC-002.** Automated samples verify stop positions, but perceived lighting direction requires a human observer. Follow the [unmarked image procedure](quickstart.md#manual-lighting-review) and record both answers before comparing them with SC-002. The [task record](tasks.md#focal-point-regression-evidence) preserves the original passing judgment.
 
 ## Implementation decisions from the Metal comparisons
 

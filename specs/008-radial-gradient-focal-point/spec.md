@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-12
 
-**Status**: Implemented. See [current verification](tasks.md#focal-point-only-scope) for outstanding checks.
+**Status**: Implemented. See [current verification](tasks.md#focal-point-only-scope) for the completed checks and their scope.
 
 **Input**: [Assessment decision, Option B](../../.specify/assessments/radial-gradient-focal-point/decision.md)
 

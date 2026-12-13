@@ -4,7 +4,7 @@
 
 **Tests** — TDD is required for every behavior change. Record the failing assertion or diagnostic, the change and the passing rerun against the corresponding task IDs here. Keep existing passing controls. If a case already passes, record that evidence and avoid redundant changes. A compilation result alone cannot close a visual check.
 
-**Current status** — See [focal-only verification](#focal-point-only-scope). T033 and T037 remain open. Earlier browser captures predate the narrowed implementation.
+**Current status** — See [focal-only verification](#focal-point-only-scope). All 41 tasks are complete. See the [final checks](#final-checks) for the public example on both web backends and the scope of verification.
 
 ## Delivery record
 
@@ -59,11 +59,11 @@ Task IDs preserve the original development sequence. The investigation tooling a
 ### Verification and examples
 
 - [X] T032 Run native checks and formatting.
-- [ ] T033 Run the [WebGL2 and WebGPU checks](quickstart.md#web-compatibility) on the current public example. Record the browser, backend, pointer movement and reset results for each build.
+- [X] T033 Verify the public example on [WebGL2 and WebGPU](quickstart.md#web-compatibility), including pointer movement and reset. Both passed on 2026-12-13.
 - [X] T034 Check public documentation and migration guidance.
 - [X] T035 Compare the centered and displaced workloads on macOS debug.
 - [X] T036 Complete independent reviews during development.
-- [ ] T037 Complete final review of the narrowed branch. Keep unverified checks explicit.
+- [X] T037 Complete the scoped standards and spec review, document manual SC-002 verification and reconcile the [final checks](#final-checks).
 - [X] T038 Keep one public interactive example with pointer and reset tests.
 - [X] T039 Compare the MDN reference geometry during development.
 - [X] T040 Verify separate center and focus controls in the temporary editor, then remove the editor.
@@ -86,9 +86,22 @@ The final cleanup restored the UI testbed and both existing gradient examples to
 - The archived development harness reproduced all 16 earlier story files byte for byte and validated 22 pipeline combinations. Ten comparisons against the original examples and controls had zero RGBA differences across 9,216,000 pixels. Local evidence is under `target/focal/focused/` and `target/focal/after/alpha-15/`.
 - Fourteen renderer tests, the authoring test, both public example tests, all three serialization-enabled compatibility tests, example checks and nightly formatting passed. Browser checks and performance measurements were not repeated during test cleanup. The existing timing results below are from the focal-only implementation.
 
+### Final checks
+
+On 2026-12-13, the public `radial_gradient` example at `72568302a` was built separately for WebGL2 and WebGPU with Rust 1.97.1 and wasm-bindgen 0.2.128. The debug runs used headless Chromium 151.0.7922.34 on macOS, 1280 × 720, device scale 1. The browser context and Bevy adapter log confirmed each backend.
+
+| Build | Confirmed backend | Circle peak | Ellipse peak | Pixels changed after reset vs initial |
+|---|---|---|---|---:|
+| WebGL2 | Gl, ANGLE Metal on Apple M1 Pro | (792.5, 302.5) | (935, 530.5) | 0 |
+| WebGPU | BrowserWebGpu, Apple Metal 3, non-fallback adapter | (792.5, 302.5) | (935, 530.5) | 0 |
+
+Browser automation dragged the circle to (792, 302) and the ellipse to (936, 530). Two ellipse pixels tied for the brightest value. Their midpoint met the one-pixel per-axis limit. Only the selected gradient changed. Both outlines and both left references stayed fixed. Pressing R restored the exact initial frame. All four corresponding PNGs were byte-identical across backends. Neither run logged shader or pipeline errors. Local captures, measurements and logs are under `target/focal/public-web-72568302a/{webgl2,webgpu}/`.
+
+The independent standards and spec reviews identified the missing manual procedure and the pending browser checks. The [manual exception](plan.md#test-interface) now links to the [repeatable procedure](quickstart.md#manual-lighting-review). The original human judgment is recorded below. The optional test-closure refactor remains declined. All 20 ordinary native tests and four Metal regressions passed again, as did nightly formatting. The browser results cover automated input on this machine. They do not establish physical-device input, other browser engines or release performance.
+
 ### T035 — Focal-only Metal comparison
 
-Apple M1 Pro, Rust 1.97.1, debug. Five pairs of the original 64-circle benchmark alternated build order. Each run warmed up for 120 frames and measured 600 updates including GPU completion. The freshly built original from `0a077b635` had median/p95 of 12.462/14.173 ms and slowest runs of 12.749/14.954 ms. The focal-only centered build measured 12.463/14.092 ms. Both passed against the matched original. The median paired frame difference was +0.0012 ms. Five separate displaced runs measured 12.446/13.746 ms. All runs preserved 64 draw ranges, one variant, 148-byte stride and 15 attributes. Differences this small do not establish a speedup or predict release cost. See `target/focal/scope/performance.log`, `target/focal/scope/paired-*/` and `target/focal/after/performance-offset-2/`. The comparison of identical crops is recorded in `target/focal/scope/comparison.json`. T037 remains open for final review of this narrower revision. See the [validation guide](quickstart.md) for retained checks.
+Apple M1 Pro, Rust 1.97.1, debug. Five pairs of the original 64-circle benchmark alternated build order. Each run warmed up for 120 frames and measured 600 updates including GPU completion. The freshly built original from `0a077b635` had median/p95 of 12.462/14.173 ms and slowest runs of 12.749/14.954 ms. The focal-only centered build measured 12.463/14.092 ms. Both passed against the matched original. The median paired frame difference was +0.0012 ms. Five separate displaced runs measured 12.446/13.746 ms. All runs preserved 64 draw ranges, one variant, 148-byte stride and 15 attributes. Differences this small do not establish a speedup or predict release cost. See `target/focal/scope/performance.log`, `target/focal/scope/paired-*/` and `target/focal/after/performance-offset-2/`. The comparison of identical crops is recorded in `target/focal/scope/comparison.json`. See the [validation guide](quickstart.md) for retained checks.
 
 ## Focal-point regression evidence
 

@@ -6,6 +6,16 @@ From the repository root, run `cargo run --example radial_gradient`. Hold the le
 
 For rim contact and exterior requests, use the `containment_and_recovery` renderer test and the [offscreen `fractional_ellipse_rim_color` test](#automated-image-comparison). Both supply offsets directly, bypassing pointer hit testing.
 
+## Manual lighting review
+
+SC-002 requires a human judgment in addition to the automated midpoint tests.
+
+1. Show the reviewer only the unmarked image, with both shapes fully visible and no labels, pointer or guides. Use the original 1440 × 640 capture at `target/focal/review/lighting.png` if available.
+2. Ask “Where is the white highlight relative to each shape’s center?” Record the circle first and the ellipse second. Keep expected directions and numeric results hidden until both answers are recorded.
+3. Compare the answers with [SC-002](spec.md#measurable-outcomes). Both must be correct. An incorrect direction fails. An uncertain answer stays open for independent reassessment. Pixel measurements cannot settle it.
+
+To reproduce the original reference in a checkout of `0f77240cc`, run `cargo test --example testbed_ui radial_focus::lighting_references -- --exact --ignored` on a native GPU. The archived fixture renders at 4× with white, blue and black stops at 0%, 50% and 100% in linear RGBA. For a new renderer evaluation, render the same unmarked geometry with the revision under test. The circle has radius 60 and offset (−20, −10) in a 160 × 160 tile. The ellipse has radii (80, 40) and offset (+30, −10) in the adjacent 200 × 160 tile. All dimensions are logical units.
+
 ## Automated checks
 
 The retained tests run without any stored images, environment variables or custom testbed scenes. Use the default feature set for the native GPU checks.
@@ -59,4 +69,19 @@ If renderer code changes, repeat the [matched timing protocol](tasks.md#t035--fo
 
 ## Web compatibility
 
-Build the public example separately for WebGL2 and WebGPU using the [Wasm guide](../../examples/README.md#wasm). Run the pointer and reset checks on each backend. Earlier browser captures used a different renderer and do not verify this revision.
+Build the public example twice using the [Wasm guide](../../examples/README.md#wasm). Use distinct output directories. With both features enabled, WebGPU takes precedence.
+
+```sh
+for backend in webgl2 webgpu; do
+  cargo build --locked --target wasm32-unknown-unknown --example radial_gradient --features "$backend" || break
+  wasm-bindgen --target web --out-dir "target/focal/$backend" --out-name radial_gradient \
+    target/wasm32-unknown-unknown/debug/examples/radial_gradient.wasm || break
+done
+```
+
+Serve each output over localhost with a page that imports and calls the default initializer from `./radial_gradient.js`. Use a 1280 × 720 viewport, device scale 1, zero page margins and a focused canvas.
+
+1. Check the browser context and Bevy adapter log. Require `webgl2` with `Gl`, then `webgpu` with `BrowserWebGpu`. Check for shader and pipeline errors.
+2. Capture the initial frame. With the left button held, drag from the right circle’s center to (792, 302). Release and capture. Repeat from the right ellipse’s center to (936, 530).
+3. Confirm only the selected highlight moves. Compare each shape’s silhouette against the initial frame using a background sample inside the canvas, away from the focus outline. For each shape, average the pixel-center coordinates tied for maximum RGB sum. Require each peak within one pixel per axis of its target.
+4. Press R. Both highlights must return to the center, with the reset frame matching the initial frame.
