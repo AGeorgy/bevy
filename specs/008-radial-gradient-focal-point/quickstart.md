@@ -21,19 +21,19 @@ To reproduce the original reference in a checkout of `0f77240cc`, run `cargo tes
 The retained tests run without any stored images, environment variables or custom testbed scenes. Use the default feature set for the native GPU checks.
 
 ```sh
-cargo test -p bevy_ui --lib gradient
+cargo test -p bevy_ui --lib gradients::tests
 cargo test -p bevy_ui_render --lib radial_gradient_tests
-cargo test --test radial_gradient --features serialize
+cargo test -p bevy_ui --lib --features serialize gradients::tests
 cargo test --example radial_gradient
 cargo check --example gradients --example stacked_gradients --example radial_gradient --example testbed_ui
 cargo +nightly fmt --all -- --check
 ```
 
-The [compatibility tests](../../tests/radial_gradient.rs) deserialize a pre-feature named RON fixture and construct an older reflected gradient. Both should default to zero displacement. The renderer tests check the vertex layout, element-relative sizing, exact contact and recovery after resizing.
+The [compatibility tests](../../crates/bevy_ui/src/gradients.rs) deserialize an inline pre-feature RON fixture and construct an older reflected gradient. Both should default to zero displacement. The renderer tests check the vertex layout, element-relative sizing, exact contact and recovery after resizing.
 
 ## Automated image comparison
 
-On a native machine with a supported GPU, run the five [offscreen tests](../../tests/radial_gradient/render.rs) serially. They are ignored during ordinary test runs. Confirm that all five tests execute.
+On a native machine with a supported GPU, run the five [offscreen tests](../../tests/radial_gradient.rs) serially. They are ignored during ordinary test runs. Confirm that all five tests execute.
 
 ```sh
 cargo test --test radial_gradient -- --ignored --test-threads=1 --nocapture

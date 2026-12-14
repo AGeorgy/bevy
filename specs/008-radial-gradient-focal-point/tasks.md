@@ -8,7 +8,7 @@
 
 ## Delivery record
 
-Task IDs preserve the original development sequence. The investigation tooling at `0f77240cc` is historical. The public example and [integration tests](../../tests/radial_gradient.rs) are the supported entry points.
+Task IDs preserve the original development sequence. The investigation tooling at `0f77240cc` is historical. The public example, [compatibility tests](../../crates/bevy_ui/src/gradients.rs) and [GPU tests](../../tests/radial_gradient.rs) are the supported entry points.
 
 ### Baseline
 
@@ -82,9 +82,13 @@ The requester limited this feature to performant focal-point support. FR-006 and
 
 The final cleanup restored the UI testbed and both existing gradient examples to their `speckit` versions. The comparison and benchmarking tools are absent from the shipped source. The renderer implementation and shader did not change in this cleanup.
 
-- [Native GPU regressions](../../tests/radial_gradient/render.rs) passed on macOS debug Metal. The tests cover the ellipse over a visible linear layer, four ray midpoints, responsive sizing, reset, near-rim placement, a clipped border, exact stop opacity and fractional rim contact.
+- [Native GPU regressions](../../tests/radial_gradient.rs) passed on macOS debug Metal. The tests cover the ellipse over a visible linear layer, four ray midpoints, responsive sizing, reset, near-rim placement, a clipped border, exact stop opacity and fractional rim contact.
 - The archived development harness reproduced all 16 earlier story files byte for byte and validated 22 pipeline combinations. Ten comparisons against the original examples and controls had zero RGBA differences across 9,216,000 pixels. Local evidence is under `target/focal/focused/` and `target/focal/after/alpha-15/`.
 - Fourteen renderer tests, the authoring test, both public example tests, all three serialization-enabled compatibility tests, example checks and nightly formatting passed. Browser checks and performance measurements were not repeated during test cleanup. The existing timing results below are from the focal-only implementation.
+
+### Test layout verification (2026-12-14)
+
+The three compatibility checks now run alongside the authoring test in `bevy_ui`. The two default tests passed, and enabling `serialize` ran all four. The inline RON matches the previous fixture apart from whitespace. All five Metal tests passed before and after the move to `tests/radial_gradient.rs` with identical reported pixel values. See the [updated test commands](quickstart.md#automated-checks).
 
 ### Final checks
 

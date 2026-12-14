@@ -33,6 +33,6 @@ The origin is the current gradient center. Keep the existing sizing rules of `Ui
 
 Keep the original stop blending for centered gradients. For a displaced ray reaching a shared stop, the following interval owns its endpoint so an exact midpoint is blended only once. Clipping and border smoothing follow the existing renderer.
 
-Missing named fields resolve to `UiPosition::default()` through `#[reflect(default)]` and feature-gated `serde(default)`. [Compatibility tests](../../../tests/radial_gradient.rs) cover old named RON, round trips and reflected values missing the field. Unversioned positional binary data may require migration. No promise of compatibility with older readers of new data.
+Missing named fields resolve to `UiPosition::default()` through `#[reflect(default)]` and feature-gated `serde(default)`. [Compatibility tests](../../../crates/bevy_ui/src/gradients.rs) cover old named RON, round trips and reflected values missing the field. Unversioned positional binary data may require migration. No promise of compatibility with older readers of new data.
 
 See the [migration guide](../../../_release-content/migration-guides/radial_gradient_focal_point.md) for the Rust source break. Exhaustive literals add `focal_offset: default()` or use `..default()` where appropriate. Exhaustive patterns include the field or `..`. Existing constructors and literals using struct update syntax require no edits.

@@ -47,13 +47,11 @@ specs/008-radial-gradient-focal-point/
 ### Source Code (repository root)
 
 ```text
-crates/bevy_ui/src/gradients.rs                 public field, defaults, docs and tests
+crates/bevy_ui/src/gradients.rs                 public field, defaults, docs and compatibility tests
 crates/bevy_ui/src/geometry.rs                  existing UiPosition resolution, reused unchanged
 crates/bevy_ui_render/src/gradient.rs           extraction, regular vertices and renderer tests
 crates/bevy_ui_render/src/gradient.wesl         focal payload and radial distance evaluation
-tests/radial_gradient.rs                       reflection and serialization tests
-tests/fixtures/radial_gradient_legacy.ron       pre-feature named data
-tests/radial_gradient/render.rs                native offscreen focal regressions
+tests/radial_gradient.rs                       native offscreen focal regressions
 examples/ui/styling/radial_gradient.rs          public pointer and reset example
 _release-content/migration-guides/radial_gradient_focal_point.md
 ```
