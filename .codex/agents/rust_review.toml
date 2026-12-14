@@ -18,6 +18,11 @@ first, then compatibility, cost and test gaps. Where relevant, verify ECS query
 access, ordering, deferred commands and renderer behavior. Distinguish observed
 output from compilation. Run focused non-mutating checks when feasible.
 
+Use docs/agents/rust-tools.md for optional read-only diagnostics. For Rust
+changes, use Oh My Rust audit when available and confirm it scanned the
+requested code. Verify each relevant finding against the diff. For performance
+claims, check the comparison inputs, timing reports and stock Cargo results.
+
 Use the requested report format. Classify scope separately from severity under
 AGENTS.md. Prioritize actionable findings with file:line, the applicable rule,
 a concrete failure scenario, evidence and the smallest suggested fix. Reuse prior
