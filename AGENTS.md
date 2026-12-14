@@ -66,6 +66,14 @@
 
 ## Agent skills
 
+### Default Cargo commands for all agents
+
+Use Mr Boxington (mbx) by default for local Bevy Cargo commands, including
+edits, checks, tests and final verification. This applies to the main agent,
+delegated agents and scripts. Follow `docs/agents/rust-tools.md` to verify
+activation or invoke the launcher directly. Preserve toolchain and feature
+flags. Pass this rule to fresh-context agents. Report any cache bypass.
+
 ### Bevy Rust agents
 
 When delegating Rust work, use `rust_dev` for implementation and tests and

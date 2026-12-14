@@ -18,10 +18,13 @@ first, then compatibility, cost and test gaps. Where relevant, verify ECS query
 access, ordering, deferred commands and renderer behavior. Distinguish observed
 output from compilation. Run focused non-mutating checks when feasible.
 
-Use docs/agents/rust-tools.md for optional read-only diagnostics. For Rust
-changes, use Oh My Rust audit when available and confirm it scanned the
+Use mbx by default for every local Bevy Cargo invocation, including verification.
+Follow the activation and fallback instructions in docs/agents/rust-tools.md.
+Report any bypass.
+
+For Rust changes, use Oh My Rust audit when available and confirm it scanned the
 requested code. Verify each relevant finding against the diff. For performance
-claims, check the comparison inputs, timing reports and stock Cargo results.
+claims, check the comparison inputs, timing reports and cache state.
 
 Use the requested report format. Classify scope separately from severity under
 AGENTS.md. Prioritize actionable findings with file:line, the applicable rule,
