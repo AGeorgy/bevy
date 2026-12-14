@@ -66,6 +66,17 @@
 
 ## Agent skills
 
+### Bevy Rust agents
+
+When delegating Rust work, use `rust_dev` for implementation and tests and
+`rust_review` for independent, read-only review. Pass the agreed scope and
+exclusions to both. Give the developer file ownership and the reviewer the
+comparison base. For a review of new work, wait for the edits to finish first.
+
+Both agents use the [BeautifulRust skills](https://github.com/morganlinton/BeautifulRust/tree/355776404b0a115df476401f86e3cbe2bc9cd15d/skills)
+in `.agents/skills/` and the bundled Bevy reference. The local copy includes
+the skill instructions and references under the [MIT license](.agents/BeautifulRust-LICENSE).
+
 ### Issue tracker
 
 Issues live in GitHub Issues for AGeorgy/bevy. Before working
@@ -142,7 +153,7 @@ Here, `upstream` is `bevyengine/bevy` and `origin` is `AGeorgy/bevy`.
 Before opening or updating a PR, inspect the commits and full diff from the
 intended base to `pr/<slug>`. Compare the submitted files with `feature/<slug>`
 and verify the clean branch independently. Exclude Spec Kit changes, including
-`.agents/`, `.specify/`, `specs/`, `AGENTS.md`, `docs/agents/` and
+`.agents/`, `.codex/agents/`, `.specify/`, `specs/`, `AGENTS.md`, `docs/agents/` and
 `docs/speckit-minimal/`. Use `pr/<slug>` as the source for both fork drafts
 and upstream submissions. Opening a fork draft does not authorize submission upstream.
 
