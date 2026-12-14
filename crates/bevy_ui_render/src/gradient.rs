@@ -65,11 +65,14 @@ impl Plugin for GradientPlugin {
                 .add_render_command::<TransparentUi, DrawMeshGradientFns>()
                 .init_resource::<ExtractedGradients>()
                 .init_resource::<MeshGradientSurfaceCache>()
-                .init_resource::<MeshGradientBindingCache>()
-                .init_resource::<GpuMeshTopologyCache>()
+                .init_gpu_resource::<MeshGradientBindingCache>()
+                .init_gpu_resource::<GpuMeshTopologyCache>()
                 .init_gpu_resource::<GradientMeta>()
                 .init_gpu_resource::<SpecializedRenderPipelines<GradientPipeline>>()
-                .add_systems(RenderStartup, init_gradient_pipeline)
+                .add_systems(
+                    RenderStartup,
+                    (init_gradient_pipeline, reset_mesh_gradient_gpu),
+                )
                 .add_systems(
                     ExtractSchedule,
                     extract_gradients
@@ -1146,6 +1149,14 @@ pub(crate) struct MeshGradientGpu {
     topology: Arc<GpuParameterTopology>,
 }
 
+// Retained entities can outlive the device. Force preparation to acquire
+// fresh bindings and topology even when the mesh itself has not changed.
+fn reset_mesh_gradient_gpu(mut commands: Commands, prepared: Query<Entity, With<MeshGradientGpu>>) {
+    for entity in &prepared {
+        commands.entity(entity).remove::<MeshGradientGpu>();
+    }
+}
+
 struct CachedMeshGradientBindings {
     points: UniformBuffer<MeshGradientPointsUniform>,
     style: UniformBuffer<MeshGradientStyleUniform>,
@@ -1381,15 +1392,18 @@ fn unwrap_mesh_hues(colors: &mut [Vec4], width: usize, space: InterpolationColor
             color[hue_channel].rem_euclid(1.0)
         };
     }
-    for index in 1..colors.len() {
-        let previous = if index % width == 0 {
+    let parent = |index: usize| {
+        if index.is_multiple_of(width) {
             index - width
         } else {
             index - 1
-        };
-        let start = colors[previous][hue_channel];
-        let difference = colors[index][hue_channel] - start.rem_euclid(1.0);
-        let delta = match space {
+        }
+    };
+    // Visit children first so each edge uses both original hues. Wrapping a
+    // lifted hue can round it enough to reverse the long path for equal hues.
+    for index in (1..colors.len()).rev() {
+        let difference = colors[index][hue_channel] - colors[parent(index)][hue_channel];
+        colors[index][hue_channel] = match space {
             InterpolationColorSpace::Hsla | InterpolationColorSpace::Okhsla => {
                 (difference + 0.5).rem_euclid(1.0) - 0.5
             }
@@ -1412,7 +1426,10 @@ fn unwrap_mesh_hues(colors: &mut [Vec4], width: usize, space: InterpolationColor
                 }
             }
         };
-        colors[index][hue_channel] = start + delta;
+    }
+    for index in 1..colors.len() {
+        let start = colors[parent(index)][hue_channel];
+        colors[index][hue_channel] += start;
     }
 }
 
@@ -2198,6 +2215,27 @@ mod tests {
             assert!((points.colors[1].x - points.colors[0].x - expected_top_delta).abs() < 1e-5);
             for (index, hue) in [350.0, 10.0, 240.0, 280.0].into_iter().enumerate() {
                 assert!((points.colors[index].x.rem_euclid(1.0) - hue / 360.0).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn equal_mesh_hues_keep_the_shader_long_path_direction() {
+        for (space, channel, turn) in [
+            (InterpolationColorSpace::HsvaLong, 0, -1.0),
+            (InterpolationColorSpace::OklchaLong, 2, -1.0),
+            (InterpolationColorSpace::HslaLong, 0, 1.0),
+            (InterpolationColorSpace::OkhslaLong, 0, 1.0),
+        ] {
+            let mut colors = [Vec4::new(0.1, 1.0, 0.1, 1.0); 16];
+            unwrap_mesh_hues(&mut colors, 4, space);
+            for (index, color) in colors.iter().enumerate() {
+                let steps = index / 4 + index % 4;
+                let expected = 0.1 + turn * steps as f32;
+                assert!(
+                    (color[channel] - expected).abs() < 1e-5,
+                    "{space:?} at {index}"
+                );
             }
         }
     }

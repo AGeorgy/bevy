@@ -371,13 +371,7 @@ impl QualityState {
                 error = if unchanged {
                     previous_error
                 } else {
-                    let chosen = bounds.refine(previous.clone(), 1.0, None);
-                    if chosen == *previous {
-                        previous_error
-                    } else {
-                        *previous = chosen;
-                        bounds.estimate_error_bound(previous)
-                    }
+                    bounds.promote(previous, previous_error)
                 };
                 self.below_half = 0;
                 self.cached_demotion = None;
@@ -817,6 +811,38 @@ impl ScreenBounds {
             sum,
             shape,
             worst_patch,
+        }
+    }
+
+    fn promote(&self, previous: &mut TopologyKey, previous_error: ErrorBound) -> ErrorBound {
+        let chosen = self.refine(previous.clone(), 1.0, None);
+        let error = if chosen == *previous {
+            previous_error
+        } else {
+            *previous = chosen;
+            self.estimate_error_bound(previous)
+        };
+
+        // A single doubling adds at most half a fully subdivided patch.
+        // Only a tight triangle budget can strand factors on formerly busy patches.
+        if error.meets_tolerance(1.0)
+            || previous.count_triangles() + MAX_SUBDIVISIONS * MAX_SUBDIVISIONS <= MAX_TRIANGLES
+        {
+            return error;
+        }
+        let maximum = TopologyKey::new_uniform(self.width, self.height, MAX_SUBDIVISIONS);
+        if !self.estimate_error_bound(&maximum).meets_tolerance(1.0) {
+            return error;
+        }
+
+        let minimum = TopologyKey::new_uniform(self.width, self.height, MIN_SUBDIVISIONS);
+        let fresh = self.refine(minimum, 1.0, None);
+        let fresh_error = self.estimate_error_bound(&fresh);
+        if fresh_error.meets_tolerance(1.0) {
+            *previous = fresh;
+            fresh_error
+        } else {
+            error
         }
     }
 
@@ -1697,6 +1723,31 @@ mod tests {
         let mut alpha_state = QualityState::default();
         let alpha = alpha_state.update(&create_surface_bounds(&grid), create_screen_axes(1.0));
         assert_eq!(alpha.key, quiet.key);
+    }
+
+    #[test]
+    fn moving_contrast_reallocates_the_triangle_budget() {
+        let mut mesh = create_test_mesh(6, 0.0, 0.0, InterpolationColorSpace::LinearRgba);
+        let mut state = QualityState::default();
+        // Either half fits at full quality, but refining both exceeds the budget.
+        for side in [0..3, 3..6] {
+            for y in 0..6 {
+                for x in 0..6 {
+                    let red = if side.contains(&x) && (x + y) % 2 == 0 {
+                        256.0
+                    } else {
+                        0.0
+                    };
+                    mesh.try_set_color(y * 6 + x, Color::linear_rgba(red, 0.0, 0.0, 1.0))
+                        .unwrap();
+                }
+            }
+            let bounds = create_surface_bounds(&mesh);
+            let selection = state.update(&bounds, create_screen_axes(4096.0));
+            assert!(selection.error.meets_tolerance(1.0));
+            assert!(selection.key.count_triangles() <= MAX_TRIANGLES);
+            assert!(!selection.report_cap);
+        }
     }
 
     #[test]

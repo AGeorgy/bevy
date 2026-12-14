@@ -32,9 +32,9 @@ const UI_GPU_TIME: DiagnosticPath = DiagnosticPath::const_new("render/ui/elapsed
 #[derive(FromArgs, Resource, Debug)]
 /// Gradient stress test
 struct Args {
-    /// how many gradients per group (default: 900)
-    #[argh(option, default = "900")]
-    gradient_count: usize,
+    /// how many gradients per group (default: 100 mesh or 900 linear)
+    #[argh(option)]
+    gradient_count: Option<usize>,
 
     /// whether to animate gradients by changing colors
     #[argh(switch)]
@@ -57,6 +57,13 @@ struct Args {
     hsl: bool,
 }
 
+impl Args {
+    fn gradient_count(&self) -> usize {
+        self.gradient_count
+            .unwrap_or(if self.mesh { 100 } else { 900 })
+    }
+}
+
 fn main() {
     // `from_env` panics on the web
     #[cfg(not(target_family = "wasm"))]
@@ -68,7 +75,7 @@ fn main() {
         args.animate = true;
     }
 
-    let total_gradients = args.gradient_count;
+    let total_gradients = args.gradient_count();
 
     println!("Gradient stress test with {total_gradients} gradients");
     println!(
@@ -87,7 +94,7 @@ fn main() {
     let resolution = if args.mesh {
         WindowResolution::new(
             (MESH_COLS as f32 * MESH_NODE_SIZE) as u32,
-            (args.gradient_count.div_ceil(MESH_COLS) as f32 * MESH_NODE_SIZE) as u32,
+            (args.gradient_count().div_ceil(MESH_COLS) as f32 * MESH_NODE_SIZE) as u32,
         )
         .with_scale_factor_override(1.0)
     } else {
@@ -126,7 +133,7 @@ fn setup(mut commands: Commands, args: Res<Args>) {
     commands.spawn(Camera2d);
 
     let columns = if args.mesh { MESH_COLS } else { COLS };
-    let rows_to_spawn = args.gradient_count.div_ceil(columns);
+    let rows_to_spawn = args.gradient_count().div_ceil(columns);
 
     // Create a grid of gradients
     commands
@@ -147,7 +154,7 @@ fn setup(mut commands: Commands, args: Res<Args>) {
             ..default()
         })
         .with_children(|parent| {
-            for i in 0..args.gradient_count {
+            for i in 0..args.gradient_count() {
                 if args.mesh {
                     parent.spawn((
                         Node {
@@ -309,6 +316,7 @@ fn create_mesh_gradient(index: usize) -> MeshGradient {
 fn collect_benchmark(
     time: Res<Time<Real>>,
     windows: Query<&Window>,
+    nodes: Query<&ComputedNode, With<GradientNode>>,
     diagnostics: Res<DiagnosticsStore>,
     args: Res<Args>,
     mut samples: ResMut<BenchmarkSamples>,
@@ -348,12 +356,13 @@ fn collect_benchmark(
         format!("median={median:.3}ms p95={p95:.3}ms")
     };
     let window = windows.single().ok();
+    let size = nodes.iter().next().map_or(Vec2::ZERO, ComputedNode::size);
     println!(
         "gradient stress benchmark: mode={} gradients={} node={}x{} physical={}x{} scale={:.2} frames={} total median={total_median:.3}ms p95={total_p95:.3}ms update CPU median={update_median:.3}ms p95={update_p95:.3}ms UI pass CPU median={ui_cpu_median:.3}ms p95={ui_cpu_p95:.3}ms UI pass GPU {gpu}",
         if args.mesh { "mesh" } else { "linear" },
-        args.gradient_count,
-        MESH_NODE_SIZE,
-        MESH_NODE_SIZE,
+        args.gradient_count(),
+        size.x,
+        size.y,
         window.map_or(0, Window::physical_width),
         window.map_or(0, Window::physical_height),
         window.map_or(0.0, Window::scale_factor),
@@ -421,7 +430,7 @@ mod tests {
                 ..default()
             })
             .insert_resource(Args {
-                gradient_count: 1,
+                gradient_count: Some(1),
                 animate: true,
                 mesh: true,
                 benchmark: true,

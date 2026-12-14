@@ -1,6 +1,6 @@
 use super::InterpolationColorSpace;
 use alloc::vec::Vec;
-use bevy_color::{Alpha, Color, ColorToComponents, Oklaba};
+use bevy_color::{Color, ColorToComponents, Oklaba};
 use bevy_math::Vec2;
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 #[cfg(feature = "serialize")]
@@ -923,6 +923,7 @@ fn certify_patch(
 #[cfg(feature = "serialize")]
 #[derive(serde::Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
+#[serde(rename = "SerializedMeshGradientRef")]
 struct SerializedMeshGradient {
     width: usize,
     height: usize,
@@ -1897,6 +1898,11 @@ mod tests {
         mesh.set_color_interpolation(MeshGradientColorInterpolation::Bicubic);
         let serialized = ron::to_string(&mesh).unwrap();
         assert_eq!(ron::from_str::<MeshGradient>(&serialized).unwrap(), mesh);
+
+        let named =
+            ron::ser::to_string_pretty(&mesh, ron::ser::PrettyConfig::default().struct_names(true))
+                .unwrap();
+        assert_eq!(ron::from_str::<MeshGradient>(&named).unwrap(), mesh);
 
         let malformed = SerializedMeshGradient {
             width: 1,

@@ -5,9 +5,11 @@
 //! surface is rejected, both previews retain the last valid mesh.
 //!
 //! **Debug UI** toggles the dashed control grid and draggable point circles.
-//! **Vertex** evaluates colors at tessellation vertices and is the mobile
-//! default. **Bicubic** evaluates the smooth Catmull-Rom color surface per
-//! fragment. Every patch starts at 2x2 subdivisions. Adaptive refinement bounds
+//! **Vertex** is the mobile default. It evaluates colors at tessellation
+//! vertices except in hue-based spaces, where each fragment evaluates the
+//! bilinear color field to preserve hue interpolation. **Bicubic** evaluates
+//! the smooth Catmull-Rom color surface per fragment.
+//! Every patch starts at 2x2 subdivisions. Adaptive refinement bounds
 //! both geometry error and, in vertex mode, the error from approximating the
 //! patch's bilinear color field.
 
@@ -809,11 +811,18 @@ fn select_point(
     points: Query<&ControlPoint>,
     mut state: ResMut<EditorState>,
 ) {
+    if state.rebuild {
+        return;
+    }
     let Ok(point) = points.get(event.entity) else {
         return;
     };
     state.selected = point.0;
     state.status = format!("Selected point {}", point.0);
+}
+
+fn logical_canvas_size(canvas: &ComputedNode) -> Vec2 {
+    canvas.padding_box().size() * canvas.inverse_scale_factor()
 }
 
 fn drag_point(
@@ -822,6 +831,9 @@ fn drag_point(
     canvas: Query<&ComputedNode, With<EditorCanvas>>,
     mut state: ResMut<EditorState>,
 ) {
+    if state.rebuild {
+        return;
+    }
     let Ok(point) = points.get(event.entity) else {
         return;
     };
@@ -829,7 +841,7 @@ fn drag_point(
         return;
     };
     event.propagate(false);
-    let size = canvas.size();
+    let size = logical_canvas_size(canvas);
     if size.min_element() <= 0.0 {
         return;
     }
@@ -1059,10 +1071,10 @@ fn sync_editor(
     } else {
         Display::None
     };
-    let edge_size = canvas.filter(|_| state.show_debug_ui).map(|canvas| {
-        let border = canvas.border();
-        (canvas.size() - border.min_inset - border.max_inset) * canvas.inverse_scale_factor()
-    });
+    let edge_size = canvas
+        .filter(|_| state.show_debug_ui)
+        .as_deref()
+        .map(logical_canvas_size);
     for (edge, mut node, transform) in &mut edges {
         node.reborrow()
             .map_unchanged(|node| &mut node.display)
@@ -1173,6 +1185,67 @@ fn style_buttons(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn point_input_respects_canvas_scale_borders_and_grid_replacement() {
+        use bevy::{
+            camera::NormalizedRenderTarget,
+            picking::{
+                backend::HitData,
+                pointer::{Location, PointerId},
+            },
+        };
+
+        let mut app = create_editor_sync_app();
+        app.add_observer(select_point).add_observer(drag_point);
+        app.update();
+        let world = app.world_mut();
+        let mut canvas = world.query_filtered::<&mut ComputedNode, With<EditorCanvas>>();
+        let mut node = canvas.single_mut(world).unwrap();
+        node.size = Vec2::new(480.0, 280.0);
+        node.border = 40.0.into();
+        node.inverse_scale_factor = 0.5;
+        let (entity, _) = world
+            .query::<(Entity, &ControlPoint)>()
+            .iter(world)
+            .find(|(_, point)| point.0 == 11)
+            .unwrap();
+        let delta = Vec2::new(50.0, 25.0);
+        let drag = PointerDrag {
+            entity,
+            pointer: Pointer::new(
+                PointerId::Mouse,
+                Location {
+                    target: NormalizedRenderTarget::None {
+                        width: 480,
+                        height: 280,
+                    },
+                    position: delta,
+                },
+            ),
+            button: PointerButton::Primary,
+            distance: delta,
+            delta,
+        };
+        let start = world.resource::<EditorState>().mesh.points()[11].position;
+        world.trigger(drag.clone());
+        assert_eq!(
+            world.resource::<EditorState>().mesh.points()[11].position,
+            start + Vec2::splat(0.25)
+        );
+
+        world.resource_mut::<EditorState>().replace_grid(3, 3);
+        world.trigger(PointerPress {
+            entity,
+            pointer: drag.pointer.clone(),
+            button: drag.button,
+            hit: HitData::new(Entity::PLACEHOLDER, 0.0, None, None),
+            count: 1,
+        });
+        assert_eq!(world.resource::<EditorState>().selected, 4);
+        world.trigger(drag);
+        assert_eq!(world.resource::<EditorState>().selected, 4);
+    }
 
     #[derive(Resource, Default)]
     struct EditorSyncChanges {
