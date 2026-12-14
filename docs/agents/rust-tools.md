@@ -28,6 +28,17 @@ any verification gap.
   repeated edits separately from fresh builds and unchanged runs. Exclude
   lock waits from compiler comparisons. Parallel crate durations overlap.
 
+## Cache reuse in fresh checkouts
+
+Use stock Cargo for edits in an existing checkout. For repeated development
+builds in fresh worktrees on this Mac, use the optional local command
+`bevy-mbx build --locked -p bevy_ecs --lib` with the target package substituted
+when a lockfile is present. Use the same command in the first worktree to warm
+the cache. A new clone without a lockfile should follow normal Cargo setup.
+Skip this optimization if a compiler wrapper is already active. The command
+keeps target management off and stores reusable artifacts separately. Plain
+`mbx` may move an existing target directory. Do not run automatic setup.
+
 Keep the existing Bevy lint configuration, test selection and verification
 requirements. Skip automatic setup, repository scaffolding, blanket gates and
 cache cleanup. Test one build accelerator at a time in a disposable directory.
