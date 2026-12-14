@@ -98,7 +98,7 @@ fn structure(app: &App) -> serde_json::Value {
             ranges.push([item.batch_range.start, item.batch_range.end]);
         }
     }
-    assert_eq!(ranges.len(), 64);
+    assert_eq!(ranges.len(), if std::env::var_os("BIG").is_some(){4}else{64});
     assert!(ranges
         .iter()
         .enumerate()
@@ -115,21 +115,23 @@ fn centered_performance() {
     let mut app = headless();
     app.finish();
     app.cleanup();
-    let image = target(&mut app, 512, 512, 1.);
+    let big=std::env::var_os("BIG").is_some();
+    let (side,tile) = if big {(2,512)} else {(8,64)};
+    let image = target(&mut app, side*tile, side*tile, 1.);
     app.world_mut().spawn((Camera2d, image, IsDefaultUiCamera));
-    for i in 0..64 {
+    for i in 0..side*side {
         app.world_mut().spawn((
             Node {
                 position_type: PositionType::Absolute,
-                left: px((i % 8) * 64),
-                top: px((i / 8) * 64),
-                width: px(64),
-                height: px(64),
+                left: px((i % side) * tile),
+                top: px((i / side) * tile),
+                width: px(tile),
+                height: px(tile),
                 ..default()
             },
             BackgroundGradient::from(RadialGradient {
-                focal_offset: if std::env::var_os("OFFSET").is_some() {UiPosition::CENTER.at_px(-10.,-5.)} else {default()},
-                shape: RadialGradientShape::Circle(px(30)),
+                focal_offset: if std::env::var_os("OFFSET").is_some() {UiPosition::CENTER.at_px(-0.15625 * tile as f32,-0.078125 * tile as f32)} else {default()},
+                shape: RadialGradientShape::Circle(px(tile as f32 * 0.46875)),
                 stops: vec![
                     Color::WHITE.into(),
                     Color::srgb(0., 0., 1.).into(),
@@ -153,7 +155,7 @@ fn centered_performance() {
         let mut query=w.query::<&mut BackgroundGradient>();
         for mut bg in query.iter_mut(w) {
             let Gradient::Radial(g)=&mut bg.0[0] else {unreachable!()};
-            g.focal_offset=if cmd=="D" {UiPosition::CENTER.at_px(-10.,-5.)} else {default()};
+            g.focal_offset=if cmd=="D" {UiPosition::CENTER.at_px(-0.15625 * tile as f32,-0.078125 * tile as f32)} else {default()};
         }
         for _ in 0..15 {frame(&mut app);}
         assert_eq!(before,structure(&app));

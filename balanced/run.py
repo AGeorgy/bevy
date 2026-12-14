@@ -3,7 +3,7 @@ import itertools,random,subprocess as sp,statistics as st,os,csv,json,sys
 d=Path(__file__).parent.resolve()
 rng=random.Random(451)
 codes='ABCDST'
-orders=[''.join(codes[(j+k)%6] for j in (0,1,5,2,4,3)) for k in range(6)]*4
+orders=[''.join(codes[(j+k)%6] for j in (0,1,5,2,4,3)) for k in range(6)]*(2 if os.getenv('BIG') else 4)
 rng.shuffle(orders)
 ps={}
 def read(p,prefix):
@@ -12,12 +12,12 @@ def read(p,prefix):
   print(line.strip(),flush=True)
  raise RuntimeError(p.wait())
 try:
- for key,exe in [('A','main'),('C','old'),('S','natural'),('B','main')]:
+ for key,exe in [('A','main'),('C','old'),('S','compensated'),('B','main')]:
   p=sp.Popen([d/exe,'centered_performance','--exact','--ignored','--nocapture'],env=dict(os.environ,WGPU_BACKEND='metal'),text=True,stdin=sp.PIPE,stdout=sp.PIPE)
   ps[key]=p
   read(p,'READY')
   print('ready',key,flush=True)
- with (d/'frames.csv').open('w') as f:
+ with (d/('large-frames.csv' if os.getenv('BIG') else 'frames.csv')).open('w') as f:
   w=csv.writer(f)
   w.writerow(['round','position','case','process','frame','wall_ns','update_ns','wait_ns'])
   for i,order in enumerate(orders):

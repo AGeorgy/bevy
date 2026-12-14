@@ -1,6 +1,6 @@
 # Radial gradient measurements
 
-These files support the [fork branch](https://github.com/AGeorgy/bevy/tree/aa7407ec598b99f94bcf5511078a7bc6fc4c20ed). The benchmark compares the baseline UI and renderer sources from `451aa55b1` with the feature versions in the same debug workspace. The three changed runtime source files are `crates/bevy_ui/src/gradients.rs`, `crates/bevy_ui_render/src/gradient.rs` and `crates/bevy_ui_render/src/gradient.wesl`.
+These files support the [fork branch](https://github.com/AGeorgy/bevy/tree/cbffda7a5da4caf310c7d0ddb8b1feb7b02d8ccf). The benchmark compares the baseline UI and renderer sources from `451aa55b1` with the feature versions in the same debug workspace. The three changed runtime source files are `crates/bevy_ui/src/gradients.rs`, `crates/bevy_ui_render/src/gradient.rs` and `crates/bevy_ui_render/src/gradient.wesl`.
 
 ## Metal benchmark
 
@@ -8,9 +8,9 @@ Apple M1 Pro · macOS 27.2.1 · Rust 1.100.0 · debug · 14 December 2026
 
 | 64 circles | Median update | p95 update |
 | --- | ---: | ---: |
-| `main` at `451aa55b1`, centered | 11.821 ms | 13.328 ms |
-| This PR, centered | 11.821 ms | 12.872 ms |
-| This PR, offset (−10, −5) px | 11.759 ms | 12.707 ms |
+| `main` at `451aa55b1`, centered | 12.107 ms | 13.439 ms |
+| This PR, centered | 11.902 ms | 13.041 ms |
+| This PR, offset (−10, −5) px | 11.770 ms | 12.654 ms |
 
 The table shows medians of five run-level statistics for each case. Each round alternated the order of the two centered builds and finished with the displaced case.
 
@@ -34,32 +34,53 @@ The rows in [summary.csv](summary.csv) are in execution order. Each median avera
 
 ## Balanced comparison
 
-| Single formula vs shortcut | Frame delta | Faster rounds | Completion wait delta | Faster rounds |
+| CPU clearance vs previous | Frame delta | Faster rounds | Completion wait delta | Faster rounds |
 | --- | ---: | ---: | ---: | ---: |
-| Centered | +0.021 ms | 10/24 | -0.005 ms | 16/24 |
-| Displaced | +0.102 ms | 10/24 | -0.008 ms | 14/24 |
+| Centered | -0.021 ms | 15/24 | +0.007 ms | 4/24 |
+| Displaced | +0.081 ms | 10/24 | +0.006 ms | 7/24 |
 
-These measurements isolate the [single-formula change](https://github.com/AGeorgy/bevy/compare/1cb4593cc...aa7407ec5) between two versions of the PR. For each of 24 rounds we subtracted the previous block median from the new block median, then took the median of those differences. Negative numbers mean faster. The completion interval includes synchronization after the app update and does not measure GPU execution directly.
+These measurements isolate the [CPU clearance change](https://github.com/AGeorgy/bevy/compare/c621f5a19...cbffda7a5) between two versions of the PR. For each of 24 rounds we subtracted the previous block median from the new block median, then took the median of those differences. Negative numbers mean faster. The completion interval includes synchronization after the app update and does not measure GPU execution directly.
 
 The same 64-circle scene ran in four persistent processes. Two used the baseline executable (A and B), one used the previous PR (C centered and D displaced), and one used this PR (S centered and T displaced). Only one process rendered at a time. Each process warmed up for 120 frames. Each block used 15 settling frames and 80 timed frames. Each case occupied each of the six positions four times. This comparison adds 11,520 measured frames.
 
 [Block results](balanced/rounds.csv) · [Raw samples](balanced/frames.csv) · [Statistics](balanced/stats.txt)
 
-To reproduce, use the same testbed replacement procedure above with [balanced/main.rs](balanced/main.rs) on 451aa55b1 and [balanced/feature.rs](balanced/feature.rs) on 1cb4593cc and aa7407ec5. Build each with `cargo +1.100.0 test --example testbed_ui --no-run`. Copy the three executables beside [run.py](balanced/run.py) as `main`, `old` and `natural`, respectively. Run `python3 run.py` and then `python3 analyze.py` in that directory. The statistics list the paired median followed by the seventh and eighteenth ordered differences as a guide to variation.
+To reproduce, use the same testbed replacement procedure above with [balanced/main.rs](balanced/main.rs) on 451aa55b1 and [balanced/feature.rs](balanced/feature.rs) on c621f5a19 and cbffda7a5. Build each with `cargo +1.100.0 test --example testbed_ui --no-run`. Copy the three executables beside [run.py](balanced/run.py) as `main`, `old` and `compensated`, respectively. Run `python3 run.py` and then `python3 analyze.py` in that directory. The statistics list the paired median followed by the seventh and eighteenth ordered differences as a guide to variation.
+
+### Large gradients
+
+A second run used four 512 × 512 tiles on a 1024 × 1024 target with a radius of 240 px and a displaced offset of (−80, −40) px. Twelve balanced rounds covered 5,760 frames. Median paired changes were +0.040 ms centered and -0.013 ms displaced. Repeat with `BIG=1 python3 run.py` and `BIG=1 python3 analyze.py`.
+
+[Large blocks](balanced/large-rounds.csv) · [Large raw samples](balanced/large-frames.csv) · [Large statistics](balanced/large-stats.txt)
+
+## CPU precision and timing
+
+The [isolated CPU test](cpu/measure.rs) compares both versions of `radial_payload` using 100,000 ellipses with exactly representable rim points. Each point is also sampled one representable step inside and outside. Both versions classified all 300,000 cases correctly. For the 100,000 interior samples, the previous coefficient differed from the analytic reference rounded to f32 in 210 cases. The new calculation matched all of them. These were coefficient differences, not observed image defects.
+
+| Focus | Previous | Compensated | Paired change |
+| --- | ---: | ---: | ---: |
+| Centered | 21.35 ns | 21.33 ns | -0.06% |
+| Interior | 145.04 ns | 138.93 ns | -4.11% |
+| One step inside | 140.42 ns | 134.84 ns | -4.06% |
+| Rim contact | 225.63 ns | 217.53 ns | -3.60% |
+
+These are debug nanoseconds per CPU payload calculation, with 24 alternating pairs of 65,536 calls per case. The centered path returns before this helper. The paired change is the median of within-round percentages. The results are specific to this Mac. Browser checks cover rendering and input, not performance.
+
+Append the contents of [measure.rs](cpu/measure.rs) to `crates/bevy_ui_render/src/gradient.rs` in a disposable checkout of cbffda7a5. Run `cargo +1.100.0 test -p bevy_ui_render --lib cpu_compare -- --nocapture`. [Timing data](cpu/samples.csv)
 
 ## Rendering checks
 
-Five Metal regressions passed, including the translucent stop and adjacent value. A supplemental [interval check](interval_reference.rs) matched all 917,504 pixels across 14 frames against the previous shader. To repeat, append the check to `tests/radial_gradient/render.rs` in disposable checkouts of both PR revisions. Set `DUMP` to a different absolute output file for each revision and run `cargo test --test radial_gradient -- --ignored interval_reference`. Both raw RGBA files had SHA-256 `0b7c35ef63075ddb26dc7f277016b1d64c19c609a50dbe5bc1edffd8aee90a94`.
+All six Metal regressions passed, including the two-cycle resize test. The shader file was unchanged. For the [interval check](interval_reference.rs) and [precision check](precision_frames.rs), all 1,966,080 pixels across 30 frames matched the prior implementation. Append both checks to `tests/radial_gradient.rs` in disposable checkouts of both PR revisions. Set `DUMP` and `PRECISION` to distinct absolute paths for each run. Run `cargo test --test radial_gradient -- --ignored --test-threads=1 interval_reference precision_frames` and compare the corresponding raw RGBA files. The interval hash was `0b7c35ef63075ddb26dc7f277016b1d64c19c609a50dbe5bc1edffd8aee90a94` and the precision hash was `231a74ba5960d70100e33873d2ba6ccd954ec44742bebcd7866549d0352eb5e9` (SHA-256).
 
 All three native images and eight browser images were captured again. They are byte-identical to their counterparts in the previous evidence commit.
 
 ## Native example captures
 
-The [interactive example](https://github.com/AGeorgy/bevy/blob/aa7407ec598b99f94bcf5511078a7bc6fc4c20ed/examples/ui/styling/radial_gradient.rs) was run with a 920 × 660 logical window. A temporary capture system called the example’s own focus update with normalized offsets (−0.20, −0.18) for the circle and (+0.23, −0.17) for the ellipse, then triggered reset. The PNGs are direct Bevy window captures. Compare the initial and reset files with `cmp centered.png reset.png`.
+The [interactive example](https://github.com/AGeorgy/bevy/blob/cbffda7a5da4caf310c7d0ddb8b1feb7b02d8ccf/examples/ui/styling/radial_gradient.rs) was run with a 920 × 660 logical window. A temporary capture system called the example’s own focus update with normalized offsets (−0.20, −0.18) for the circle and (+0.23, −0.17) for the ellipse, then triggered reset. The PNGs are direct Bevy window captures. Compare the initial and reset files with `cmp centered.png reset.png`.
 
 ## Browser checks
 
-The [interactive example](https://github.com/AGeorgy/bevy/blob/aa7407ec598b99f94bcf5511078a7bc6fc4c20ed/examples/ui/styling/radial_gradient.rs) was built separately for WebGL2 and WebGPU with Rust 1.100.0 and wasm-bindgen 0.2.128. The [smoke test](browser/smoke.cjs) uses Playwright 1.62.0 with headless Chromium 151.0.7922.34 on macOS, 1280 × 720, device scale 1. Each backend was verified from the browser context and Bevy’s adapter log.
+The [interactive example](https://github.com/AGeorgy/bevy/blob/cbffda7a5da4caf310c7d0ddb8b1feb7b02d8ccf/examples/ui/styling/radial_gradient.rs) was built separately for WebGL2 and WebGPU with Rust 1.100.0 and wasm-bindgen 0.2.128. The [smoke test](browser/smoke.cjs) uses Playwright 1.62.0 with headless Chromium 151.0.7922.34 on macOS, 1280 × 720, device scale 1. Each backend was verified from the browser context and Bevy’s adapter log.
 
 | Backend | Circle peak | Ellipse peak | Pixels changed after reset |
 | --- | --- | --- | ---: |
