@@ -1,16 +1,16 @@
 # Radial gradient measurements
 
-These files support the [fork branch](https://github.com/AGeorgy/bevy/tree/01fbd77f97f1808d226cd46b251d5a56ed5d867e). The benchmark compares the baseline UI and renderer sources from `451aa55b1` with the feature versions in the same debug workspace. The three changed runtime source files are `crates/bevy_ui/src/gradients.rs`, `crates/bevy_ui_render/src/gradient.rs` and `crates/bevy_ui_render/src/gradient.wesl`.
+These files support the [fork branch](https://github.com/AGeorgy/bevy/tree/aa7407ec598b99f94bcf5511078a7bc6fc4c20ed). The benchmark compares the baseline UI and renderer sources from `451aa55b1` with the feature versions in the same debug workspace. The three changed runtime source files are `crates/bevy_ui/src/gradients.rs`, `crates/bevy_ui_render/src/gradient.rs` and `crates/bevy_ui_render/src/gradient.wesl`.
 
 ## Metal benchmark
 
-Apple M1 Pro · macOS 27.2.1 · Rust 1.100.0 · debug · 13 December 2026
+Apple M1 Pro · macOS 27.2.1 · Rust 1.100.0 · debug · 14 December 2026
 
 | 64 circles | Median update | p95 update |
 | --- | ---: | ---: |
-| `main` at `451aa55b1`, centered | 12.285 ms | 13.559 ms |
-| This PR, centered | 12.245 ms | 13.536 ms |
-| This PR, offset (−10, −5) px | 12.166 ms | 13.481 ms |
+| `main` at `451aa55b1`, centered | 11.821 ms | 13.328 ms |
+| This PR, centered | 11.821 ms | 12.872 ms |
+| This PR, offset (−10, −5) px | 11.759 ms | 12.707 ms |
 
 The table shows medians of five run-level statistics for each case. Each round alternated the order of the two centered builds and finished with the displaced case.
 
@@ -34,18 +34,18 @@ The rows in [summary.csv](summary.csv) are in execution order. Each median avera
 
 ## Balanced comparison
 
-| Shared return vs previous shader | Frame delta | Faster rounds | Completion wait delta | Faster rounds |
+| Single formula vs shortcut | Frame delta | Faster rounds | Completion wait delta | Faster rounds |
 | --- | ---: | ---: | ---: | ---: |
-| Centered | -0.150 ms | 17/24 | -0.092 ms | 24/24 |
-| Displaced | -0.069 ms | 15/24 | -0.025 ms | 23/24 |
+| Centered | +0.021 ms | 10/24 | -0.005 ms | 16/24 |
+| Displaced | +0.102 ms | 10/24 | -0.008 ms | 14/24 |
 
-These measurements isolate the [five-line change](https://github.com/AGeorgy/bevy/compare/9e7e3300d...01fbd77f9) between two versions of the PR. For each of 24 rounds we subtracted the previous block median from the new block median, then took the median of those differences. Negative numbers mean faster. The completion interval includes synchronization after the app update and does not measure GPU execution directly.
+These measurements isolate the [single-formula change](https://github.com/AGeorgy/bevy/compare/1cb4593cc...aa7407ec5) between two versions of the PR. For each of 24 rounds we subtracted the previous block median from the new block median, then took the median of those differences. Negative numbers mean faster. The completion interval includes synchronization after the app update and does not measure GPU execution directly.
 
 The same 64-circle scene ran in four persistent processes. Two used the baseline executable (A and B), one used the previous PR (C centered and D displaced), and one used this PR (S centered and T displaced). Only one process rendered at a time. Each process warmed up for 120 frames. Each block used 15 settling frames and 80 timed frames. Each case occupied each of the six positions four times. This comparison adds 11,520 measured frames.
 
 [Block results](balanced/rounds.csv) · [Raw samples](balanced/frames.csv) · [Statistics](balanced/stats.txt)
 
-To reproduce, use the same testbed replacement procedure above with [balanced/main.rs](balanced/main.rs) on 451aa55b1 and [balanced/feature.rs](balanced/feature.rs) on 9e7e3300d and 01fbd77f9. Build each with `cargo +1.100.0 test --example testbed_ui --no-run`. Copy the three executables beside [run.py](balanced/run.py) as `main`, `old` and `shared`, respectively. Run `python3 run.py` and then `python3 analyze.py` in that directory. The statistics list the paired median followed by the seventh and eighteenth ordered differences as a guide to variation.
+To reproduce, use the same testbed replacement procedure above with [balanced/main.rs](balanced/main.rs) on 451aa55b1 and [balanced/feature.rs](balanced/feature.rs) on 1cb4593cc and aa7407ec5. Build each with `cargo +1.100.0 test --example testbed_ui --no-run`. Copy the three executables beside [run.py](balanced/run.py) as `main`, `old` and `natural`, respectively. Run `python3 run.py` and then `python3 analyze.py` in that directory. The statistics list the paired median followed by the seventh and eighteenth ordered differences as a guide to variation.
 
 ## Rendering checks
 
@@ -55,11 +55,11 @@ All three native images and eight browser images were captured again. They are b
 
 ## Native example captures
 
-The [interactive example](https://github.com/AGeorgy/bevy/blob/01fbd77f97f1808d226cd46b251d5a56ed5d867e/examples/ui/styling/radial_gradient.rs) was run with a 920 × 660 logical window. A temporary capture system called the example’s own focus update with normalized offsets (−0.20, −0.18) for the circle and (+0.23, −0.17) for the ellipse, then triggered reset. The PNGs are direct Bevy window captures. Compare the initial and reset files with `cmp centered.png reset.png`.
+The [interactive example](https://github.com/AGeorgy/bevy/blob/aa7407ec598b99f94bcf5511078a7bc6fc4c20ed/examples/ui/styling/radial_gradient.rs) was run with a 920 × 660 logical window. A temporary capture system called the example’s own focus update with normalized offsets (−0.20, −0.18) for the circle and (+0.23, −0.17) for the ellipse, then triggered reset. The PNGs are direct Bevy window captures. Compare the initial and reset files with `cmp centered.png reset.png`.
 
 ## Browser checks
 
-The [interactive example](https://github.com/AGeorgy/bevy/blob/01fbd77f97f1808d226cd46b251d5a56ed5d867e/examples/ui/styling/radial_gradient.rs) was built separately for WebGL2 and WebGPU with Rust 1.100.0 and wasm-bindgen 0.2.128. The [smoke test](browser/smoke.cjs) uses Playwright 1.62.0 with headless Chromium 151.0.7922.34 on macOS, 1280 × 720, device scale 1. Each backend was verified from the browser context and Bevy’s adapter log.
+The [interactive example](https://github.com/AGeorgy/bevy/blob/aa7407ec598b99f94bcf5511078a7bc6fc4c20ed/examples/ui/styling/radial_gradient.rs) was built separately for WebGL2 and WebGPU with Rust 1.100.0 and wasm-bindgen 0.2.128. The [smoke test](browser/smoke.cjs) uses Playwright 1.62.0 with headless Chromium 151.0.7922.34 on macOS, 1280 × 720, device scale 1. Each backend was verified from the browser context and Bevy’s adapter log.
 
 | Backend | Circle peak | Ellipse peak | Pixels changed after reset |
 | --- | --- | --- | ---: |

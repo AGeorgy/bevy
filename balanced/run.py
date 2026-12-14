@@ -12,7 +12,7 @@ def read(p,prefix):
   print(line.strip(),flush=True)
  raise RuntimeError(p.wait())
 try:
- for key,exe in [('A','main'),('C','old'),('S','shared'),('B','main')]:
+ for key,exe in [('A','main'),('C','old'),('S','natural'),('B','main')]:
   p=sp.Popen([d/exe,'centered_performance','--exact','--ignored','--nocapture'],env=dict(os.environ,WGPU_BACKEND='metal'),text=True,stdin=sp.PIPE,stdout=sp.PIPE)
   ps[key]=p
   read(p,'READY')

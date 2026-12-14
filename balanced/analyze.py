@@ -16,7 +16,7 @@ def bounds(v):
  return round(m(v),4)
 with (d/'rounds.csv').open('w') as f:
  w=csv.writer(f,lineterminator='\n')
- w.writerow(['round','section_ms','order','main_A','main_B','previous_center','previous_displaced','shared_center','shared_displaced'])
+ w.writerow(['round','section_ms','order','main_A','main_B','previous_center','previous_displaced','natural_center','natural_displaced'])
  for field in ['wall_ns','update_ns','wait_ns','p95']:
   vals=[]
   for i in n:
