@@ -20,7 +20,7 @@ Keep default radial gradients centered on their own moving outline. Add `focal_o
 | Dependencies and storage | Existing bevy_ui, bevy_ui_render, Bevy math, reflection, optional Serde and current shader tooling. No new dependency or persistent store. |
 | Project type and scale | Engine library. One center-relative offset per radial layer across backgrounds, borders, two explicit and four automatic shape rules. |
 | Performance goals | Keep 15 regular vertex attributes, 148-byte stride, draw counts, batch boundaries and pipeline variants unchanged. No focal solve for zero displacement. Measure default overhead and explicit-focus cost before acceptance. |
-| Testing | Unit tests, compatibility fixtures, five native GPU regressions and one interactive example. [Validation guide](quickstart.md). |
+| Testing | Unit tests, compatibility fixtures, six native GPU regressions and one interactive example. [Validation guide](quickstart.md). |
 | Constraints | Preserve current constructor, defaults, coverage and visual behavior. Adding a public field breaks exhaustive Rust literals and patterns. Include migration guidance. No exterior effects or independently sized inner circle. |
 
 ## Constitution Check

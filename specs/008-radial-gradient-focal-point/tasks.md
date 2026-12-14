@@ -86,6 +86,12 @@ The final cleanup restored the UI testbed and both existing gradient examples to
 - The archived development harness reproduced all 16 earlier story files byte for byte and validated 22 pipeline combinations. Ten comparisons against the original examples and controls had zero RGBA differences across 9,216,000 pixels. Local evidence is under `target/focal/focused/` and `target/focal/after/alpha-15/`.
 - Fourteen renderer tests, the authoring test, both public example tests, all three serialization-enabled compatibility tests, example checks and nightly formatting passed. Browser checks and performance measurements were not repeated during test cleanup. The existing timing results below are from the focal-only implementation.
 
+### Final review cleanup (2026-12-14)
+
+- S1–S3 resolved. Pair local and transformed corners in one pass, use `Vec2::lerp`, and simplify the example’s marker and pointer handling. Focused Clippy passed with warnings denied. The centered, displaced and reset captures matched the previous BSN example byte for byte.
+- S4 resolved. Derived defaults preserve the centered position and offset and the closest-corner shape. The authoring and compatibility tests passed with and without serialization enabled.
+- S5 resolved. The unit test covers each distinct scale once. The new Metal regression resizes the same node twice per shape without reassigning the focus, checking contact, further shrinkage, recovery and opaque coverage. All six offscreen tests passed, along with nine renderer unit tests, four UI tests with serialization and two example tests.
+
 ### Test layout verification (2026-12-14)
 
 The three compatibility checks now run alongside the authoring test in `bevy_ui`. The two default tests passed, and enabling `serialize` ran all four. The inline RON matches the previous fixture apart from whitespace. All five Metal tests passed before and after the move to `tests/radial_gradient.rs` with identical reported pixel values. See the [updated test commands](quickstart.md#automated-checks).

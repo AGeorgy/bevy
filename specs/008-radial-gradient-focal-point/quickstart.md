@@ -33,7 +33,7 @@ The [compatibility tests](../../crates/bevy_ui/src/gradients.rs) deserialize an 
 
 ## Automated image comparison
 
-On a native machine with a supported GPU, run the five [offscreen tests](../../tests/radial_gradient.rs) serially. They are ignored during ordinary test runs. Confirm that all five tests execute.
+On a native machine with a supported GPU, run the six [offscreen tests](../../tests/radial_gradient.rs) serially. They are ignored during ordinary test runs. Confirm that all six tests execute.
 
 ```sh
 cargo test --test radial_gradient -- --ignored --test-threads=1 --nocapture
@@ -43,6 +43,7 @@ cargo test --test radial_gradient -- --ignored --test-threads=1 --nocapture
 |---|---|
 | `displaced_ellipse_preserves_rim_and_underlay` | On a 200-unit node, 25% moves the focus 50 units. At width 160 the same request moves it 40. The four rim colors and exposed blue layer stay fixed. Reset follows the center. |
 | `displaced_radial_distances` | Check 18 pixels on circles and narrow ellipses in both orientations. Ray midpoints give sRGB 188 ± 1. With the last stop at 125%, the rim gives 124 ± 1 and the final stop gives black. |
+| `focus_recovers_after_two_resize_cycles` | For a circle and an ellipse, resize the same node twice from 121 px wide to 60 px, then 30 px and back to 121 px. The opaque fill stays intact and the focus returns to its original 30 px offset after each cycle. |
 | `exact_stop_opacity` | A displaced 50% opaque stop gives alpha 128 ± 1 both at the stop and one representable step past it. |
 | `fractional_ellipse_rim_color` | Pixel (346, 376) is black at contact, white one step inside and black beyond the rim. |
 | `hidden_focus_changes_border_color_without_moving_coverage` | Changing a hidden focus changes visible color and preserves alpha under the same crop. After resetting the focus while fully hidden, the first revealed image matches the original centered image. |
