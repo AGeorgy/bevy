@@ -6,7 +6,7 @@
 
 ## Summary
 
-Keep default radial gradients centered on their own moving outline. Add `focal_offset: UiPosition` with a zero default. Resolve the displacement from the full UI element dimensions, add it to the current gradient center, constrain it only at or beyond the rim and use the original authored request after growth. Evaluate the distance along each focal ray while preserving the original centered calculation, stop lengths, layer order and clipping. See [research](research.md), [geometry and transport](data-model.md) and [public contract](contracts/radial-gradient.md).
+Keep default radial gradients centered on their own moving outline. Add `focal_offset: UiPosition` with a zero default. Resolve the displacement from the full UI element dimensions, add it to the current gradient center, constrain it only at or beyond the rim and use the original authored request after growth. Use one ray equation for all radial gradients. Preserve centered distances, stop blending, layer order and clipping. See [research](research.md), [geometry and transport](data-model.md) and [public contract](contracts/radial-gradient.md).
 
 **Agreed behavior** — Fixed offsets travel with the gradient. A 25% horizontal offset on a 200-pixel element requests 50 pixels right of the gradient center. Clipping only hides content. The original offset survives containment and hidden edits appear on the first visible frame.
 
