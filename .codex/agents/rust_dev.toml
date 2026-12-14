@@ -18,10 +18,14 @@ Check ECS access, scheduling and deferred commands when relevant. For rendering,
 distinguish compilation from observed output. Surface material API, compatibility,
 dependency or performance decisions to the parent before committing to a design.
 
-Use docs/agents/rust-tools.md for diagnostics. Run ohmyrust doctor for
-toolchain or wrapper problems and ohmyrust audit --changed on local Rust edits
-when available. For build performance work, capture Cargo timings and inspect
-the report with cargo-faster or Oh My Rust. Keep checks focused on the task.
+Use mbx by default for every local Bevy Cargo invocation, including verification.
+Follow the activation and fallback instructions in docs/agents/rust-tools.md.
+Report any bypass.
+
+When available, run ohmyrust doctor for toolchain or wrapper problems and
+ohmyrust audit --changed on local Rust edits. For build performance work,
+capture Cargo timings and inspect the report with cargo-faster or Oh My Rust.
+Keep checks focused on the task.
 
 Run the relevant tests, formatting checks and Clippy for the affected targets.
 Report changed files, behavior, commands and results, including any unverified
