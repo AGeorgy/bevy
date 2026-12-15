@@ -275,7 +275,7 @@ pub enum MeshGradientError {
 /// counts. If those requirements exceed the renderer's bounded triangle budget,
 /// Bevy renders the finest supported topology and emits a rate-limited
 /// diagnostic.
-#[derive(Clone, Debug, PartialEq, Reflect)]
+#[derive(Debug, PartialEq, Reflect)]
 #[reflect(opaque)]
 #[reflect(Clone, PartialEq, Debug)]
 #[cfg_attr(
@@ -291,6 +291,24 @@ pub struct MeshGradient {
     color_space: InterpolationColorSpace,
     color_interpolation: MeshGradientColorInterpolation,
     geometry: MeshGradientGeometry,
+}
+
+impl Clone for MeshGradient {
+    fn clone(&self) -> Self {
+        Self {
+            points: self.points.clone(),
+            ..*self
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        // Reuse the point allocation when refreshing the render-world copy.
+        self.points.clone_from(&source.points);
+        *self = Self {
+            points: core::mem::take(&mut self.points),
+            ..*source
+        };
+    }
 }
 
 impl MeshGradient {
@@ -1029,6 +1047,27 @@ mod tests {
             InterpolationColorSpace::LinearRgba,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn clone_from_reuses_point_storage_across_grid_changes() {
+        let large = create_regular_mesh(4, 4);
+        let small = MeshGradient::new_with_geometry(
+            2,
+            3,
+            create_regular_grid(2, 3),
+            InterpolationColorSpace::Srgba,
+            MeshGradientGeometry::AllowFolds,
+        )
+        .unwrap()
+        .with_color_interpolation(MeshGradientColorInterpolation::Bicubic);
+        let mut cached = large.clone();
+        let storage = cached.points().as_ptr();
+        for source in [&small, &large] {
+            cached.clone_from(source);
+            assert_eq!(&cached, source);
+            assert_eq!(cached.points().as_ptr(), storage);
+        }
     }
 
     fn read_point_bits(mesh: &MeshGradient) -> Vec<[u32; 6]> {
