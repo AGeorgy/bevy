@@ -9,9 +9,8 @@
 //! vertices except in hue-based spaces, where each fragment evaluates the
 //! bilinear color field to preserve hue interpolation. **Bicubic** evaluates
 //! the smooth Catmull-Rom color surface per fragment.
-//! Every patch starts at 2x2 subdivisions. Adaptive refinement bounds
-//! both geometry error and, in vertex mode, the error from approximating the
-//! patch's bilinear color field.
+//! Adaptive refinement bounds both geometry error and, in vertex mode, the
+//! error from approximating the patch's bilinear color field.
 
 use bevy::{
     color::ColorToComponents,
@@ -33,6 +32,8 @@ const ACCENT: Color = Color::srgb(0.25, 0.72, 0.92);
 const DEFAULT_WIDTH: usize = 5;
 const DEFAULT_HEIGHT: usize = 4;
 const EDGE_DASHES: usize = 10;
+const CHANNEL_TRACK_WIDTH: f32 = 190.0;
+const CHANNEL_THUMB_SIZE: f32 = 12.0;
 
 #[derive(Resource)]
 struct EditorState {
@@ -626,6 +627,10 @@ fn action_button(label: &'static str, action: EditorAction) -> impl Scene {
     }
 }
 
+fn channel_thumb_left(value: f32) -> Val {
+    px((CHANNEL_TRACK_WIDTH - CHANNEL_THUMB_SIZE) * value)
+}
+
 fn channel_slider(index: usize, value: f32) -> impl Scene {
     let label = ["R", "G", "B", "A"][index];
     bsn! {
@@ -639,7 +644,7 @@ fn channel_slider(index: usize, value: f32) -> impl Scene {
             SliderValue(value)
             SliderRange::new(0.0, 1.0)
             Hovered::default()
-            Node { width: px(190), height: px(14), align_items: AlignItems::Center }
+            Node { width: px(CHANNEL_TRACK_WIDTH), height: px(14), align_items: AlignItems::Center }
             Children [
                 Node {
                     position_type: PositionType::Absolute,
@@ -652,9 +657,9 @@ fn channel_slider(index: usize, value: f32) -> impl Scene {
                 SliderThumb
                 Node {
                     position_type: PositionType::Absolute,
-                    left: percent(value * 100.0),
-                    width: px(12),
-                    height: px(12),
+                    left: channel_thumb_left(value),
+                    width: px(CHANNEL_THUMB_SIZE),
+                    height: px(CHANNEL_THUMB_SIZE),
                     border_radius: BorderRadius::MAX,
                 }
                 BackgroundColor(ACCENT)
@@ -1046,7 +1051,7 @@ fn sync_editor(
             if let Ok(thumb) = slider_visuals.get_mut(descendant) {
                 thumb
                     .map_unchanged(|node| &mut node.left)
-                    .set_if_neq(percent(desired * 100.0));
+                    .set_if_neq(channel_thumb_left(desired));
             }
         }
     }
@@ -1253,6 +1258,27 @@ mod tests {
             bevy::scene::ScenePlugin,
         ));
         app
+    }
+
+    #[test]
+    fn channel_thumb_stays_inside_the_track_on_spawn_and_update() {
+        let mut app = scene_app();
+        app.insert_resource(EditorState::new())
+            .add_systems(Update, sync_editor);
+        app.world_mut().spawn_scene(channel_slider(3, 1.0)).unwrap();
+        let mut thumbs = app.world_mut().query_filtered::<&Node, With<SliderThumb>>();
+        assert_eq!(thumbs.single(app.world()).unwrap().left, px(178));
+
+        for (alpha, left) in [(0.0, 0), (0.5, 89), (1.0, 178)] {
+            let mut state = app.world_mut().resource_mut::<EditorState>();
+            let index = state.selected;
+            state
+                .mesh
+                .try_set_color(index, Color::WHITE.with_alpha(alpha))
+                .unwrap();
+            app.update();
+            assert_eq!(thumbs.single(app.world()).unwrap().left, px(left));
+        }
     }
 
     fn create_editor_sync_app() -> App {
