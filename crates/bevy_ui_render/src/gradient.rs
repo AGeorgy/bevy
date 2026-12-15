@@ -388,13 +388,17 @@ pub(crate) struct MeshGradientSurfaceCache {
 
 impl MeshGradientSurfaceCache {
     fn get(&mut self, id: MeshGradientId, mesh: &MeshGradient) -> Arc<SurfaceBounds> {
-        if let Some((cached_mesh, bounds)) = self.entries.get(&id)
+        let cached = self.entries.get(&id);
+        if let Some((cached_mesh, bounds)) = cached
             && have_matching_surface_bounds_inputs(cached_mesh, mesh)
         {
             return Arc::clone(bounds);
         }
 
-        let bounds = Arc::new(SurfaceBounds::new(mesh));
+        let bounds = Arc::new(SurfaceBounds::from_mesh(
+            mesh,
+            cached.map(|(old, bounds)| (old, bounds.as_ref())),
+        ));
         self.entries.insert(id, (mesh.clone(), Arc::clone(&bounds)));
         bounds
     }
@@ -1123,6 +1127,28 @@ struct MeshGradientStyleUniform {
     metadata: UVec4,
 }
 
+impl MeshGradientStyleUniform {
+    fn point_count(&self) -> usize {
+        (self.metadata.x * self.metadata.y) as usize
+    }
+}
+
+impl MeshGradientPointsUniform {
+    // Both uniform arrays are tightly packed vec4s. Include the old extent on
+    // shrink so inactive slots stay zero even if a later grid grows again.
+    fn write_changes(&self, old: &Self, len: usize, mut write: impl FnMut(u64, &[u8])) {
+        if old.positions[..len] != self.positions[..len] {
+            write(0, cast_slice(&self.positions[..len]));
+        }
+        if old.colors[..len] != self.colors[..len] {
+            write(
+                size_of_val(&self.positions) as u64,
+                cast_slice(&self.colors[..len]),
+            );
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, ShaderType)]
 struct MeshGradientClipUniform {
     metadata: UVec4,
@@ -1188,10 +1214,19 @@ impl MeshGradientBindingCache {
         if let Some(entry) = self.entries.get_mut(&id)
             && entry.clip.is_some() == clip_value.is_some()
         {
-            if entry.points.get() != &points_value {
-                entry.points.set(points_value);
-                entry.points.write_buffer(render_device, render_queue);
-            }
+            let len = entry
+                .style
+                .get()
+                .point_count()
+                .max(style_value.point_count());
+            let buffer = entry
+                .points
+                .buffer()
+                .expect("cached point buffer was initialized");
+            points_value.write_changes(entry.points.get(), len, |offset, bytes| {
+                render_queue.write_buffer(buffer, offset, bytes);
+            });
+            entry.points.set(points_value);
             if entry.style.get() != &style_value {
                 entry.style.set(style_value);
                 entry.style.write_buffer(render_device, render_queue);
@@ -2168,6 +2203,48 @@ mod tests {
                 assert_ne!(short_points.colors[..4], long_points.colors[..4]);
             }
         }
+    }
+
+    #[test]
+    fn partial_uploads_match_full_uniform_encoding_across_edits_and_resizes() {
+        let encode = |points: &MeshGradientPointsUniform| {
+            let mut encoded = encase::UniformBuffer::new(Vec::new());
+            encoded.write(points).unwrap();
+            encoded.into_inner()
+        };
+        let mut mesh = create_full_capacity_mesh();
+        let mut old = build_mesh_gradient_points_uniform(&mesh);
+        let mut bytes = encode(&old);
+        let mut old_len = mesh.points().len();
+        let mut upload = |mesh: &MeshGradient| {
+            let new = build_mesh_gradient_points_uniform(mesh);
+            let mut written = 0;
+            let len = mesh.points().len();
+            new.write_changes(&old, old_len.max(len), |offset, data| {
+                let start = offset as usize;
+                bytes[start..start + data.len()].copy_from_slice(data);
+                written += data.len();
+            });
+            assert_eq!(bytes, encode(&new));
+            old = new;
+            old_len = len;
+            written
+        };
+        assert_eq!(upload(&mesh), 0);
+        mesh.try_replace_grid(
+            2,
+            2,
+            [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE]
+                .map(|p| MeshGradientPoint::new(p, Color::WHITE))
+                .into(),
+        )
+        .unwrap();
+        upload(&mesh);
+        mesh.try_set_position(0, Vec2::splat(0.01)).unwrap();
+        assert_eq!(upload(&mesh), 64);
+        mesh.try_set_color(1, Color::BLACK).unwrap();
+        assert_eq!(upload(&mesh), 64);
+        upload(&create_full_capacity_mesh());
     }
 
     #[test]
