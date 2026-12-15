@@ -23,7 +23,7 @@ const GEOMETRY_LIMIT: f64 = 4.0;
 /// A roughly 1/32 step is small enough to hide triangle diagonals while
 /// avoiding the fragment cost of bicubic color evaluation.
 const COLOR_LIMIT: f64 = 0.032;
-const MIN_SUBDIVISIONS: usize = 2;
+const BASE_SUBDIVISIONS: usize = 2;
 const MAX_TRIANGLES: usize = 131_072;
 const MAX_SUBDIVISIONS: usize = 64;
 const DEMOTION_FRAMES: u8 = 8;
@@ -106,6 +106,7 @@ struct Refinement {
 }
 
 impl TopologyKey {
+    #[cfg(test)]
     fn new_uniform(width: usize, height: usize, subdivisions: usize) -> Self {
         let factors = core::iter::repeat_n(
             Self::pack_subdivisions(subdivisions, subdivisions),
@@ -387,6 +388,25 @@ impl QualityState {
             .as_mut()
             .filter(|key| key.width == bounds.width && key.height == bounds.height)
         {
+            // Restore the normal minimum immediately when an edit or resize
+            // makes a previously affine patch need interior samples.
+            if !unchanged {
+                let mut raised = false;
+                for (factor, patch) in previous.factors.iter_mut().zip(&bounds.patches) {
+                    let u = usize::from(*factor & 0xff);
+                    let v = usize::from(*factor >> 8);
+                    if (u == 1 || v == 1) && !patch.can_use_single_cell() {
+                        *factor = TopologyKey::pack_subdivisions(
+                            u.max(BASE_SUBDIVISIONS),
+                            v.max(BASE_SUBDIVISIONS),
+                        );
+                        raised = true;
+                    }
+                }
+                if raised && previous.count_triangles() > MAX_TRIANGLES {
+                    *previous = bounds.minimum_topology();
+                }
+            }
             let previous_error = self
                 .cached_error
                 .unwrap_or_else(|| bounds.estimate_error_bound(previous));
@@ -400,9 +420,14 @@ impl QualityState {
                 };
                 self.below_half = 0;
                 self.cached_demotion = None;
-            } else if previous.factors.iter().all(|&factor| {
-                factor == TopologyKey::pack_subdivisions(MIN_SUBDIVISIONS, MIN_SUBDIVISIONS)
-            }) {
+            } else if (unchanged && self.cached_demotion.is_none())
+                || (!unchanged
+                    && previous
+                        .factors
+                        .iter()
+                        .zip(&bounds.patches)
+                        .all(|(&factor, patch)| factor == patch.minimum_factor()))
+            {
                 // No coarser candidate exists. Promotion above still checks every new input.
                 self.below_half = 0;
                 self.cached_demotion = None;
@@ -411,8 +436,7 @@ impl QualityState {
                 let (candidate, candidate_error) = match self.cached_demotion.take() {
                     Some(cached) if unchanged => cached,
                     cached => {
-                        let minimum =
-                            TopologyKey::new_uniform(bounds.width, bounds.height, MIN_SUBDIVISIONS);
+                        let minimum = bounds.minimum_topology();
                         let candidate = bounds.refine(minimum, 0.5, Some(previous));
                         let error = bounds.estimate_error_bound(&candidate);
                         if cached.as_ref().map(|(previous, _)| previous) != Some(&candidate) {
@@ -439,7 +463,7 @@ impl QualityState {
                 }
             }
         } else {
-            let minimum = TopologyKey::new_uniform(bounds.width, bounds.height, MIN_SUBDIVISIONS);
+            let minimum = bounds.minimum_topology();
             let chosen = bounds.refine(minimum, 1.0, None);
             error = bounds.estimate_error_bound(&chosen);
             self.key = Some(chosen);
@@ -760,14 +784,55 @@ impl SurfaceBounds {
     }
 }
 
-impl ScreenBounds {
-    fn estimate_patch_color_error(&self, patch: ScreenPatchBounds, columns: f64, rows: f64) -> f64 {
-        // Once either cell axis is at most one physical pixel, further color
-        // subdivision cannot produce a resolvable improvement along both axes.
-        if patch.extent.x / columns <= 1.0 || patch.extent.y / rows <= 1.0 {
-            return 0.0;
+impl ScreenPatchBounds {
+    fn can_use_single_cell(&self) -> bool {
+        // Only skip the interior samples for effectively affine geometry
+        // and color. The mixed color term is zero for fragment shading.
+        self.color_uv <= 1e-5 && self.base_error(1, 1).geometry <= 0.001
+    }
+
+    fn minimum_factor(&self) -> u16 {
+        if self.can_use_single_cell() {
+            TopologyKey::pack_subdivisions(1, 1)
+        } else {
+            TopologyKey::pack_subdivisions(BASE_SUBDIVISIONS, BASE_SUBDIVISIONS)
         }
-        multiply_round_up(patch.color_uv, 0.25 / (columns * rows))
+    }
+
+    fn cell_shape_error(&self, columns: usize, rows: usize) -> f64 {
+        (self.extent.x / columns as f64 - self.extent.y / rows as f64).abs()
+    }
+
+    fn base_error(&self, columns: usize, rows: usize) -> ErrorBound {
+        let columns = columns as f64;
+        let rows = rows as f64;
+        let uu = multiply_round_up(self.uu, 0.125 / (columns * columns));
+        let uv = multiply_round_up(self.uv, 0.25 / (columns * rows));
+        let vv = multiply_round_up(self.vv, 0.125 / (rows * rows));
+        // A subpixel cell axis makes further color refinement unresolvable.
+        let color = if self.extent.x / columns <= 1.0 || self.extent.y / rows <= 1.0 {
+            0.0
+        } else {
+            multiply_round_up(self.color_uv, 0.25 / (columns * rows))
+        };
+        ErrorBound {
+            geometry: add_round_up(add_round_up(uu, uv), vv),
+            color,
+        }
+    }
+}
+
+impl ScreenBounds {
+    fn minimum_topology(&self) -> TopologyKey {
+        TopologyKey {
+            width: self.width,
+            height: self.height,
+            factors: self
+                .patches
+                .iter()
+                .map(ScreenPatchBounds::minimum_factor)
+                .collect(),
+        }
     }
 
     fn estimate_base_patch_error(
@@ -776,16 +841,10 @@ impl ScreenBounds {
         row: usize,
         topology: &TopologyKey,
     ) -> ErrorBound {
-        let patch = self.patches[row * (self.width - 1) + column];
-        let columns = topology.u_subdivisions(column, row) as f64;
-        let rows = topology.v_subdivisions(column, row) as f64;
-        let uu = multiply_round_up(patch.uu, 0.125 / (columns * columns));
-        let uv = multiply_round_up(patch.uv, 0.25 / (columns * rows));
-        let vv = multiply_round_up(patch.vv, 0.125 / (rows * rows));
-        ErrorBound {
-            geometry: add_round_up(add_round_up(uu, uv), vv),
-            color: self.estimate_patch_color_error(patch, columns, rows),
-        }
+        self.patches[topology.compute_patch_index(column, row)].base_error(
+            topology.u_subdivisions(column, row),
+            topology.v_subdivisions(column, row),
+        )
     }
 
     fn estimate_patch_error(
@@ -869,9 +928,10 @@ impl ScreenBounds {
                 bound.color = bound.color.max(patch_error.color);
                 sum += severity;
                 let patch = self.patches[row * (self.width - 1) + column];
-                let cell_width = patch.extent.x / topology.u_subdivisions(column, row) as f64;
-                let cell_height = patch.extent.y / topology.v_subdivisions(column, row) as f64;
-                shape += (cell_width - cell_height).abs();
+                shape += patch.cell_shape_error(
+                    topology.u_subdivisions(column, row),
+                    topology.v_subdivisions(column, row),
+                );
             }
         }
         ErrorScore {
@@ -902,7 +962,7 @@ impl ScreenBounds {
 
         // A capped patch can dominate both scores. Break ties with the total
         // error so other patches can recover subdivisions after an edit.
-        let minimum = TopologyKey::new_uniform(self.width, self.height, MIN_SUBDIVISIONS);
+        let minimum = self.minimum_topology();
         let fresh = self.refine(minimum, 1.0, None);
         let fresh_score = self.compute_error_score(&fresh);
         let retained = self.compute_error_score(previous);
@@ -934,8 +994,7 @@ impl ScreenBounds {
 
             // A capped patch still contributes to the reported error. It must
             // not prevent other patches from using the remaining budget.
-            if topology.count_triangles() + 2 * MIN_SUBDIVISIONS * MIN_SUBDIVISIONS > MAX_TRIANGLES
-            {
+            if topology.count_triangles() + 2 > MAX_TRIANGLES {
                 return topology;
             }
             let mut next = None;
@@ -995,7 +1054,60 @@ impl ScreenBounds {
         self.find_best_refinement(topology, candidates, cap, Self::compute_error_score)
     }
 
+    // Before edge snapping, each patch's error depends only on its own factors.
+    // Stage the factors so the global pass can start from the original grid if
+    // a hard limit forces patches to compete for the triangle budget.
     fn refine_base(
+        &self,
+        mut topology: TopologyKey,
+        fraction: f64,
+        cap: Option<&TopologyKey>,
+    ) -> TopologyKey {
+        const MAX_PATCHES: usize = (bevy_ui::MAX_MESH_GRADIENT_DIMENSION - 1).pow(2);
+        let mut factors = [0; MAX_PATCHES];
+        let mut triangles = 0;
+        for (index, patch) in self.patches.iter().enumerate() {
+            let column = index % (self.width - 1);
+            let row = index / (self.width - 1);
+            let mut u = topology.u_subdivisions(column, row);
+            let mut v = topology.v_subdivisions(column, row);
+            let (max_u, max_v) = cap.map_or((MAX_SUBDIVISIONS, MAX_SUBDIVISIONS), |limit| {
+                (
+                    limit.u_subdivisions(column, row),
+                    limit.v_subdivisions(column, row),
+                )
+            });
+            while !patch.base_error(u, v).meets_tolerance(fraction) {
+                let score = |u, v| {
+                    (
+                        patch.base_error(u, v).compute_severity(),
+                        patch.cell_shape_error(u, v),
+                    )
+                };
+                if u < max_u && (v == max_v || score(2 * u, v) <= score(u, 2 * v)) {
+                    u *= 2;
+                } else if v < max_v {
+                    v *= 2;
+                } else if cap.is_some() {
+                    // A demotion cannot exceed the previous grid.
+                    break;
+                } else {
+                    return self.refine_base_globally(topology, fraction, cap);
+                }
+            }
+            triangles += 2 * u * v;
+            if triangles > MAX_TRIANGLES {
+                return self.refine_base_globally(topology, fraction, cap);
+            }
+            factors[index] = TopologyKey::pack_subdivisions(u, v);
+        }
+        topology
+            .factors
+            .copy_from_slice(&factors[..self.patches.len()]);
+        topology
+    }
+
+    fn refine_base_globally(
         &self,
         mut topology: TopologyKey,
         fraction: f64,
@@ -1448,7 +1560,7 @@ mod tests {
                 .update(&affine, create_screen_axes(4096.0))
                 .key
                 .find_maximum_subdivisions(),
-            MIN_SUBDIVISIONS
+            1
         );
         let curved = create_surface_bounds(&create_test_mesh(
             3,
@@ -1462,6 +1574,50 @@ mod tests {
         assert!(small.find_maximum_subdivisions() > 1);
         assert!(large.key.count_triangles() > small.count_triangles());
         assert!(large.error.meets_tolerance(1.0));
+    }
+
+    #[test]
+    fn single_cell_restores_detail_on_edits_and_waits_to_coarsen() {
+        let flat = create_surface_bounds(&create_checkerboard_mesh(
+            0.0,
+            InterpolationColorSpace::LinearRgba,
+            MeshGradientColorInterpolation::Vertex,
+        ));
+        let mixed = create_surface_bounds(&create_checkerboard_mesh(
+            0.001,
+            InterpolationColorSpace::LinearRgba,
+            MeshGradientColorInterpolation::Vertex,
+        ));
+        let axes = create_screen_axes(512.0);
+        let mut state = QualityState::default();
+        assert_eq!(state.update(&flat, axes).key.count_triangles(), 2);
+        // Even a mixed term below the ordinary error limit needs the 2×2 baseline.
+        assert_eq!(state.update(&mixed, axes).key.count_triangles(), 8);
+        for _ in 1..DEMOTION_FRAMES {
+            assert_eq!(state.update(&flat, axes).key.count_triangles(), 8);
+        }
+        assert_eq!(state.update(&flat, axes).key.count_triangles(), 2);
+    }
+
+    #[test]
+    fn single_cell_rechecks_curvature_after_resize() {
+        let mesh = create_test_mesh(3, 0.00001, 0.0, InterpolationColorSpace::LinearRgba);
+        let bounds = create_surface_bounds(&mesh);
+        let mut state = QualityState::default();
+        assert_eq!(
+            state
+                .update(&bounds, create_screen_axes(1.0))
+                .key
+                .count_triangles(),
+            8
+        );
+        assert_eq!(
+            state
+                .update(&bounds, create_screen_axes(4096.0))
+                .key
+                .count_triangles(),
+            32
+        );
     }
 
     #[test]
@@ -1484,7 +1640,7 @@ mod tests {
 
             let mut subpixel_state = QualityState::default();
             let subpixel = subpixel_state.update(&vivid, create_screen_axes(1.0));
-            assert_eq!(subpixel.key.find_maximum_subdivisions(), MIN_SUBDIVISIONS);
+            assert_eq!(subpixel.key.find_maximum_subdivisions(), BASE_SUBDIVISIONS);
 
             let quiet = create_surface_bounds(&create_checkerboard_mesh(
                 0.001,
@@ -1496,7 +1652,7 @@ mod tests {
                     .update(&quiet, create_screen_axes(512.0))
                     .key
                     .find_maximum_subdivisions(),
-                MIN_SUBDIVISIONS
+                BASE_SUBDIVISIONS
             );
 
             let bicubic = create_surface_bounds(&create_checkerboard_mesh(
@@ -1509,7 +1665,7 @@ mod tests {
                     .update(&bicubic, create_screen_axes(512.0))
                     .key
                     .find_maximum_subdivisions(),
-                MIN_SUBDIVISIONS
+                1
             );
         }
     }
@@ -1538,7 +1694,7 @@ mod tests {
             let mut after_state = QualityState::default();
             let after = after_state.update(&after, create_screen_axes(4096.0));
             assert_eq!(before.key, after.key);
-            assert_eq!(after.key.find_maximum_subdivisions(), MIN_SUBDIVISIONS);
+            assert_eq!(after.key.find_maximum_subdivisions(), 1);
             assert_eq!(after.error.color, 0.0);
         }
     }
@@ -1618,7 +1774,7 @@ mod tests {
                 .update(&flat, create_screen_axes(256.0))
                 .key
                 .find_maximum_subdivisions(),
-            MIN_SUBDIVISIONS
+            1
         );
     }
 
@@ -1636,7 +1792,7 @@ mod tests {
             .update(&curved, create_screen_axes(4096.0))
             .key
             .clone();
-        let minimum = TopologyKey::new_uniform(3, 3, MIN_SUBDIVISIONS);
+        let minimum = TopologyKey::new_uniform(3, 3, 1);
         assert!(high.count_triangles() > minimum.count_triangles());
 
         // Rebuilding bounds and resizing invalidate the numerical cache each
@@ -1768,7 +1924,7 @@ mod tests {
             &mut cached,
             &mut rebuilt,
         );
-        assert_eq!(demoted.find_maximum_subdivisions(), MIN_SUBDIVISIONS);
+        assert_eq!(demoted.find_maximum_subdivisions(), BASE_SUBDIVISIONS);
 
         let cap = create_test_mesh(16, 0.005, 1.0, InterpolationColorSpace::LinearRgba);
         let (_, capped_error, report_cap) =
@@ -1852,6 +2008,53 @@ mod tests {
         let mut alpha_state = QualityState::default();
         let alpha = alpha_state.update(&create_surface_bounds(&grid), create_screen_axes(1.0));
         assert_eq!(alpha.key, quiet.key);
+    }
+
+    #[test]
+    fn local_refinement_respects_anisotropic_demotion_limits() {
+        let patch = ScreenPatchBounds {
+            extent: DVec2::splat(512.0),
+            color_uv: 2.0,
+            ..Default::default()
+        };
+        let screen = ScreenBounds {
+            width: 3,
+            height: 2,
+            patches: [patch, patch].into_iter().collect(),
+        };
+        let minimum = TopologyKey::new_uniform(3, 2, BASE_SUBDIVISIONS);
+        let mut cap = minimum.clone();
+        // The first patch cannot reach half tolerance. The second can refine
+        // along its vertical axis even when its horizontal axis is capped.
+        cap.factors[0] = TopologyKey::pack_subdivisions(4, 4);
+        cap.factors[1] = TopologyKey::pack_subdivisions(2, 32);
+        let chosen = screen.refine_base(minimum, 0.5, Some(&cap));
+        assert_eq!(chosen.factors[0], TopologyKey::pack_subdivisions(4, 4));
+        assert_eq!(chosen.factors[1], TopologyKey::pack_subdivisions(2, 16));
+    }
+
+    #[test]
+    fn budget_fallback_restarts_from_the_original_topology() {
+        // Sixteen fully refined patches fit exactly. A seventeenth requires
+        // the global pass to distribute the budget across the whole grid.
+        let mut screen = ScreenBounds {
+            width: 6,
+            height: 5,
+            ..Default::default()
+        };
+        screen.patches.resize(
+            20,
+            ScreenPatchBounds {
+                extent: DVec2::splat(512.0),
+                color_uv: 512.0,
+                ..Default::default()
+            },
+        );
+        let initial = TopologyKey::new_uniform(6, 5, BASE_SUBDIVISIONS);
+        let expected = screen.refine_base_globally(initial.clone(), 1.0, None);
+        let chosen = screen.refine_base(initial, 1.0, None);
+        assert_eq!(chosen, expected);
+        assert!(chosen.count_triangles() <= MAX_TRIANGLES);
     }
 
     #[test]
@@ -1989,7 +2192,7 @@ mod tests {
             create_screen_axes(512.0),
         );
         assert_eq!(changed.key.width, 16);
-        assert_eq!(changed.key.find_maximum_subdivisions(), MIN_SUBDIVISIONS);
+        assert_eq!(changed.key.find_maximum_subdivisions(), 1);
     }
 
     #[test]
@@ -2062,9 +2265,9 @@ mod tests {
         let selection = selection_state.update(&bounds, create_screen_axes(1024.0));
 
         assert_eq!(selection.key.u_subdivisions(0, 0), 8);
-        assert_eq!(selection.key.u_subdivisions(1, 0), MIN_SUBDIVISIONS);
-        assert_eq!(selection.key.v_subdivisions(0, 0), MIN_SUBDIVISIONS);
-        assert_eq!(selection.key.count_triangles(), 40);
+        assert_eq!(selection.key.u_subdivisions(1, 0), 1);
+        assert_eq!(selection.key.v_subdivisions(0, 0), BASE_SUBDIVISIONS);
+        assert_eq!(selection.key.count_triangles(), 34);
         assert_eq!(TopologyKey::new_uniform(3, 2, 8).count_triangles(), 256);
         assert!(selection.error.meets_tolerance(1.0));
     }
@@ -2074,6 +2277,18 @@ mod tests {
         let mut key = TopologyKey::new_uniform(3, 3, 1);
         key.factors[0] = TopologyKey::pack_subdivisions(4, 4);
         let topology = ParameterTopology::new(&key);
+        // A snapped edge never evaluates beyond the final chord, even
+        // when the coarse neighbor consists of a single cell.
+        for vertex in &topology.vertices {
+            let (_, uv, subdivisions, snapped) = vertex.unpack();
+            for axis in 0..2 {
+                if snapped[axis] < subdivisions[axis] {
+                    let segments = snapped[axis] as f32;
+                    let end = (uv[axis] * segments).floor() + 1.0;
+                    assert!(end <= segments);
+                }
+            }
+        }
         let fine_right: Vec<_> = topology
             .vertices
             .iter()

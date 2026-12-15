@@ -23,8 +23,8 @@ pub const MAX_MESH_GRADIENT_DIMENSION: usize = 16;
 
 // Patch corner controls contain every source component. The GPU's two boundary
 // extrapolations magnify it by at most 3 * 3, and each Catmull-Rom weighted sum
-// has an absolute weight sum below 2 for 0 <= t <= 1.5. Snapping can evaluate
-// t = 1.5 at a zero-weight endpoint because its coarsest subdivision count is 2.
+// has an absolute weight sum below 2 for 0 <= t <= 1. Edge snapping only
+// samples interior vertices, so both chord endpoints stay in that interval.
 // Thus each surface evaluation is bounded by 36 times the source magnitude.
 // Reserving a factor of 128 also covers a difference of two evaluated endpoints
 // in a snapped mix, with room for f32 rounding. Validate both color modes so
@@ -272,7 +272,8 @@ pub enum MeshGradientError {
 ///
 /// The CPU selects and caches this parameter-space triangle topology. The
 /// vertex shader evaluates surface positions and, in the default mode, colors
-/// from the control points. Every patch starts with a 2x2 subdivision baseline.
+/// from the control points. Patches start with 2×2 subdivisions unless a
+/// single cell suffices for both geometry and vertex color interpolation.
 /// The default vertex-color path selectively refines patches whose bilinear
 /// color field would reveal the triangle split, while cells that are already
 /// subpixel stop refining. Adaptive tessellation allows up to four physical
