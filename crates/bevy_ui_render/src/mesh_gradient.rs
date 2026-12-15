@@ -561,6 +561,11 @@ pub(crate) struct SurfaceBounds {
     patches: Box<[PatchBounds]>,
 }
 
+pub(super) fn uses_vertex_colors(mesh: &MeshGradient) -> bool {
+    mesh.color_interpolation() == MeshGradientColorInterpolation::Vertex
+        && !mesh.color_space().is_hue_based()
+}
+
 impl SurfaceBounds {
     #[cfg(test)]
     pub fn new(mesh: &MeshGradient) -> Self {
@@ -574,10 +579,7 @@ impl SurfaceBounds {
             .iter()
             .map(|point| point.position.as_dvec2().to_array())
             .collect();
-        let colors: Option<SmallVec<[[f64; 4]; 16]>> = (mesh.color_interpolation()
-            == MeshGradientColorInterpolation::Vertex
-            && !mesh.color_space().is_hue_based())
-        .then(|| {
+        let colors: Option<SmallVec<[[f64; 4]; 16]>> = uses_vertex_colors(mesh).then(|| {
             mesh.points()
                 .iter()
                 .map(|point| mesh.color_space().to_components(point.color).map(f64::from))

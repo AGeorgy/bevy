@@ -483,7 +483,7 @@ pub enum Gradient {
 }
 
 impl Gradient {
-    /// Returns true if the gradient has no stops.
+    /// Returns true if the gradient has no stops and is not a mesh gradient.
     pub const fn is_empty(&self) -> bool {
         match self {
             Gradient::Linear(gradient) => gradient.stops.is_empty(),

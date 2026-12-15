@@ -15,6 +15,7 @@
 
 use bevy::{
     color::ColorToComponents,
+    ecs::spawn::SpawnWith,
     math::ops,
     picking::hover::Hovered,
     prelude::*,
@@ -95,7 +96,15 @@ impl EditorState {
         self.status = "Reset positions and colors".into();
     }
 
+    fn can_animate(&self) -> bool {
+        self.mesh.width() > 2 && self.mesh.height() > 2
+    }
+
     fn toggle_animation(&mut self) {
+        if !self.can_animate() {
+            self.status = "Animation needs an interior point".into();
+            return;
+        }
         self.animate = !self.animate;
         self.rest = self.mesh.points().to_vec();
         self.elapsed = 0.0;
@@ -391,7 +400,6 @@ fn spawn_preview(parent: &mut ChildSpawnerCommands, state: &EditorState, kind: P
         PreviewKind::Background => state.show_background,
         PreviewKind::Border => state.show_border,
     };
-    let gradient: Gradient = state.mesh.clone().into();
     let mut entity = parent.spawn((
         kind,
         Node {
@@ -405,11 +413,11 @@ fn spawn_preview(parent: &mut ChildSpawnerCommands, state: &EditorState, kind: P
         },
         BackgroundColor(Color::srgb(0.055, 0.065, 0.09)),
         BackgroundGradient(match kind {
-            PreviewKind::Background if show => vec![gradient.clone()],
+            PreviewKind::Background if show => vec![state.mesh.clone().into()],
             _ => vec![],
         }),
         BorderGradient(match kind {
-            PreviewKind::Border if show => vec![gradient],
+            PreviewKind::Border if show => vec![state.mesh.clone().into()],
             _ => vec![],
         }),
     ));
@@ -489,6 +497,7 @@ fn create_control_point_handle(
 fn spawn_inspector(parent: &mut ChildSpawnerCommands, state: &EditorState) {
     let selected = state.mesh.points()[state.selected];
     let rgba = selected.color.to_srgba().to_f32_array();
+    let can_animate = state.can_animate();
 
     parent.spawn((
         Node {
@@ -512,13 +521,17 @@ fn spawn_inspector(parent: &mut ChildSpawnerCommands, state: &EditorState) {
             ),
             (
                 create_button_row(),
-                children![
-                    create_action_button("Reset", EditorAction::Reset),
-                    create_action_button(
-                        if state.animate { "Pause" } else { "Animate" },
-                        EditorAction::ToggleAnimation,
-                    ),
-                ]
+                Children::spawn(SpawnWith(move |row: &mut ChildSpawner| {
+                    row.spawn(create_action_button("Reset", EditorAction::Reset));
+                    if can_animate {
+                        row.spawn(create_action_button(
+                            "Animate",
+                            EditorAction::ToggleAnimation,
+                        ));
+                    } else {
+                        row.spawn(create_section_label("No interior points"));
+                    }
+                }))
             ),
         ],
     ));
@@ -1185,6 +1198,17 @@ fn style_buttons(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn animation_requires_an_interior_point() {
+        let mut state = EditorState::new();
+        state.replace_grid(2, 2);
+        state.toggle_animation();
+        assert!(!state.animate);
+        state.replace_grid(3, 3);
+        state.toggle_animation();
+        assert!(state.animate);
+    }
 
     #[test]
     fn point_input_respects_canvas_scale_borders_and_grid_replacement() {

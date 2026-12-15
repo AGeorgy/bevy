@@ -7,8 +7,8 @@ use core::{
 use super::shader_flags::BORDER_ALL;
 use crate::clipping::clip_polygon;
 use crate::mesh_gradient::{
-    compute_physical_axes, ParameterTopology, ParameterVertex, QualityState, SurfaceBounds,
-    TopologyKey,
+    compute_physical_axes, uses_vertex_colors, ParameterTopology, ParameterVertex, QualityState,
+    SurfaceBounds, TopologyKey,
 };
 use crate::*;
 use bevy_asset::*;
@@ -409,10 +409,6 @@ impl MeshGradientSurfaceCache {
 }
 
 fn have_matching_surface_bounds_inputs(left: &MeshGradient, right: &MeshGradient) -> bool {
-    let uses_vertex_colors = |mesh: &MeshGradient| {
-        mesh.color_interpolation() == MeshGradientColorInterpolation::Vertex
-            && !mesh.color_space().is_hue_based()
-    };
     let compare_colors = uses_vertex_colors(left);
     if left.dimensions() != right.dimensions()
         || compare_colors != uses_vertex_colors(right)
@@ -1485,8 +1481,12 @@ fn build_mesh_gradient_style_uniform(
         return Err(MeshUniformError::TooManyClips(clip_rects.len()));
     }
     if clip_rects.iter().any(|clip| {
-        !clip.rect.min.is_finite()
-            || !clip.rect.max.is_finite()
+        let valid_axis = |min: f32, max: f32| {
+            (min.is_finite() && max.is_finite())
+                || (min == f32::NEG_INFINITY && max == f32::INFINITY)
+        };
+        !valid_axis(clip.rect.min.x, clip.rect.max.x)
+            || !valid_axis(clip.rect.min.y, clip.rect.max.y)
             || !clip.world_to_clip_local.is_finite()
     }) {
         return Err(MeshUniformError::Invalid);
@@ -1497,7 +1497,9 @@ fn build_mesh_gradient_style_uniform(
         let mut clip_transform_x = [Vec4::ZERO; MAX_MESH_GRADIENT_CLIPS];
         let mut clip_transform_y = [Vec4::ZERO; MAX_MESH_GRADIENT_CLIPS];
         for (index, clip) in clip_rects.iter().enumerate() {
-            uniform_clip_rects[index] = Vec4::from((clip.rect.min, clip.rect.max));
+            // Visible axes use infinite bounds in layout. Keep the shader inputs finite.
+            uniform_clip_rects[index] =
+                Vec4::from((clip.rect.min, clip.rect.max)).clamp(Vec4::MIN, Vec4::MAX);
             let transform = Mat3::from(clip.world_to_clip_local);
             clip_transform_x[index] = transform.row(0).extend(0.0);
             clip_transform_y[index] = transform.row(1).extend(0.0);
@@ -2464,6 +2466,34 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn single_axis_clips_preserve_the_visible_axis() {
+        use bevy_ui::Overflow;
+        let mesh = create_full_capacity_mesh();
+        let node = ComputedNode {
+            size: Vec2::new(80., 60.),
+            inverse_scale_factor: 1.,
+            ..default()
+        };
+        for (overflow, expected) in [
+            (Overflow::clip_x(), Vec4::new(-40., f32::MIN, 40., f32::MAX)),
+            (
+                Overflow::scroll_y(),
+                Vec4::new(f32::MIN, -30., f32::MAX, 30.),
+            ),
+        ] {
+            let rect = node.resolve_clip_rect(overflow, default());
+            let mut clip = CalculatedClip::default();
+            clip.push_rect(rect, Affine2::IDENTITY);
+            let mut gradient = create_extracted_gradient(Some(clip));
+            for kind in [NodeType::Rect, NodeType::Border(BORDER_ALL)] {
+                gradient.node_type = kind;
+                let (_, clip) = build_mesh_gradient_style_uniform(&gradient, &mesh).unwrap();
+                assert_eq!(clip.unwrap().clip_rects[0], expected);
             }
         }
     }

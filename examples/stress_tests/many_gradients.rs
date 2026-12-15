@@ -323,25 +323,25 @@ fn collect_benchmark(
     mut exit: MessageWriter<AppExit>,
 ) {
     samples.frame += 1;
-    if samples.frame <= BENCHMARK_WARMUP_FRAMES {
-        return;
-    }
-    samples.total_ms.push(time.delta_secs_f64() * 1_000.0);
-    let update_cpu_ms = samples.last_update_cpu_ms;
-    samples.update_cpu_ms.push(update_cpu_ms);
     let samples = &mut *samples;
+    let recording = samples.frame > BENCHMARK_WARMUP_FRAMES;
     collect_ui_sample(
         &diagnostics,
         &UI_CPU_TIME,
         &mut samples.last_ui_cpu_measurement,
-        &mut samples.ui_cpu_ms,
+        recording.then_some(&mut samples.ui_cpu_ms),
     );
     collect_ui_sample(
         &diagnostics,
         &UI_GPU_TIME,
         &mut samples.last_ui_gpu_measurement,
-        &mut samples.ui_gpu_ms,
+        recording.then_some(&mut samples.ui_gpu_ms),
     );
+    if !recording {
+        return;
+    }
+    samples.total_ms.push(time.delta_secs_f64() * 1_000.0);
+    samples.update_cpu_ms.push(samples.last_update_cpu_ms);
     if samples.total_ms.len() < BENCHMARK_SAMPLE_FRAMES {
         return;
     }
@@ -375,7 +375,7 @@ fn collect_ui_sample(
     diagnostics: &DiagnosticsStore,
     path: &DiagnosticPath,
     last_measurement: &mut Option<Instant>,
-    samples: &mut Vec<f64>,
+    samples: Option<&mut Vec<f64>>,
 ) {
     let Some(measurement) = diagnostics
         .get(path)
@@ -388,7 +388,9 @@ fn collect_ui_sample(
         return;
     }
     *last_measurement = Some(measurement.time);
-    samples.push(measurement.value);
+    if let Some(samples) = samples {
+        samples.push(measurement.value);
+    }
 }
 
 fn compute_latency_percentiles(samples: &mut [f64]) -> (f64, f64) {
@@ -396,10 +398,9 @@ fn compute_latency_percentiles(samples: &mut [f64]) -> (f64, f64) {
         return (f64::NAN, f64::NAN);
     }
     samples.sort_unstable_by(f64::total_cmp);
-    (
-        samples[samples.len() / 2],
-        samples[samples.len() * 95 / 100],
-    )
+    let n = samples.len();
+    let median = samples[(n - 1) / 2].midpoint(samples[n / 2]);
+    (median, samples[(n * 95).div_ceil(100) - 1])
 }
 
 #[cfg(test)]
@@ -407,6 +408,13 @@ mod tests {
     use super::*;
     use bevy::diagnostic::{Diagnostic, DiagnosticMeasurement};
     use core::time::Duration;
+
+    #[test]
+    fn latency_uses_middle_pair_and_nearest_rank() {
+        let mut samples: Vec<_> = (1..=1000).rev().map(f64::from).collect();
+        assert_eq!(compute_latency_percentiles(&mut samples), (500.5, 950.0));
+        assert_eq!(compute_latency_percentiles(&mut [3., 1., 2.]), (2., 3.));
+    }
 
     fn add_measurement(app: &mut App, path: DiagnosticPath, time: Instant, value: f64) {
         let mut diagnostics = app.world_mut().resource_mut::<DiagnosticsStore>();
@@ -453,7 +461,7 @@ mod tests {
         let samples = app.world().resource::<BenchmarkSamples>();
         assert_eq!(samples.total_ms.len(), 2);
         assert_eq!(samples.update_cpu_ms, [2.0, 2.0]);
-        assert_eq!(samples.ui_cpu_ms, [1.0]);
+        assert!(samples.ui_cpu_ms.is_empty());
         assert!(samples.ui_gpu_ms.is_empty());
 
         let second_time = first_time + Duration::from_millis(1);
@@ -465,14 +473,14 @@ mod tests {
         let samples = app.world().resource::<BenchmarkSamples>();
         assert_eq!(samples.total_ms.len(), 4);
         assert_eq!(samples.update_cpu_ms, [2.0, 2.0, 2.0, 2.0]);
-        assert_eq!(samples.ui_cpu_ms, [1.0, 1.0]);
+        assert_eq!(samples.ui_cpu_ms, [1.0]);
         assert_eq!(samples.ui_gpu_ms, [3.0]);
 
         let third_time = second_time + Duration::from_millis(1);
         add_measurement(&mut app, UI_GPU_TIME, third_time, 4.0);
         app.update();
         let samples = app.world().resource::<BenchmarkSamples>();
-        assert_eq!(samples.ui_cpu_ms, [1.0, 1.0]);
+        assert_eq!(samples.ui_cpu_ms, [1.0]);
         assert_eq!(samples.ui_gpu_ms, [3.0, 4.0]);
     }
 }

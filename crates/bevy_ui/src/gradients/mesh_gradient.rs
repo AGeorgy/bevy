@@ -103,8 +103,8 @@ pub enum MeshGradientGeometry {
     /// overlap.
     #[default]
     NonFolding,
-    /// Accept any finite point arrangement, including coincident and crossing
-    /// points that create sharp transitions or overlapping folds. The renderer
+    /// Accept coincident and crossing points that create sharp transitions or
+    /// overlapping folds. The renderer
     /// omits locally reversed triangles so a folded layer does not cover the
     /// forward-facing surface with a narrow overlap artifact.
     AllowFolds,
