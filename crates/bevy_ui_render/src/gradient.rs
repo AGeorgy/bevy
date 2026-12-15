@@ -376,9 +376,9 @@ pub struct MeshGradientId {
 }
 
 pub struct ResolvedMeshGradient {
-    mesh: MeshGradient,
-    bounds: Arc<SurfaceBounds>,
     id: MeshGradientId,
+    color_interpolation: MeshGradientColorInterpolation,
+    geometry: MeshGradientGeometry,
 }
 
 #[derive(Resource, Default)]
@@ -387,20 +387,25 @@ pub(crate) struct MeshGradientSurfaceCache {
 }
 
 impl MeshGradientSurfaceCache {
-    fn get(&mut self, id: MeshGradientId, mesh: &MeshGradient) -> Arc<SurfaceBounds> {
-        let cached = self.entries.get(&id);
-        if let Some((cached_mesh, bounds)) = cached
-            && have_matching_surface_bounds_inputs(cached_mesh, mesh)
-        {
-            return Arc::clone(bounds);
-        }
+    fn resolve(&mut self, id: MeshGradientId, mesh: &MeshGradient) -> ResolvedMeshGradient {
+        self.entries
+            .entry(id)
+            .and_modify(|(cached, bounds)| {
+                if cached != mesh {
+                    if !have_matching_surface_bounds_inputs(cached, mesh) {
+                        *bounds = Arc::new(SurfaceBounds::from_mesh(mesh, Some((cached, bounds))));
+                    }
+                    // Color edits can change the uniforms without affecting tessellation.
+                    cached.clone_from(mesh);
+                }
+            })
+            .or_insert_with(|| (mesh.clone(), Arc::new(SurfaceBounds::from_mesh(mesh, None))));
 
-        let bounds = Arc::new(SurfaceBounds::from_mesh(
-            mesh,
-            cached.map(|(old, bounds)| (old, bounds.as_ref())),
-        ));
-        self.entries.insert(id, (mesh.clone(), Arc::clone(&bounds)));
-        bounds
+        ResolvedMeshGradient {
+            id,
+            color_interpolation: mesh.color_interpolation(),
+            geometry: mesh.geometry(),
+        }
     }
 
     fn retain(&mut self, active: &HashSet<MeshGradientId>) {
@@ -753,11 +758,7 @@ pub fn extract_gradients(
                             };
                             (
                                 Vec::new(),
-                                ResolvedGradient::Mesh(ResolvedMeshGradient {
-                                    mesh: mesh.clone(),
-                                    bounds: surface_cache.get(id, mesh),
-                                    id,
-                                }),
+                                ResolvedGradient::Mesh(surface_cache.resolve(id, mesh)),
                             )
                         }
                     }
@@ -862,8 +863,8 @@ pub fn queue_gradient(
                 match &gradient.resolved_gradient {
                     ResolvedGradient::Mesh(mesh) => (
                         true,
-                        mesh.mesh.color_interpolation(),
-                        mesh.mesh.geometry() == MeshGradientGeometry::AllowFolds,
+                        mesh.color_interpolation,
+                        mesh.geometry == MeshGradientGeometry::AllowFolds,
                     ),
                     _ => (false, MeshGradientColorInterpolation::Vertex, false),
                 };
@@ -1581,11 +1582,12 @@ fn prepare_mesh_gradients(
             {
                 continue;
             }
+            let (grid, bounds) = &surface_cache.entries[&mesh.id];
             let axes = compute_physical_axes(gradient.rect.size(), gradient.transform.matrix2);
             let selection = quality_states
                 .entry(mesh.id)
                 .or_default()
-                .update(&mesh.bounds, axes);
+                .update(bounds, axes);
             if selection.report_cap {
                 warn!(
                     "mesh gradient reached its adaptive tessellation cap: {} triangles, maximum axis subdivision {}, geometry error {:.3}px, color error {:.4}",
@@ -1604,9 +1606,8 @@ fn prepare_mesh_gradients(
                 continue;
             }
 
-            let (style_value, clip_value) = match build_mesh_gradient_style_uniform(
-                gradient, &mesh.mesh,
-            ) {
+            let (style_value, clip_value) = match build_mesh_gradient_style_uniform(gradient, grid)
+            {
                 Ok(uniform) => uniform,
                 Err(MeshUniformError::FullyClipped) => continue,
                 Err(error) => {
@@ -1632,7 +1633,7 @@ fn prepare_mesh_gradients(
             };
             let bind_group = binding_cache.get(
                 mesh.id,
-                build_mesh_gradient_points_uniform(&mesh.mesh),
+                build_mesh_gradient_points_uniform(grid),
                 style_value,
                 clip_value,
                 layout,
@@ -1966,6 +1967,31 @@ mod tests {
                     panic!("regular gradient color space {color_space:?} failed: {error}")
                 });
         }
+    }
+
+    #[test]
+    fn cached_mesh_refreshes_colors_even_when_bounds_are_reused() {
+        let mut cache = MeshGradientSurfaceCache::default();
+        let id = MeshGradientId {
+            main_entity: Entity::PLACEHOLDER.into(),
+            layer: 0,
+            border: false,
+        };
+        let mut mesh = create_full_capacity_mesh()
+            .with_color_interpolation(MeshGradientColorInterpolation::Bicubic);
+        cache.resolve(id, &mesh);
+        let bounds = Arc::clone(&cache.entries[&id].1);
+
+        mesh.try_set_color(0, Color::linear_rgba(0.5, 0.1, 0.2, 0.3))
+            .unwrap();
+        cache.resolve(id, &mesh);
+        let (cached, current) = &cache.entries[&id];
+        assert_eq!(cached, &mesh);
+        assert!(Arc::ptr_eq(current, &bounds));
+
+        mesh.set_color_interpolation(MeshGradientColorInterpolation::Vertex);
+        cache.resolve(id, &mesh);
+        assert!(!Arc::ptr_eq(&cache.entries[&id].1, &bounds));
     }
 
     #[test]
