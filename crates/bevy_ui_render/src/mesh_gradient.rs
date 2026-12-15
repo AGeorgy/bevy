@@ -41,7 +41,7 @@ pub(crate) fn compute_physical_axes(node_size: Vec2, transform: Mat2) -> [DVec2;
     ]
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Interval {
     lo: f64,
     hi: f64,
@@ -351,7 +351,12 @@ impl QualityState {
             .as_ref()
             .is_some_and(|(previous, axes)| Arc::ptr_eq(previous, bounds) && *axes == screen_axes);
         if !unchanged {
-            bounds.update_screen(screen_axes, &mut self.screen_bounds);
+            let previous = self
+                .cached_input
+                .as_ref()
+                .filter(|(_, axes)| *axes == screen_axes)
+                .map(|(old, _)| old.as_ref());
+            bounds.update_screen(screen_axes, &mut self.screen_bounds, previous);
             self.cached_input = Some((Arc::clone(bounds), screen_axes));
             self.cached_error = None;
         }
@@ -375,6 +380,13 @@ impl QualityState {
                 };
                 self.below_half = 0;
                 self.cached_demotion = None;
+            } else if previous.factors.iter().all(|&factor| {
+                factor == TopologyKey::pack_subdivisions(MIN_SUBDIVISIONS, MIN_SUBDIVISIONS)
+            }) {
+                // No coarser candidate exists. Promotion above still checks every new input.
+                self.below_half = 0;
+                self.cached_demotion = None;
+                error = previous_error;
             } else {
                 let (candidate, candidate_error) = match self.cached_demotion.take() {
                     Some(cached) if unchanged => cached,
@@ -432,7 +444,7 @@ impl QualityState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct VectorBounds {
     x: Interval,
     y: Interval,
@@ -501,7 +513,7 @@ impl VectorBounds {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct PatchBounds {
     position: VectorBounds,
     uu: VectorBounds,
@@ -524,7 +536,7 @@ struct ErrorScore {
     worst_patch: [usize; 2],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct ScreenPatchBounds {
     extent: DVec2,
     uu: f64,
@@ -550,7 +562,12 @@ pub(crate) struct SurfaceBounds {
 }
 
 impl SurfaceBounds {
+    #[cfg(test)]
     pub fn new(mesh: &MeshGradient) -> Self {
+        Self::from_mesh(mesh, None)
+    }
+
+    pub fn from_mesh(mesh: &MeshGradient, cached: Option<(&MeshGradient, &Self)>) -> Self {
         let (width, height) = mesh.dimensions();
         let values: SmallVec<[[f64; 2]; 16]> = mesh
             .points()
@@ -566,12 +583,36 @@ impl SurfaceBounds {
                 .map(|point| mesh.color_space().to_components(point.color).map(f64::from))
                 .collect()
         });
-        let interval_patches: SmallVec<[IntervalPatch<2>; 9]> =
-            build_interval_patches(&values, width, height);
-        let patches = interval_patches
-            .iter()
-            .enumerate()
-            .map(|(patch_index, patch)| {
+        // A patch uses the 4x4 stencil around its corners, clamped to the grid.
+        // Mark affected patch columns per row without retaining extra cache state.
+        let mut dirty = [0u32; bevy_ui::MAX_MESH_GRADIENT_DIMENSION];
+        let previous = cached.filter(|(old, _)| {
+            old.dimensions() == mesh.dimensions()
+                && old.color_space() == mesh.color_space()
+                && old.color_interpolation() == mesh.color_interpolation()
+        });
+        if let Some((old, _)) = previous {
+            for (i, (a, b)) in old.points().iter().zip(mesh.points()).enumerate() {
+                if a != b {
+                    let x = i % width;
+                    let y = i / width;
+                    let columns = (0b1111u32 << x) >> 2;
+                    for mask in &mut dirty[y.saturating_sub(2)..(y + 2).min(height - 1)] {
+                        *mask |= columns;
+                    }
+                }
+            }
+        }
+        let patches = (0..(width - 1) * (height - 1))
+            .map(|patch_index| {
+                let column = patch_index % (width - 1);
+                let row = patch_index / (width - 1);
+                if let Some((_, bounds)) = previous
+                    && dirty[row] & (1 << column) == 0
+                {
+                    return bounds.patches[patch_index];
+                }
+                let patch = &build_interval_patch(&values, width, height, column, row);
                 let mut position = VectorBounds::new_empty();
                 let mut uu = VectorBounds::new_empty();
                 let mut uv = VectorBounds::new_empty();
@@ -617,8 +658,6 @@ impl SurfaceBounds {
                         }));
                     }
                 }
-                let column = patch_index % (width - 1);
-                let row = patch_index / (width - 1);
                 let color_uv = colors.as_ref().map_or(0.0, |colors| {
                     let color = |x: usize, y: usize| colors[y * width + x];
                     let top_left = color(column, row);
@@ -658,12 +697,20 @@ impl SurfaceBounds {
         }
     }
 
-    fn update_screen(&self, axes: [DVec2; 2], screen: &mut ScreenBounds) {
+    fn update_screen(&self, axes: [DVec2; 2], screen: &mut ScreenBounds, previous: Option<&Self>) {
         screen.width = self.width;
         screen.height = self.height;
-        screen.patches.clear();
-        screen.patches.extend(self.patches.iter().map(|patch| {
-            ScreenPatchBounds {
+        // Compare with the last projected surface, which can differ from the
+        // last extracted surface when a frame was clipped or skipped.
+        let previous = previous.filter(|old| old.width == self.width && old.height == self.height);
+        screen
+            .patches
+            .resize(self.patches.len(), ScreenPatchBounds::default());
+        for (index, (out, patch)) in screen.patches.iter_mut().zip(&self.patches).enumerate() {
+            if previous.is_some_and(|old| old.patches[index] == *patch) {
+                continue;
+            }
+            *out = ScreenPatchBounds {
                 extent: if patch.color_uv > 0.0 {
                     patch.position.compute_transformed_extent(axes)
                 } else {
@@ -679,14 +726,14 @@ impl SurfaceBounds {
                     .edge_vv
                     .map(|bound| bound.compute_transformed_length_bound(axes)),
                 color_uv: patch.color_uv,
-            }
-        }));
+            };
+        }
     }
 
     #[cfg(test)]
     fn estimate_error_bound(&self, topology: &TopologyKey, axes: [DVec2; 2]) -> ErrorBound {
         let mut screen = ScreenBounds::default();
-        self.update_screen(axes, &mut screen);
+        self.update_screen(axes, &mut screen, None);
         screen.estimate_error_bound(topology)
     }
 }
@@ -976,14 +1023,13 @@ fn compute_length_upper_bound(value: DVec2) -> f64 {
         .next_up()
 }
 
-fn build_interval_patches<const N: usize, A>(
+fn build_interval_patch<const N: usize>(
     values: &[[f64; N]],
     width: usize,
     height: usize,
-) -> SmallVec<A>
-where
-    A: smallvec::Array<Item = IntervalPatch<N>>,
-{
+    column: usize,
+    row: usize,
+) -> IntervalPatch<N> {
     fn sample<const N: usize>(
         values: &[[f64; N]],
         width: usize,
@@ -1032,27 +1078,21 @@ where
             p[2],
         ]
     }
-    let mut result = SmallVec::with_capacity((width - 1) * (height - 1));
-    for row in 0..height - 1 {
-        for column in 0..width - 1 {
-            let rows: [[IntervalPoint<N>; 4]; 4] = core::array::from_fn(|y| {
-                convert_catmull_rom_to_bezier(core::array::from_fn(|x| {
-                    sample(
-                        values,
-                        width,
-                        height,
-                        column as isize + x as isize - 1,
-                        row as isize + y as isize - 1,
-                    )
-                }))
-            });
-            let columns: [[IntervalPoint<N>; 4]; 4] = core::array::from_fn(|x| {
-                convert_catmull_rom_to_bezier(core::array::from_fn(|y| rows[y][x]))
-            });
-            result.push(core::array::from_fn(|i| columns[i % 4][i / 4]));
-        }
-    }
-    result
+    let rows: [[IntervalPoint<N>; 4]; 4] = core::array::from_fn(|y| {
+        convert_catmull_rom_to_bezier(core::array::from_fn(|x| {
+            sample(
+                values,
+                width,
+                height,
+                column as isize + x as isize - 1,
+                row as isize + y as isize - 1,
+            )
+        }))
+    });
+    let columns: [[IntervalPoint<N>; 4]; 4] = core::array::from_fn(|x| {
+        convert_catmull_rom_to_bezier(core::array::from_fn(|y| rows[y][x]))
+    });
+    core::array::from_fn(|i| columns[i % 4][i / 4])
 }
 
 #[cfg(test)]
@@ -1082,7 +1122,12 @@ mod tests {
                 ]
             })
             .collect();
-        build_interval_patches(&values, mesh.width(), mesh.height())
+        (0..mesh.height() - 1)
+            .flat_map(|row| (0..mesh.width() - 1).map(move |column| (column, row)))
+            .map(|(column, row)| {
+                build_interval_patch(&values, mesh.width(), mesh.height(), column, row)
+            })
+            .collect()
     }
 
     fn build_reference_patches(mesh: &MeshGradient) -> Vec<Patch> {
@@ -1554,6 +1599,32 @@ mod tests {
             &minimum
         );
         assert_eq!(state.below_half, 0);
+    }
+
+    #[test]
+    fn local_patch_updates_match_fresh_bounds_after_skipped_frames() {
+        let mut mesh = create_test_mesh(8, 0.0, 1.0, InterpolationColorSpace::LinearRgba);
+        let mut bounds = create_surface_bounds(&mesh);
+        let mut state = QualityState::default();
+        let axes = create_screen_axes(1024.0);
+        state.update(&bounds, axes);
+
+        // The middle surface is extracted but never projected (e.g. fully clipped).
+        for index in [0, 27, 63] {
+            let old = mesh.clone();
+            mesh.try_set_position(index, mesh.points()[index].position + Vec2::splat(0.005))
+                .unwrap();
+            mesh.try_set_color(index, Color::WHITE).unwrap();
+            bounds = Arc::new(SurfaceBounds::from_mesh(&mesh, Some((&old, &bounds))));
+            let full = SurfaceBounds::new(&mesh);
+            assert!(bounds.patches == full.patches);
+            if index != 27 {
+                let actual = state.update(&bounds, axes);
+                let expected = full.estimate_error_bound(actual.key, axes);
+                assert_eq!(actual.error.geometry, expected.geometry);
+                assert_eq!(actual.error.color, expected.color);
+            }
+        }
     }
 
     #[test]

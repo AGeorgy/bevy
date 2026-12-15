@@ -443,12 +443,13 @@ impl MeshGradient {
             return Err(MeshGradientError::PointIndexOutOfBounds { index, point_count });
         };
         let previous = core::mem::replace(current, point);
-        if let Err(error) = Self::validate(
+        if let Err(error) = Self::validate_candidate(
             self.width,
             self.height,
             &self.points,
             self.color_space,
             self.geometry,
+            Some(index),
         ) {
             self.points[index] = previous;
             return Err(error);
@@ -596,6 +597,17 @@ impl MeshGradient {
         color_space: InterpolationColorSpace,
         geometry: MeshGradientGeometry,
     ) -> Result<(), MeshGradientError> {
+        Self::validate_candidate(width, height, points, color_space, geometry, None)
+    }
+
+    fn validate_candidate(
+        width: usize,
+        height: usize,
+        points: &[MeshGradientPoint],
+        color_space: InterpolationColorSpace,
+        geometry: MeshGradientGeometry,
+        changed: Option<usize>,
+    ) -> Result<(), MeshGradientError> {
         let expected = width
             .checked_mul(height)
             .ok_or(MeshGradientError::DimensionsOverflow { width, height })?;
@@ -680,12 +692,35 @@ impl MeshGradient {
             | InterpolationColorSpace::OkhslaLong
             | InterpolationColorSpace::LinearRgba => {}
         }
-        for row in 0..height - 1 {
-            for column in 0..width - 1 {
+        // Patch i samples points i-1 through i+2. The remaining patches
+        // were certified before this single-point edit and are unchanged.
+        let affected = |length: usize, coordinate: Option<usize>| match coordinate {
+            Some(i) => i.saturating_sub(2)..(i + 2).min(length - 1),
+            None => 0..length - 1,
+        };
+        let columns = affected(width, changed.map(|i| i % width));
+        let rows = affected(height, changed.map(|i| i / width));
+        // Consecutive patches in a column share three horizontal Bézier rows.
+        // Keep row-major traversal so the first reported error stays stable.
+        let single_row = rows.len() == 1;
+        let mut cache: Vec<[[Control; 4]; 4]> =
+            Vec::with_capacity(if single_row { 0 } else { columns.len() });
+        for (offset, row) in rows.enumerate() {
+            for (slot, column) in columns.clone().enumerate() {
                 if geometry == MeshGradientGeometry::NonFolding {
                     validate_cell_corners(width, &values, column, row)?;
                 }
-                let controls = build_patch_controls(width, height, &values, column, row);
+                let sample = |y| build_control_row(width, height, &values, column, y);
+                let controls = if single_row {
+                    build_patch_controls(&core::array::from_fn(|y| sample(row + y)), 0)
+                } else {
+                    if offset == 0 {
+                        cache.push(core::array::from_fn(|y| sample(row + y)));
+                    } else {
+                        cache[slot][(offset + 3) % 4] = sample(row + 3);
+                    }
+                    build_patch_controls(&cache[slot], offset)
+                };
                 if controls.iter().any(|control| {
                     control
                         .iter()
@@ -827,26 +862,27 @@ fn convert_catmull_rom_to_bezier(points: [Control; 4]) -> [Control; 4] {
     ]
 }
 
-fn build_patch_controls(
+fn build_control_row(
     width: usize,
     height: usize,
     points: &[[f64; 6]],
     column: usize,
-    row: usize,
-) -> [Control; 16] {
-    let rows: [[Control; 4]; 4] = core::array::from_fn(|y| {
-        convert_catmull_rom_to_bezier(core::array::from_fn(|x| {
-            sample_extended_point(
-                width,
-                height,
-                points,
-                column as i64 + x as i64 - 1,
-                row as i64 + y as i64 - 1,
-            )
-        }))
-    });
+    padded_row: usize,
+) -> [Control; 4] {
+    convert_catmull_rom_to_bezier(core::array::from_fn(|x| {
+        sample_extended_point(
+            width,
+            height,
+            points,
+            (column + x) as i64 - 1,
+            padded_row as i64 - 1,
+        )
+    }))
+}
+
+fn build_patch_controls(rows: &[[Control; 4]; 4], offset: usize) -> [Control; 16] {
     let columns: [[Control; 4]; 4] = core::array::from_fn(|x| {
-        convert_catmull_rom_to_bezier(core::array::from_fn(|y| rows[y][x]))
+        convert_catmull_rom_to_bezier(core::array::from_fn(|y| rows[(offset + y) % 4][x]))
     });
     core::array::from_fn(|index| columns[index % 4][index / 4])
 }
@@ -960,6 +996,18 @@ mod tests {
     use bevy_color::{Hsla, Hsva, LinearRgba, Oklcha, Srgba};
     use bevy_reflect::{PartialReflect, ReflectRef};
     use proptest::{collection, prelude::*};
+
+    fn patch_at(
+        width: usize,
+        height: usize,
+        values: &[[f64; 6]],
+        column: usize,
+        row: usize,
+    ) -> [Control; 16] {
+        let rows =
+            core::array::from_fn(|y| build_control_row(width, height, values, column, row + y));
+        build_patch_controls(&rows, 0)
+    }
 
     fn create_regular_grid(width: usize, height: usize) -> Vec<MeshGradientPoint> {
         (0..height)
@@ -1739,6 +1787,28 @@ mod tests {
     }
 
     #[test]
+    fn local_edits_match_full_grid_validation() {
+        for (width, height) in [(2, 7), (8, 2), (7, 9)] {
+            let original = create_regular_mesh(width, height);
+            for (index, point) in original.points().iter().enumerate() {
+                for position in [
+                    point.position + Vec2::splat(0.001),
+                    Vec2::ZERO,
+                    Vec2::splat(f32::MAX),
+                ] {
+                    let mut candidate = original.points().to_vec();
+                    candidate[index].position = position;
+                    let expected = MeshGradient::new(width, height, candidate);
+                    let mut edited = original.clone();
+                    let actual = edited.try_set_position(index, position);
+                    assert_eq!(actual.as_ref().err(), expected.as_ref().err());
+                    assert_eq!(&edited, expected.as_ref().unwrap_or(&original));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn shared_patch_controls_are_identical() {
         let width = 3;
         let height = 3;
@@ -1755,8 +1825,8 @@ mod tests {
                 color[3] as f64,
             ]);
         }
-        let left = build_patch_controls(width, height, &values, 0, 0);
-        let right = build_patch_controls(width, height, &values, 1, 0);
+        let left = patch_at(width, height, &values, 0, 0);
+        let right = patch_at(width, height, &values, 1, 0);
         for row in 0..4 {
             for component in 0..6 {
                 assert_eq!(
@@ -1785,7 +1855,7 @@ mod tests {
                 })
             })
             .collect();
-        let controls = build_patch_controls(2, 2, &affine_values, 0, 0);
+        let controls = patch_at(2, 2, &affine_values, 0, 0);
         for (index, control) in controls.iter().enumerate() {
             for (channel, component) in control.iter().enumerate() {
                 // A cardinal spline through affine samples is the same affine
@@ -1812,7 +1882,7 @@ mod tests {
         let influence = [[0.0, 1.0 / 3.0, 1.0, 1.0], [1.0, 1.0, 1.0 / 3.0, 0.0]];
         for row in 0..2 {
             for column in 0..2 {
-                let controls = build_patch_controls(3, 3, &values, column, row);
+                let controls = patch_at(3, 3, &values, column, row);
                 for (index, control) in controls.iter().enumerate() {
                     let x = index % 4;
                     let y = index / 4;
