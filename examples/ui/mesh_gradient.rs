@@ -886,12 +886,20 @@ type ControlPointVisuals<'w, 's> = Query<
 >;
 
 fn sync_preview(mut gradients: Mut<Vec<Gradient>>, mesh: &MeshGradient, visible: bool) {
-    if visible {
-        if !matches!(gradients.as_slice(), [Gradient::Mesh(current)] if current == mesh) {
-            *gradients = vec![mesh.clone().into()];
+    if !visible {
+        if !gradients.is_empty() {
+            gradients.clear();
         }
-    } else if !gradients.is_empty() {
+        return;
+    }
+    if matches!(gradients.as_slice(), [Gradient::Mesh(current)] if current == mesh) {
+        return;
+    }
+    if let [Gradient::Mesh(current)] = gradients.as_mut_slice() {
+        current.clone_from(mesh);
+    } else {
         gradients.clear();
+        gradients.push(mesh.clone().into());
     }
 }
 

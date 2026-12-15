@@ -1404,12 +1404,16 @@ fn unwrap_mesh_hues(colors: &mut [Vec4], width: usize, space: InterpolationColor
     // Match the shared shader's saturation/chroma guard. Resolve undefined hues
     // from the nearest chromatic grid point before choosing winding, so gray
     // points do not introduce arbitrary hue excursions.
-    let chromatic: Vec<_> = colors
-        .iter()
-        .enumerate()
-        .filter(|(_, color)| color.y >= 0.0001)
-        .map(|(index, color)| (index, color[hue_channel].rem_euclid(1.0)))
-        .collect();
+    let mut chromatic = Vec::new();
+    if colors.iter().any(|color| color.y < 0.0001) {
+        chromatic.extend(
+            colors
+                .iter()
+                .enumerate()
+                .filter(|(_, color)| color.y >= 0.0001)
+                .map(|(index, color)| (index, color[hue_channel].rem_euclid(1.0))),
+        );
+    }
     for (index, color) in colors.iter_mut().enumerate() {
         color[hue_channel] = if color.y < 0.0001 {
             chromatic
@@ -2295,6 +2299,18 @@ mod tests {
             Vec2::ONE
         );
         assert_eq!(points.colors[255], Vec4::new(4.0, 2.0, -0.5, 0.75));
+    }
+
+    #[test]
+    fn gray_points_borrow_the_nearest_chromatic_hue() {
+        let mut colors = [
+            Vec4::new(0.25, 1.0, 1.0, 1.0),
+            Vec4::new(0.0, 0.0, 0.5, 1.0),
+            Vec4::new(0.0, 0.0, 0.5, 1.0),
+            Vec4::new(0.625, 1.0, 1.0, 1.0),
+        ];
+        unwrap_mesh_hues(&mut colors, 2, InterpolationColorSpace::Hsva);
+        assert_eq!(colors.map(|color| color.x), [0.25, 0.25, 0.25, 0.625]);
     }
 
     #[test]
