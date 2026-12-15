@@ -110,6 +110,8 @@ Command ends after Phase 1 design. Report branch, IMPL_PLAN path, and generated 
 
 ### Phase 0: Outline & Research
 
+For substantial algorithms, reuse assessment evidence and follow `docs/agents/prior-art.md` for gaps. Record the choice and rejected alternatives in research.md.
+
 1. **Extract unknowns from Technical Context** above:
    - For each NEEDS CLARIFICATION → research task
    - For each dependency → best practices task

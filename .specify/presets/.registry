@@ -2,9 +2,9 @@
   "schema_version": "1.0",
   "presets": {
     "testing": {
-      "version": "1.1.0",
+      "version": "1.1.1",
       "source": "local",
-      "manifest_hash": "sha256:272e1e10ff4ac3e4d1f8042f0ad0d29a20f9e178387aa784468628bace106158",
+      "manifest_hash": "sha256:13c733b9938c3aeb6ae70a2af8b5558b1e0ed81f3d6cd50a023b0b83fdc9a419",
       "enabled": true,
       "priority": 10,
       "registered_commands": {},
