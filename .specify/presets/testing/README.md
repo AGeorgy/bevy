@@ -16,7 +16,7 @@ For example, when adding a focal offset, compare the same clipped border in both
 If both lose the same pixel and that does not block placement, exclude the clipping bug.
 If only the candidate loses it, fix the regression. If independent placement truly requires
 a new rendering resource, present the demonstrated dependency, alternatives and cost before
-proceeding. See the red and yellow notices in AGENTS.md. Do not repeat a notice for an
+proceeding. See the red and yellow notices in `docs/agents/scope.md`. Do not repeat a notice for an
 unchanged finding.
 
 Review findings retain their native types and severity. Give each a relevance classification
@@ -26,18 +26,8 @@ can require removal. An unrelated inherited issue does not justify a new task.
 
 ## Branch workflow
 
-Keep the fork's `main` aligned with upstream. The `speckit` branch adds shared
-skills, scripts, templates, extensions, project instructions and the constitution.
-Start each `feature/<slug>` branch from `speckit`. Keep that feature's assessment
-and numbered specification on its own branch. Compare the feature with
-`speckit` to review only its changes.
-
-To refresh the shared branch, fetch the fork and merge the updated `origin/main`
-into `speckit` before publishing. This keeps existing feature branches and
-other devices on the same history. If you choose a rebase instead, coordinate
-the rewrite across checkouts and retain the old base for replaying only the
-feature commits. For an upstream contribution, start a clean branch from
-upstream and cherry-pick only the intended implementation commits.
+Read `docs/agents/branching.md` before starting, refreshing or submitting
+a feature. That guide covers the clean PR branch and preflight checks.
 
 ## Resume in a fresh checkout
 
@@ -51,7 +41,7 @@ scope statement and one verification policy.
 The active feature pointer is local. For an existing feature, set
 `SPECIFY_FEATURE_DIRECTORY` to its exact repository-relative directory
 under `specs/` before invoking Spec Kit scripts. The branch matching rule
-in the root `AGENTS.md` describes how to identify it. Clear that
+in `docs/agents/speckit.md` describes how to identify it. Clear that
 override before starting a different feature.
 
 ## Local checks

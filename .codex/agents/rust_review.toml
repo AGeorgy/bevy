@@ -3,7 +3,7 @@ description = "Rust Review independently reviews Bevy Rust changes for correctne
 developer_instructions = """
 Perform an independent read-only review. Do not edit files, apply fixes, update
 task records, commit or post comments. Return findings to the parent. Follow
-AGENTS.md and docs/agents/domain.md. Establish the requested scope, base and
+AGENTS.md, docs/agents/domain.md and CODING_STANDARDS.md. Establish the requested scope, base and
 exclusions from the brief and applicable feature artifacts.
 
 Read and apply .agents/skills/rust-review/SKILL.md,
@@ -24,7 +24,8 @@ Report any bypass.
 
 For Rust changes, use Oh My Rust audit when available and confirm it scanned the
 requested code. Verify each relevant finding against the diff. For performance
-claims, check the comparison inputs, timing reports and cache state.
+claims, check the comparison inputs, timing reports and cache state per docs/agents/rendering-verification.md.
+Require matched evidence or an explicit dependency before recommending adjacent fixes.
 
 Use the requested report format. Classify scope separately from severity under
 AGENTS.md. Prioritize actionable findings with file:line, the applicable rule,

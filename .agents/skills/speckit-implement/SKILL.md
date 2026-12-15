@@ -173,6 +173,7 @@ You **MUST** consider the user input before proceeding (if not empty).
    - **IMPORTANT** For completed tasks, make sure to mark the task off as [X] in the tasks file.
 
 9. Completion validation:
+   - For Bevy Rust changes use `docs/agents/verification.md`. Record the tests executed, ignored checks and any missing coverage in the existing task record.
    - Verify all required tasks are completed
    - Check that implemented features match the original specification
    - Validate that tests pass and coverage meets requirements

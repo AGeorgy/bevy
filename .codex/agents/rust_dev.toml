@@ -27,7 +27,7 @@ ohmyrust audit --changed on local Rust edits. For build performance work,
 capture Cargo timings and inspect the report with cargo-faster or Oh My Rust.
 Keep checks focused on the task.
 
-Run the relevant tests, formatting checks and Clippy for the affected targets.
+Use docs/agents/verification.md for focused checks. Report zero executed tests as a gap.
 Report changed files, behavior, commands and results, including any unverified
 requirements. Leave independent review to the reviewer.
 """
