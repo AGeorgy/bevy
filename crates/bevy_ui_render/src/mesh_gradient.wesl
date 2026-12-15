@@ -209,30 +209,22 @@ fn sample_control_lightness_chroma(x: i32, y: i32) -> vec2<f32> {
     return sample_fallback_lightness_chroma_row(x, u32(y));
 }
 
+// Each column holds one RGBA sample. The two middle samples are always
+// inside the patch. Clamp the outer loads even when select extrapolates.
 @if(BICUBIC_COLOR)
-fn sample_color_in_row(x: i32, y: u32) -> vec4<f32> {
-    let width = i32(mesh.metadata.x);
-    if x < 0 {
-        return 2.0 * points.colors[compute_point_index(0u, y)]
-            - points.colors[compute_point_index(1u, y)];
-    }
-    if x >= width {
-        return 2.0 * points.colors[compute_point_index(u32(width - 1), y)]
-            - points.colors[compute_point_index(u32(width - 2), y)];
-    }
-    return points.colors[compute_point_index(u32(x), y)];
-}
-
-@if(BICUBIC_COLOR)
-fn sample_control_color(x: i32, y: i32) -> vec4<f32> {
-    let height = i32(mesh.metadata.y);
-    if y < 0 {
-        return 2.0 * sample_color_in_row(x, 0u) - sample_color_in_row(x, 1u);
-    }
-    if y >= height {
-        return 2.0 * sample_color_in_row(x, u32(height - 1)) - sample_color_in_row(x, u32(height - 2));
-    }
-    return sample_color_in_row(x, u32(y));
+fn load_color_row(x: u32, y: u32) -> mat4x4<f32> {
+    let width = mesh.metadata.x;
+    let index = compute_point_index(x, y);
+    let left = points.colors[index];
+    let right = points.colors[index + 1u];
+    let before = points.colors[index - min(x, 1u)];
+    let after = points.colors[index + min(width - x - 1u, 2u)];
+    return mat4x4<f32>(
+        select(before, 2.0 * left - right, x == 0u),
+        left,
+        right,
+        select(after, 2.0 * right - left, x + 2u == width),
+    );
 }
 
 fn compute_catmull_rom_weights(t: f32) -> vec4<f32> {
@@ -363,38 +355,27 @@ fn evaluate_bilinear_surface_color(patch_index: vec2<u32>, uv: vec2<f32>) -> vec
 
 @if(BICUBIC_COLOR)
 fn evaluate_bicubic_surface_color(patch_index: vec2<u32>, uv: vec2<f32>) -> vec4<f32> {
-    let x = i32(patch_index.x);
-    let y = i32(patch_index.y);
+    let x = patch_index.x;
+    let y = patch_index.y;
+    let height = mesh.metadata.y;
     let u_weights = compute_catmull_rom_weights(uv.x);
     let v_weights = compute_catmull_rom_weights(uv.y);
-    let row0 = evaluate_cubic_vec4(
-        sample_control_color(x - 1, y - 1),
-        sample_control_color(x, y - 1),
-        sample_control_color(x + 1, y - 1),
-        sample_control_color(x + 2, y - 1),
-        u_weights,
-    );
-    let row1 = evaluate_cubic_vec4(
-        sample_control_color(x - 1, y),
-        sample_control_color(x, y),
-        sample_control_color(x + 1, y),
-        sample_control_color(x + 2, y),
-        u_weights,
-    );
-    let row2 = evaluate_cubic_vec4(
-        sample_control_color(x - 1, y + 1),
-        sample_control_color(x, y + 1),
-        sample_control_color(x + 1, y + 1),
-        sample_control_color(x + 2, y + 1),
-        u_weights,
-    );
-    let row3 = evaluate_cubic_vec4(
-        sample_control_color(x - 1, y + 2),
-        sample_control_color(x, y + 2),
-        sample_control_color(x + 1, y + 2),
-        sample_control_color(x + 2, y + 2),
-        u_weights,
-    );
+
+    let top = load_color_row(x, y);
+    let bottom = load_color_row(x, y + 1u);
+    var above = load_color_row(x, y - min(y, 1u));
+    var below = load_color_row(x, min(y + 2u, height - 1u));
+    if y == 0u {
+        above = 2.0 * top - bottom;
+    }
+    if y + 2u == height {
+        below = 2.0 * bottom - top;
+    }
+
+    let row0 = evaluate_cubic_vec4(above[0], above[1], above[2], above[3], u_weights);
+    let row1 = evaluate_cubic_vec4(top[0], top[1], top[2], top[3], u_weights);
+    let row2 = evaluate_cubic_vec4(bottom[0], bottom[1], bottom[2], bottom[3], u_weights);
+    let row3 = evaluate_cubic_vec4(below[0], below[1], below[2], below[3], u_weights);
     return evaluate_cubic_vec4(row0, row1, row2, row3, v_weights);
 }
 
