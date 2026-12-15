@@ -156,15 +156,10 @@ fn setup(mut commands: Commands, args: Res<Args>) {
         .with_children(|parent| {
             for i in 0..args.gradient_count() {
                 if args.mesh {
-                    parent.spawn((
-                        Node {
-                            width: px(MESH_NODE_SIZE),
-                            height: px(MESH_NODE_SIZE),
-                            ..default()
-                        },
-                        BackgroundGradient::from(create_mesh_gradient(i)),
-                        GradientNode { index: i },
-                    ));
+                    parent.spawn(GradientNode { index: i }).apply_scene(bsn! {
+                        Node { width: px(MESH_NODE_SIZE), height: px(MESH_NODE_SIZE) }
+                        BackgroundGradient::from(create_mesh_gradient(i))
+                    });
                     continue;
                 }
                 let angle = (i as f32 * 10.0) % 360.0;

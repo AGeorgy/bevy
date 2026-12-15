@@ -15,7 +15,6 @@
 
 use bevy::{
     color::ColorToComponents,
-    ecs::spawn::SpawnWith,
     math::ops,
     picking::hover::Hovered,
     prelude::*,
@@ -132,16 +131,16 @@ impl EditorState {
     }
 }
 
-#[derive(Component)]
+#[derive(Component, Clone, Default)]
 struct EditorRoot;
 
-#[derive(Component)]
+#[derive(Component, Clone, Default)]
 struct EditorCanvas;
 
-#[derive(Component)]
+#[derive(Component, Clone, Default)]
 struct PreviewRow;
 
-#[derive(Component)]
+#[derive(Component, Clone, Default)]
 struct PreviewColumn;
 
 #[derive(Component, Clone, Copy)]
@@ -150,26 +149,26 @@ enum PreviewKind {
     Border,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone, Default)]
 struct ControlPoint(usize);
 
-#[derive(Component)]
+#[derive(Component, Clone, Default)]
 struct ControlEdge {
     from: usize,
     to: usize,
     dash: usize,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone, Default)]
 struct StateReadout;
 
-#[derive(Component)]
+#[derive(Component, Clone, Default)]
 struct SelectedSwatch;
 
-#[derive(Component)]
+#[derive(Component, Clone, Default)]
 struct ChannelSlider(usize);
 
-#[derive(Component)]
+#[derive(Component, Clone, Default)]
 struct ChannelValue(usize);
 
 #[derive(Component, Clone, Copy)]
@@ -278,7 +277,7 @@ fn create_preset_points(width: usize, height: usize) -> Vec<MeshGradientPoint> {
 
 fn initialize_editor(mut commands: Commands, mut state: ResMut<EditorState>) {
     commands.spawn(Camera2d);
-    spawn_editor(&mut commands, &state);
+    commands.spawn_scene(editor_scene(&state));
     state.rebuild = false;
 }
 
@@ -293,403 +292,319 @@ fn rebuild_editor(
     for entity in &roots {
         commands.entity(entity).despawn();
     }
-    spawn_editor(&mut commands, &state);
+    commands.spawn_scene(editor_scene(&state));
     state.rebuild = false;
 }
 
-fn spawn_editor(commands: &mut Commands, state: &EditorState) {
-    commands
-        .spawn((
-            EditorRoot,
-            Node {
-                width: percent(100),
-                height: percent(100),
-                flex_direction: FlexDirection::Column,
-                padding: UiRect::all(px(20)),
-                row_gap: px(14),
-                ..default()
-            },
-        ))
-        .with_children(|parent| {
-            parent.spawn((
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    flex_shrink: 0.0,
-                    ..default()
-                },
-                children![
-                    (
-                        Text::new("MESH GRADIENT"),
-                        TextFont::from_font_size(23.0),
-                        TextColor(TEXT),
-                    ),
-                    (
-                        Text::new(
-                            "Drag colored points; checked edits keep both previews synchronized."
-                        ),
-                        TextFont::from_font_size(13.0),
-                        TextColor(MUTED),
-                    ),
-                ],
-            ));
-
-            parent
-                .spawn((
-                    PreviewRow,
-                    Node {
-                        flex_grow: 1.0,
-                        min_height: px(260),
-                        width: percent(100),
-                        flex_direction: FlexDirection::Row,
-                        column_gap: px(18),
-                        row_gap: px(12),
-                        ..default()
-                    },
-                ))
-                .with_children(|previews| {
-                    spawn_preview_column(previews, state, PreviewKind::Background);
-                    spawn_preview_column(previews, state, PreviewKind::Border);
-                });
-
-            parent
-                .spawn((
-                    Node {
-                        flex_shrink: 0.0,
-                        width: percent(100),
-                        flex_direction: FlexDirection::Row,
-                        flex_wrap: FlexWrap::Wrap,
-                        padding: UiRect::axes(px(18), px(12)),
-                        column_gap: px(24),
-                        row_gap: px(12),
-                        ..default()
-                    },
-                    BackgroundColor(PANEL),
-                ))
-                .with_children(|inspector| spawn_inspector(inspector, state));
-        });
-}
-
-fn spawn_preview_column(parent: &mut ChildSpawnerCommands, state: &EditorState, kind: PreviewKind) {
-    let title = match kind {
-        PreviewKind::Background => "BACKGROUND / EDITABLE",
-        PreviewKind::Border => "BORDER / SYNCHRONIZED",
-    };
-    parent
-        .spawn((
-            PreviewColumn,
-            Node {
-                width: percent(50),
-                height: percent(100),
-                flex_direction: FlexDirection::Column,
-                row_gap: px(8),
-                ..default()
-            },
-        ))
-        .with_children(|column| {
-            column.spawn((
-                Text::new(title),
-                TextFont::from_font_size(13.0),
-                TextColor(MUTED),
-            ));
-            spawn_preview(column, state, kind);
-        });
-}
-
-fn spawn_preview(parent: &mut ChildSpawnerCommands, state: &EditorState, kind: PreviewKind) {
-    let inset = UiRect::all(px(24));
-    let (show, margin, border, radius, min_height) = match kind {
-        PreviewKind::Background => (state.show_background, inset, UiRect::ZERO, 10, 132),
-        PreviewKind::Border => (state.show_border, UiRect::ZERO, inset, 34, 180),
-    };
-    let mut entity = parent.spawn((
-        kind,
+fn editor_scene(state: &EditorState) -> impl Scene {
+    bsn! {
+        EditorRoot
         Node {
-            position_type: PositionType::Relative,
-            flex_grow: 1.0,
-            // Keep the handle gutter outside the editable mesh's coordinate space.
-            min_height: px(min_height),
-            margin,
-            border,
-            border_radius: BorderRadius::all(px(radius)),
-            ..default()
-        },
-        BackgroundColor(Color::srgb(0.055, 0.065, 0.09)),
-        BackgroundGradient(match kind {
-            PreviewKind::Background if show => vec![state.mesh.clone().into()],
-            _ => vec![],
-        }),
-        BorderGradient(match kind {
-            PreviewKind::Border if show => vec![state.mesh.clone().into()],
-            _ => vec![],
-        }),
-    ));
-    if matches!(kind, PreviewKind::Background) {
-        entity.insert(EditorCanvas).with_children(|preview| {
-            let (width, height) = state.mesh.dimensions();
-            for row in 0..height {
-                for column in 0..width {
-                    let index = row * width + column;
-                    if column + 1 < width {
-                        spawn_control_edge(preview, index, index + 1);
-                    }
-                    if row + 1 < height {
-                        spawn_control_edge(preview, index, index + width);
-                    }
-                }
-            }
-            for (index, point) in state.mesh.points().iter().enumerate() {
-                preview.spawn(create_control_point_handle(
-                    index,
-                    point,
-                    index == state.selected,
-                ));
-            }
-        });
-    }
-}
-
-fn spawn_control_edge(parent: &mut ChildSpawnerCommands, from: usize, to: usize) {
-    for dash in 0..EDGE_DASHES {
-        parent.spawn((
-            ControlEdge { from, to, dash },
-            Pickable::IGNORE,
+            width: percent(100),
+            height: percent(100),
+            flex_direction: FlexDirection::Column,
+            padding: UiRect::all(px(20)),
+            row_gap: px(14),
+        }
+        Children [
+            Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0 }
+            Children [
+                Text::new("MESH GRADIENT")
+                TextFont { font_size: px(23) }
+                TextColor(TEXT)
+                --
+                @label_scene("Drag colored points; checked edits keep both previews synchronized.", 13)
+            ]
+            --
+            PreviewRow
             Node {
-                position_type: PositionType::Absolute,
-                width: px(0),
-                height: px(1.5),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.92, 0.96, 1.0, 0.62)),
-            UiTransform::IDENTITY,
-            GlobalZIndex(3),
-        ));
+                flex_grow: 1.0,
+                min_height: px(260),
+                width: percent(100),
+                column_gap: px(18),
+                row_gap: px(12),
+            }
+            Children [
+                @preview_column(state, PreviewKind::Background)
+                --
+                @preview_column(state, PreviewKind::Border)
+            ]
+            --
+            @inspector_scene(state)
+        ]
     }
 }
 
-fn create_control_point_handle(
-    index: usize,
-    point: &MeshGradientPoint,
-    selected: bool,
-) -> impl Bundle {
+fn preview_column(state: &EditorState, kind: PreviewKind) -> impl Scene {
+    // Keep the handle gutter outside the editable mesh's coordinate space.
+    let inset = UiRect::all(px(24));
+    let (title, margin, border, radius, min_height) = match kind {
+        PreviewKind::Background => ("BACKGROUND / EDITABLE", inset, UiRect::ZERO, 10, 132),
+        PreviewKind::Border => ("BORDER / SYNCHRONIZED", UiRect::ZERO, inset, 34, 180),
+    };
+    let editable = matches!(kind, PreviewKind::Background);
+    let background = if editable && state.show_background {
+        BackgroundGradient::from(state.mesh.clone())
+    } else {
+        BackgroundGradient::default()
+    };
+    let outline = if !editable && state.show_border {
+        BorderGradient::from(state.mesh.clone())
+    } else {
+        BorderGradient::default()
+    };
+    bsn! {
+        PreviewColumn
+        Node {
+            width: percent(50),
+            height: percent(100),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(8),
+        }
+        Children [
+            @label_scene(title, 13)
+            --
+            kind
+            Node {
+                flex_grow: 1.0,
+                min_height: px(min_height),
+                margin: margin,
+                border: border,
+                border_radius: BorderRadius::all(px(radius)),
+            }
+            BackgroundColor(Color::srgb(0.055, 0.065, 0.09))
+            background
+            outline
+            @{editable.then(|| control_grid(state))}
+        ]
+    }
+}
+
+fn control_grid(state: &EditorState) -> impl Scene {
+    let (width, height) = state.mesh.dimensions();
+    let mut edges = Vec::new();
+    for row in 0..height {
+        for column in 0..width {
+            let from = row * width + column;
+            if column + 1 < width {
+                edges.extend(edge_dashes(from, from + 1));
+            }
+            if row + 1 < height {
+                edges.extend(edge_dashes(from, from + width));
+            }
+        }
+    }
+    let handles = state
+        .mesh
+        .points()
+        .iter()
+        .enumerate()
+        .map(|(index, point)| point_handle(index, *point, index == state.selected))
+        .collect::<Vec<_>>();
+    bsn! {
+        EditorCanvas
+        Children [
+            {edges}
+            --
+            {handles}
+        ]
+    }
+}
+
+fn edge_dashes(from: usize, to: usize) -> impl Iterator<Item = impl Scene> {
+    (0..EDGE_DASHES).map(move |dash| {
+        let edge = ControlEdge { from, to, dash };
+        bsn! {
+            edge
+            Pickable::IGNORE
+            Node { position_type: PositionType::Absolute, width: px(0), height: px(1.5) }
+            BackgroundColor(Color::srgba(0.92, 0.96, 1.0, 0.62))
+            GlobalZIndex(3)
+        }
+    })
+}
+
+fn point_handle(index: usize, point: MeshGradientPoint, selected: bool) -> impl Scene {
     let diameter = if selected { 22.0 } else { 17.0 };
-    (
-        ControlPoint(index),
-        Pickable {
-            should_block_lower: true,
-            is_hoverable: true,
-        },
+    let border = if selected { 4.0 } else { 2.0 };
+    bsn! {
+        ControlPoint(index)
+        Pickable { should_block_lower: true, is_hoverable: true }
         Node {
             position_type: PositionType::Absolute,
             left: percent(point.position.x * 100.0),
             top: percent(point.position.y * 100.0),
             width: px(diameter),
             height: px(diameter),
-            border: UiRect::all(px(if selected { 4.0 } else { 2.0 })),
+            border: UiRect::all(px(border)),
             border_radius: BorderRadius::MAX,
-            ..default()
-        },
-        UiTransform::from_translation(Val2::px(-diameter / 2.0, -diameter / 2.0)),
-        BackgroundColor(point.color),
-        BorderColor::all(Color::WHITE),
-        BoxShadow::new(Color::BLACK.with_alpha(0.72), px(0), px(2), px(1), px(7)),
-        GlobalZIndex(5),
-    )
+        }
+        UiTransform::from_translation(Val2::px(-diameter / 2.0, -diameter / 2.0))
+        BackgroundColor({point.color})
+        BorderColor::all(Color::WHITE)
+        BoxShadow::new(Color::BLACK.with_alpha(0.72), px(0), px(2), px(1), px(7))
+        GlobalZIndex(5)
+    }
 }
 
-fn spawn_inspector(parent: &mut ChildSpawnerCommands, state: &EditorState) {
-    let selected = state.mesh.points()[state.selected];
-    let rgba = selected.color.to_srgba().to_f32_array();
+fn inspector_scene(state: &EditorState) -> impl Scene {
+    let color = state.mesh.points()[state.selected].color;
     let can_animate = state.can_animate();
-
-    parent.spawn((
+    let sliders = color
+        .to_srgba()
+        .to_f32_array()
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| channel_slider(index, value))
+        .collect::<Vec<_>>();
+    bsn! {
         Node {
-            min_width: px(265),
-            flex_basis: px(265),
             flex_shrink: 0.0,
-            flex_direction: FlexDirection::Column,
-            row_gap: px(7),
-            ..default()
-        },
-        children![
-            create_section_label("GRID + PLAYBACK"),
-            (
-                create_button_row(),
-                children![
-                    create_action_button("5x4", EditorAction::Grid(5, 4)),
-                    create_action_button("2x2", EditorAction::Grid(2, 2)),
-                    create_action_button("3x3", EditorAction::Grid(3, 3)),
-                    create_action_button("4x4", EditorAction::Grid(4, 4)),
+            width: percent(100),
+            flex_wrap: FlexWrap::Wrap,
+            padding: UiRect::axes(px(18), px(12)),
+            column_gap: px(24),
+            row_gap: px(12),
+        }
+        BackgroundColor(PANEL)
+        Children [
+            Node {
+                min_width: px(265),
+                flex_basis: px(265),
+                flex_shrink: 0.0,
+                flex_direction: FlexDirection::Column,
+                row_gap: px(7),
+            }
+            Children [
+                @label_scene("GRID + PLAYBACK", 12)
+                --
+                @button_row()
+                Children [
+                    @action_button("5x4", EditorAction::Grid(5, 4))
+                    --
+                    @action_button("2x2", EditorAction::Grid(2, 2))
+                    --
+                    @action_button("3x3", EditorAction::Grid(3, 3))
+                    --
+                    @action_button("4x4", EditorAction::Grid(4, 4))
                 ]
-            ),
-            (
-                create_button_row(),
-                Children::spawn(SpawnWith(move |row: &mut ChildSpawner| {
-                    row.spawn(create_action_button("Reset", EditorAction::Reset));
-                    if can_animate {
-                        row.spawn(create_action_button(
-                            "Animate",
-                            EditorAction::ToggleAnimation,
-                        ));
-                    } else {
-                        row.spawn(create_section_label("No interior points"));
+                --
+                @button_row()
+                Children [
+                    @action_button("Reset", EditorAction::Reset)
+                    --
+                    @{can_animate.then(|| action_button("Animate", EditorAction::ToggleAnimation))}
+                    @{(!can_animate).then(|| label_scene("No interior points", 12))}
+                ]
+            ]
+            --
+            Node {
+                min_width: px(370),
+                flex_basis: px(370),
+                flex_grow: 1.0,
+                flex_direction: FlexDirection::Column,
+                row_gap: px(7),
+            }
+            Children [
+                @label_scene("SELECTED POINT / RGBA", 12)
+                --
+                Node { align_items: AlignItems::Center, column_gap: px(10) }
+                Children [
+                    SelectedSwatch
+                    Node {
+                        width: px(34),
+                        height: px(34),
+                        border: UiRect::all(px(2)),
+                        border_radius: BorderRadius::all(px(7)),
                     }
-                }))
-            ),
-        ],
-    ));
-
-    parent.spawn((
-        Node {
-            min_width: px(370),
-            flex_basis: px(370),
-            flex_grow: 1.0,
-            flex_direction: FlexDirection::Column,
-            row_gap: px(7),
-            ..default()
-        },
-        children![
-            create_section_label("SELECTED POINT / RGBA"),
-            (
-                Node {
-                    flex_direction: FlexDirection::Row,
-                    align_items: AlignItems::Center,
-                    column_gap: px(10),
-                    ..default()
-                },
-                children![
-                    (
-                        SelectedSwatch,
-                        Node {
-                            width: px(34),
-                            height: px(34),
-                            border: UiRect::all(px(2)),
-                            border_radius: BorderRadius::all(px(7)),
-                            ..default()
-                        },
-                        BorderColor::all(Color::WHITE),
-                        BackgroundColor(selected.color),
-                    ),
-                    (
-                        Node {
-                            flex_grow: 1.0,
-                            flex_direction: FlexDirection::Column,
-                            row_gap: px(5),
-                            ..default()
-                        },
-                        children![
-                            create_channel_slider(0, rgba[0]),
-                            create_channel_slider(1, rgba[1]),
-                            create_channel_slider(2, rgba[2]),
-                            create_channel_slider(3, rgba[3]),
-                        ]
-                    ),
+                    BorderColor::all(Color::WHITE)
+                    BackgroundColor(color)
+                    --
+                    Node { flex_grow: 1.0, flex_direction: FlexDirection::Column, row_gap: px(5) }
+                    Children [{sliders}]
                 ]
-            ),
-        ],
-    ));
+            ]
+            --
+            @preview_controls()
+        ]
+    }
+}
 
-    parent.spawn((
+fn preview_controls() -> impl Scene {
+    use InterpolationColorSpace::*;
+    let spaces = [
+        ("Linear", LinearRgba),
+        ("sRGB", Srgba),
+        ("OKLab", Oklaba),
+        ("OKLCH", Oklcha),
+        ("OKLCH Long", OklchaLong),
+        ("HSL", Hsla),
+        ("HSL Long", HslaLong),
+        ("HSV", Hsva),
+        ("HSV Long", HsvaLong),
+        ("OKHSL", Okhsla),
+        ("OKHSL Long", OkhslaLong),
+    ]
+    .into_iter()
+    .map(|(label, space)| action_button(label, EditorAction::SetColorSpace(space)))
+    .collect::<Vec<_>>();
+    bsn! {
         Node {
             min_width: px(300),
             flex_basis: px(300),
             flex_grow: 1.0,
             flex_direction: FlexDirection::Column,
             row_gap: px(7),
-            ..default()
-        },
-        children![
-            create_section_label("COLOR + PREVIEWS + DEBUG"),
-            (
-                create_button_row(),
-                children![
-                    create_action_button(
-                        "Vertex",
-                        EditorAction::SetColorInterpolation(
-                            MeshGradientColorInterpolation::Vertex,
-                        ),
-                    ),
-                    create_action_button(
-                        "Bicubic",
-                        EditorAction::SetColorInterpolation(
-                            MeshGradientColorInterpolation::Bicubic,
-                        ),
-                    ),
-                ]
-            ),
-            (
-                create_button_row(),
-                children![
-                    create_action_button(
-                        "Linear",
-                        EditorAction::SetColorSpace(InterpolationColorSpace::LinearRgba),
-                    ),
-                    create_action_button(
-                        "sRGB",
-                        EditorAction::SetColorSpace(InterpolationColorSpace::Srgba),
-                    ),
-                    create_action_button(
-                        "OKLab",
-                        EditorAction::SetColorSpace(InterpolationColorSpace::Oklaba),
-                    ),
-                    create_action_button("OKLCH", EditorAction::SetColorSpace(InterpolationColorSpace::Oklcha)),
-                    create_action_button("OKLCH Long", EditorAction::SetColorSpace(InterpolationColorSpace::OklchaLong)),
-                    create_action_button("HSL", EditorAction::SetColorSpace(InterpolationColorSpace::Hsla)),
-                    create_action_button("HSL Long", EditorAction::SetColorSpace(InterpolationColorSpace::HslaLong)),
-                    create_action_button("HSV", EditorAction::SetColorSpace(InterpolationColorSpace::Hsva)),
-                    create_action_button("HSV Long", EditorAction::SetColorSpace(InterpolationColorSpace::HsvaLong)),
-                    create_action_button("OKHSL", EditorAction::SetColorSpace(InterpolationColorSpace::Okhsla)),
-                    create_action_button("OKHSL Long", EditorAction::SetColorSpace(InterpolationColorSpace::OkhslaLong)),
-                ]
-            ),
-            (
-                create_button_row(),
-                children![
-                    create_action_button("Background", EditorAction::ToggleBackground),
-                    create_action_button("Border", EditorAction::ToggleBorder),
-                ]
-            ),
-            (
-                create_button_row(),
-                children![create_action_button("Debug UI", EditorAction::ToggleDebugUi)]
-            ),
-            (
-                StateReadout,
-                Node {
-                    height: px(60),
-                    overflow: Overflow::clip(),
-                    ..default()
-                },
-                Text::new(""),
-                TextFont::from_font_size(12.0),
-                TextColor(TEXT),
-            ),
-        ],
-    ));
-}
-
-fn create_section_label(label: &'static str) -> impl Bundle {
-    (
-        Text::new(label),
-        TextFont::from_font_size(12.0),
-        TextColor(MUTED),
-    )
-}
-
-fn create_button_row() -> Node {
-    Node {
-        flex_direction: FlexDirection::Row,
-        flex_wrap: FlexWrap::Wrap,
-        row_gap: px(7),
-        column_gap: px(7),
-        ..default()
+        }
+        Children [
+            @label_scene("COLOR + PREVIEWS + DEBUG", 12)
+            --
+            @button_row()
+            Children [
+                @action_button("Vertex", EditorAction::SetColorInterpolation(MeshGradientColorInterpolation::Vertex))
+                --
+                @action_button("Bicubic", EditorAction::SetColorInterpolation(MeshGradientColorInterpolation::Bicubic))
+            ]
+            --
+            @button_row()
+            Children [{spaces}]
+            --
+            @button_row()
+            Children [
+                @action_button("Background", EditorAction::ToggleBackground)
+                --
+                @action_button("Border", EditorAction::ToggleBorder)
+            ]
+            --
+            @button_row()
+            Children [ @action_button("Debug UI", EditorAction::ToggleDebugUi) ]
+            --
+            StateReadout
+            Node { height: px(60), overflow: Overflow::clip() }
+            Text::new("")
+            TextFont { font_size: px(12) }
+            TextColor(TEXT)
+        ]
     }
 }
 
-fn create_action_button(label: &'static str, action: EditorAction) -> impl Bundle {
-    (
-        action,
-        Button,
-        Hovered::default(),
+fn label_scene(label: &'static str, size: i32) -> impl Scene {
+    bsn! {
+        Text::new(label)
+        TextFont { font_size: px(size) }
+        TextColor(MUTED)
+    }
+}
+
+fn button_row() -> impl Scene {
+    bsn! { Node { flex_wrap: FlexWrap::Wrap, row_gap: px(7), column_gap: px(7) } }
+}
+
+fn action_button(label: &'static str, action: EditorAction) -> impl Scene {
+    bsn! {
+        action
+        Button
+        Hovered::default()
         Node {
             height: px(31),
             min_width: px(62),
@@ -698,88 +613,59 @@ fn create_action_button(label: &'static str, action: EditorAction) -> impl Bundl
             border_radius: BorderRadius::all(px(7)),
             align_items: AlignItems::Center,
             justify_content: JustifyContent::Center,
-            ..default()
-        },
-        BackgroundColor(Color::srgb(0.13, 0.16, 0.21)),
-        BorderColor::all(Color::srgb(0.22, 0.27, 0.34)),
-        children![(
-            Text::new(label),
-            TextFont::from_font_size(12.0),
-            TextColor(TEXT),
-            Pickable::IGNORE,
-        )],
-    )
+        }
+        BackgroundColor(Color::srgb(0.13, 0.16, 0.21))
+        BorderColor::all(Color::srgb(0.22, 0.27, 0.34))
+        Children [
+            Text::new(label)
+            TextFont { font_size: px(12) }
+            TextColor(TEXT)
+            Pickable::IGNORE
+        ]
+    }
 }
 
-fn create_channel_slider(index: usize, value: f32) -> impl Bundle {
+fn channel_slider(index: usize, value: f32) -> impl Scene {
     let label = ["R", "G", "B", "A"][index];
-    (
-        Node {
-            height: px(19),
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            column_gap: px(7),
-            ..default()
-        },
-        children![
-            (
-                Text::new(label),
-                TextFont::from_font_size(11.0),
-                TextColor(MUTED),
+    bsn! {
+        Node { height: px(19), align_items: AlignItems::Center, column_gap: px(7) }
+        Children [
+            @label_scene(label, 11)
+            Node { width: px(11) }
+            --
+            ChannelSlider(index)
+            Slider::default()
+            SliderValue(value)
+            SliderRange::new(0.0, 1.0)
+            Hovered::default()
+            Node { width: px(190), height: px(14), align_items: AlignItems::Center }
+            Children [
                 Node {
-                    width: px(11),
-                    ..default()
-                },
-            ),
-            (
-                ChannelSlider(index),
-                Slider::default(),
-                SliderValue(value),
-                SliderRange::new(0.0, 1.0),
-                Hovered::default(),
+                    position_type: PositionType::Absolute,
+                    width: percent(100),
+                    height: px(5),
+                    border_radius: BorderRadius::MAX,
+                }
+                BackgroundColor(Color::srgb(0.18, 0.21, 0.27))
+                --
+                SliderThumb
                 Node {
-                    width: px(190),
-                    height: px(14),
-                    align_items: AlignItems::Center,
-                    ..default()
-                },
-                children![
-                    (
-                        Node {
-                            position_type: PositionType::Absolute,
-                            width: percent(100),
-                            height: px(5),
-                            border_radius: BorderRadius::MAX,
-                            ..default()
-                        },
-                        BackgroundColor(Color::srgb(0.18, 0.21, 0.27)),
-                    ),
-                    (
-                        SliderThumb,
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: percent(value * 100.0),
-                            width: px(12),
-                            height: px(12),
-                            border_radius: BorderRadius::MAX,
-                            ..default()
-                        },
-                        BackgroundColor(ACCENT),
-                    ),
-                ],
-            ),
-            (
-                ChannelValue(index),
-                Text::new(format!("{value:.2}")),
-                TextFont::from_font_size(11.0),
-                TextColor(TEXT),
-                Node {
-                    width: px(32),
-                    ..default()
-                },
-            ),
-        ],
-    )
+                    position_type: PositionType::Absolute,
+                    left: percent(value * 100.0),
+                    width: px(12),
+                    height: px(12),
+                    border_radius: BorderRadius::MAX,
+                }
+                BackgroundColor(ACCENT)
+            ]
+            --
+            ChannelValue(index)
+            Text::new(format!("{value:.2}"))
+            TextFont { font_size: px(11) }
+            TextColor(TEXT)
+            Node { width: px(32) }
+        ]
+    }
 }
 
 fn handle_action(
@@ -1326,8 +1212,18 @@ mod tests {
         changes.debug_colors = debug_colors.iter().count();
     }
 
-    fn create_editor_sync_app() -> App {
+    fn scene_app() -> App {
         let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+        ));
+        app
+    }
+
+    fn create_editor_sync_app() -> App {
+        let mut app = scene_app();
         app.insert_resource(EditorState::new())
             .init_resource::<EditorSyncChanges>()
             .add_systems(
@@ -1482,7 +1378,7 @@ mod tests {
 
     #[test]
     fn point_edits_only_update_affected_debug_visuals() {
-        let mut app = App::new();
+        let mut app = scene_app();
         app.insert_resource(EditorState::new())
             .init_resource::<EditorSyncChanges>()
             .add_systems(Update, (sync_editor, record_editor_sync_changes).chain());
@@ -1496,10 +1392,12 @@ mod tests {
         let points = app.world().resource::<EditorState>().mesh.points().to_vec();
         let selected = app
             .world_mut()
-            .spawn(create_control_point_handle(7, &points[7], true))
+            .spawn_scene(point_handle(7, points[7], true))
+            .unwrap()
             .id();
         app.world_mut()
-            .spawn(create_control_point_handle(0, &points[0], false));
+            .spawn_scene(point_handle(0, points[0], false))
+            .unwrap();
         let mut edges = Vec::new();
         for (from, to) in [(7, 8), (0, 1)] {
             edges.push(
@@ -1603,7 +1501,7 @@ mod tests {
 
     #[test]
     fn grid_rebuild_preserves_narrow_layout_without_window_changes() {
-        let mut app = App::new();
+        let mut app = scene_app();
         app.insert_resource(EditorState::new())
             .init_resource::<LayoutChanges>()
             .add_systems(
