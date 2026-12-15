@@ -25,7 +25,7 @@ use bevy_math::{
     FloatOrd, Rect, Vec2,
 };
 use bevy_math::{Affine2, Mat3, UVec4, Vec2Swizzles, Vec4};
-use bevy_mesh::VertexBufferLayout;
+use bevy_mesh::{Indices, VertexBufferLayout};
 use bevy_platform::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -1300,33 +1300,14 @@ impl GpuMeshTopologyCache {
             return topology.clone();
         }
         let topology = ParameterTopology::new(key);
-        let (indices, index_format) = if topology.vertices.len() <= u16::MAX as usize + 1 {
-            let indices: Vec<u16> = topology
-                .indices
-                .iter()
-                .map(|&index| {
-                    u16::try_from(index)
-                        .expect("topology with at most 65536 vertices uses u16 indices")
-                })
-                .collect();
-            (
-                render_device.create_buffer_with_data(&BufferInitDescriptor {
-                    label: Some("ui_mesh_gradient_parameter_indices"),
-                    contents: cast_slice::<u16, u8>(&indices),
-                    usage: BufferUsages::INDEX,
-                }),
-                IndexFormat::Uint16,
-            )
-        } else {
-            (
-                render_device.create_buffer_with_data(&BufferInitDescriptor {
-                    label: Some("ui_mesh_gradient_parameter_indices"),
-                    contents: cast_slice::<u32, u8>(&topology.indices),
-                    usage: BufferUsages::INDEX,
-                }),
-                IndexFormat::Uint32,
-            )
-        };
+        let indices = render_device.create_buffer_with_data(&BufferInitDescriptor {
+            label: Some("ui_mesh_gradient_parameter_indices"),
+            contents: match &topology.indices {
+                Indices::U16(indices) => cast_slice(indices),
+                Indices::U32(indices) => cast_slice(indices),
+            },
+            usage: BufferUsages::INDEX,
+        });
         let gpu = Arc::new(GpuParameterTopology {
             key: key.clone(),
             vertices: render_device.create_buffer_with_data(&BufferInitDescriptor {
@@ -1335,7 +1316,7 @@ impl GpuMeshTopologyCache {
                 usage: BufferUsages::VERTEX,
             }),
             indices,
-            index_format,
+            index_format: IndexFormat::from(&topology.indices),
             index_count: topology.indices.len() as u32,
         });
         self.entries.insert(key.clone(), gpu.clone());
@@ -1404,8 +1385,10 @@ fn unwrap_mesh_hues(colors: &mut [Vec4], width: usize, space: InterpolationColor
     // Match the shared shader's saturation/chroma guard. Resolve undefined hues
     // from the nearest chromatic grid point before choosing winding, so gray
     // points do not introduce arbitrary hue excursions.
+    let chromatic_count = colors.iter().filter(|color| color.y >= 0.0001).count();
     let mut chromatic = Vec::new();
-    if colors.iter().any(|color| color.y < 0.0001) {
+    if chromatic_count < colors.len() {
+        chromatic.reserve_exact(chromatic_count);
         chromatic.extend(
             colors
                 .iter()

@@ -11,6 +11,7 @@
 //! spends triangles only where the rasterizer would reveal a patch diagonal.
 
 use bevy_math::{DVec2, Mat2, Vec2};
+use bevy_mesh::Indices;
 use bevy_platform::sync::Arc;
 use bevy_ui::{MeshGradient, MeshGradientColorInterpolation};
 use bytemuck::{Pod, Zeroable};
@@ -98,6 +99,12 @@ pub(crate) struct TopologyKey {
     factors: SmallVec<[u16; 16]>,
 }
 
+#[derive(Clone, Copy)]
+struct Refinement {
+    index: usize,
+    factor: u16,
+}
+
 impl TopologyKey {
     fn new_uniform(width: usize, height: usize, subdivisions: usize) -> Self {
         let factors = core::iter::repeat_n(
@@ -132,28 +139,26 @@ impl TopologyKey {
         self.width == other.width && self.height == other.height
     }
 
-    fn try_double_u_subdivisions(&self, column: usize, row: usize) -> Option<Self> {
+    fn try_double_u_subdivisions(&self, column: usize, row: usize) -> Option<Refinement> {
         let subdivisions = self.u_subdivisions(column, row);
         if subdivisions >= MAX_SUBDIVISIONS {
             return None;
         }
-        let mut next = self.clone();
-        let index = next.compute_patch_index(column, row);
-        next.factors[index] =
-            Self::pack_subdivisions(subdivisions * 2, self.v_subdivisions(column, row));
-        Some(next)
+
+        let index = self.compute_patch_index(column, row);
+        let factor = Self::pack_subdivisions(subdivisions * 2, self.v_subdivisions(column, row));
+        Some(Refinement { index, factor })
     }
 
-    fn try_double_v_subdivisions(&self, column: usize, row: usize) -> Option<Self> {
+    fn try_double_v_subdivisions(&self, column: usize, row: usize) -> Option<Refinement> {
         let subdivisions = self.v_subdivisions(column, row);
         if subdivisions >= MAX_SUBDIVISIONS {
             return None;
         }
-        let mut next = self.clone();
-        let index = next.compute_patch_index(column, row);
-        next.factors[index] =
-            Self::pack_subdivisions(self.u_subdivisions(column, row), subdivisions * 2);
-        Some(next)
+
+        let index = self.compute_patch_index(column, row);
+        let factor = Self::pack_subdivisions(self.u_subdivisions(column, row), subdivisions * 2);
+        Some(Refinement { index, factor })
     }
 
     fn fits_within(&self, cap: &Self) -> bool {
@@ -244,13 +249,28 @@ impl ParameterVertex {
 
 pub(crate) struct ParameterTopology {
     pub vertices: Vec<ParameterVertex>,
-    pub indices: Vec<u32>,
+    pub indices: Indices,
 }
 
 impl ParameterTopology {
     pub fn new(key: &TopologyKey) -> Self {
-        let mut vertices = Vec::new();
-        let mut indices = Vec::with_capacity(key.count_triangles() * 3);
+        let vertex_count: usize = key
+            .factors
+            .iter()
+            .map(|&factor| {
+                let columns = usize::from(factor & 0xff);
+                let rows = usize::from(factor >> 8);
+                (columns + 1) * (rows + 1)
+            })
+            .sum();
+        let mut vertices = Vec::with_capacity(vertex_count);
+        let index_count = key.count_triangles() * 3;
+        // Indices::extend reserves u16::MAX for primitive restart.
+        let mut indices = if vertex_count <= u16::MAX as usize {
+            Indices::U16(Vec::with_capacity(index_count))
+        } else {
+            Indices::U32(Vec::with_capacity(index_count))
+        };
         for row in 0..key.height - 1 {
             for column in 0..key.width - 1 {
                 let columns = key.u_subdivisions(column, row);
@@ -294,7 +314,7 @@ impl ParameterTopology {
                         let b = a + 1;
                         let c = a + (columns + 1) as u32;
                         let d = c + 1;
-                        indices.extend_from_slice(&[a, b, d, a, d, c]);
+                        indices.extend([a, b, d, a, d, c]);
                     }
                 }
             }
@@ -907,8 +927,8 @@ impl ScreenBounds {
                 return topology;
             }
             let [column, row] = current.worst_patch;
-            if let Some(next) = self.refine_patch(&topology, column, row, cap) {
-                topology = next;
+            if let Some(next) = self.refine_patch(&mut topology, column, row, cap) {
+                topology.factors[next.index] = next.factor;
                 continue;
             }
 
@@ -928,7 +948,7 @@ impl ScreenBounds {
                     let error = self.estimate_patch_error(x, y, &topology);
                     if !error.meets_tolerance(fraction)
                         && error.compute_severity() > worst
-                        && let Some(candidate) = self.refine_patch(&topology, x, y, cap)
+                        && let Some(candidate) = self.refine_patch(&mut topology, x, y, cap)
                     {
                         next = Some(candidate);
                         worst = error.compute_severity();
@@ -938,18 +958,18 @@ impl ScreenBounds {
             let Some(candidate) = next else {
                 return topology;
             };
-            topology = candidate;
+            topology.factors[candidate.index] = candidate.factor;
         }
     }
 
     fn refine_patch(
         &self,
-        topology: &TopologyKey,
+        topology: &mut TopologyKey,
         column: usize,
         row: usize,
         cap: Option<&TopologyKey>,
-    ) -> Option<TopologyKey> {
-        let mut candidates = SmallVec::<[TopologyKey; 6]>::new();
+    ) -> Option<Refinement> {
+        let mut candidates = SmallVec::<[Refinement; 6]>::new();
         candidates.extend(
             [
                 topology.try_double_u_subdivisions(column, row),
@@ -972,7 +992,7 @@ impl ScreenBounds {
         if row + 1 < self.height - 1 && columns > topology.u_subdivisions(column, row + 1) {
             candidates.extend(topology.try_double_u_subdivisions(column, row + 1));
         }
-        self.find_best_refinement(candidates, cap, Self::compute_error_score)
+        self.find_best_refinement(topology, candidates, cap, Self::compute_error_score)
     }
 
     fn refine_base(
@@ -993,47 +1013,48 @@ impl ScreenBounds {
             ]
             .into_iter()
             .flatten();
-            let Some(candidate) =
-                self.find_best_refinement(candidates, cap, Self::compute_base_error_score)
-            else {
+            let Some(candidate) = self.find_best_refinement(
+                &mut topology,
+                candidates,
+                cap,
+                Self::compute_base_error_score,
+            ) else {
                 return topology;
             };
-            topology = candidate;
+            topology.factors[candidate.index] = candidate.factor;
         }
     }
 
     fn find_best_refinement(
         &self,
-        candidates: impl IntoIterator<Item = TopologyKey>,
+        topology: &mut TopologyKey,
+        candidates: impl IntoIterator<Item = Refinement>,
         cap: Option<&TopologyKey>,
         compute_score: impl Fn(&Self, &TopologyKey) -> ErrorScore,
-    ) -> Option<TopologyKey> {
-        let mut best: Option<(TopologyKey, ErrorScore)> = None;
+    ) -> Option<Refinement> {
+        let mut best: Option<(Refinement, ErrorScore, usize)> = None;
         for candidate in candidates {
-            if candidate.count_triangles() > MAX_TRIANGLES
-                || cap.is_some_and(|cap| !candidate.fits_within(cap))
-            {
-                continue;
+            // Score each change against the same grid without copying all patch factors.
+            let Refinement { index, factor } = candidate;
+            let old = core::mem::replace(&mut topology.factors[index], factor);
+            let count = topology.count_triangles();
+            if count <= MAX_TRIANGLES && cap.is_none_or(|cap| topology.fits_within(cap)) {
+                let score = compute_score(self, topology);
+                if best.as_ref().is_none_or(|(_, best_score, best_count)| {
+                    score
+                        .maximum
+                        .total_cmp(&best_score.maximum)
+                        .then_with(|| score.sum.total_cmp(&best_score.sum))
+                        .then_with(|| score.shape.total_cmp(&best_score.shape))
+                        .then_with(|| count.cmp(best_count))
+                        .is_lt()
+                }) {
+                    best = Some((candidate, score, count));
+                }
             }
-            let score = compute_score(self, &candidate);
-            let improves_best = best.as_ref().is_none_or(|(best_topology, best_score)| {
-                score
-                    .maximum
-                    .total_cmp(&best_score.maximum)
-                    .then_with(|| score.sum.total_cmp(&best_score.sum))
-                    .then_with(|| score.shape.total_cmp(&best_score.shape))
-                    .then_with(|| {
-                        candidate
-                            .count_triangles()
-                            .cmp(&best_topology.count_triangles())
-                    })
-                    .is_lt()
-            });
-            if improves_best {
-                best = Some((candidate, score));
-            }
+            topology.factors[index] = old;
         }
-        best.map(|(topology, _)| topology)
+        best.map(|(change, _, _)| change)
     }
 
     fn estimate_error_bound(&self, topology: &TopologyKey) -> ErrorBound {
@@ -1972,6 +1993,26 @@ mod tests {
     }
 
     #[test]
+    fn topology_uses_the_smallest_supported_index_format() {
+        for (size, subdivisions) in [(3, 8), (5, 64)] {
+            let key = TopologyKey::new_uniform(size, size, subdivisions);
+            let topology = ParameterTopology::new(&key);
+            assert_eq!(matches!(topology.indices, Indices::U16(_)), size == 3);
+            assert_eq!(topology.indices.len(), key.count_triangles() * 3);
+            assert_eq!(
+                topology.indices.iter().max(),
+                Some(topology.vertices.len() - 1)
+            );
+            let stride = subdivisions + 1;
+            assert!(topology
+                .indices
+                .iter()
+                .take(6)
+                .eq([0, 1, stride + 1, 0, stride + 1, stride]));
+        }
+    }
+
+    #[test]
     fn topology_packs_vertices_and_preserves_shared_edges() {
         assert_eq!(size_of::<ParameterVertex>(), 8);
         let key = TopologyKey::new_uniform(3, 3, 8);
@@ -2030,15 +2071,8 @@ mod tests {
 
     #[test]
     fn nonuniform_topology_snaps_fine_edges_to_coarse_chords() {
-        let key = TopologyKey::new_uniform(3, 3, 1)
-            .try_double_u_subdivisions(0, 0)
-            .unwrap()
-            .try_double_u_subdivisions(0, 0)
-            .unwrap()
-            .try_double_v_subdivisions(0, 0)
-            .unwrap()
-            .try_double_v_subdivisions(0, 0)
-            .unwrap();
+        let mut key = TopologyKey::new_uniform(3, 3, 1);
+        key.factors[0] = TopologyKey::pack_subdivisions(4, 4);
         let topology = ParameterTopology::new(&key);
         let fine_right: Vec<_> = topology
             .vertices

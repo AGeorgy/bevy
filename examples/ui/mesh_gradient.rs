@@ -54,14 +54,14 @@ impl EditorState {
         let mesh = MeshGradient::new_with_geometry(
             DEFAULT_WIDTH,
             DEFAULT_HEIGHT,
-            points.clone(),
+            points,
             InterpolationColorSpace::LinearRgba,
             MeshGradientGeometry::AllowFolds,
         )
         .expect("preset must be valid");
         Self {
             mesh,
-            rest: points,
+            rest: Vec::new(),
             selected: 7,
             animate: false,
             elapsed: 0.0,
@@ -76,9 +76,8 @@ impl EditorState {
     fn replace_grid(&mut self, width: usize, height: usize) {
         let dimensions_changed = self.mesh.dimensions() != (width, height);
         let points = create_preset_points(width, height);
-        match self.mesh.try_replace_grid(width, height, points.clone()) {
+        match self.mesh.try_replace_grid(width, height, points) {
             Ok(()) => {
-                self.rest = points;
                 self.selected = (width * height) / 2;
                 self.animate = false;
                 self.elapsed = 0.0;
@@ -105,7 +104,9 @@ impl EditorState {
             return;
         }
         self.animate = !self.animate;
-        self.rest = self.mesh.points().to_vec();
+        if self.animate {
+            self.mesh.points().clone_into(&mut self.rest);
+        }
         self.elapsed = 0.0;
         self.status = if self.animate {
             "Animation enabled; direct editing will pause it".into()
@@ -804,19 +805,21 @@ fn animate_control_points(time: Res<Time>, mut state: ResMut<EditorState>) {
         return;
     }
     state.elapsed += time.delta_secs();
-    let mut candidate = state.rest.clone();
+    let state = &mut *state;
     let (width, height) = state.mesh.dimensions();
     let displacement = Vec2::new(
         0.035 * ops::sin(state.elapsed),
         0.025 * ops::cos(state.elapsed * 0.7),
     );
-    for row in 1..height - 1 {
-        for column in 1..width - 1 {
-            let point = &mut candidate[row * width + column];
-            point.position += displacement;
+    if let Err(error) = state.mesh.try_edit_points(|points| {
+        for row in 1..height - 1 {
+            for column in 1..width - 1 {
+                let index = row * width + column;
+                points[index].position = state.rest[index].position + displacement;
+            }
         }
-    }
-    if let Err(error) = state.mesh.try_replace_points(candidate) {
+        Ok(())
+    }) {
         state.reject("animation frame", error);
     }
 }
@@ -1104,6 +1107,28 @@ mod tests {
         state.replace_grid(3, 3);
         state.toggle_animation();
         assert!(state.animate);
+    }
+
+    #[test]
+    fn animation_reuses_storage_and_does_not_accumulate_displacement() {
+        let mut state = EditorState::new();
+        state.toggle_animation();
+        let storage = state.mesh.points().as_ptr();
+        let mut app = App::new();
+        app.insert_resource(state)
+            .init_resource::<Time>()
+            .add_systems(Update, animate_control_points);
+        // At time zero each frame should have the same vertical offset.
+        for _ in 0..2 {
+            app.update();
+            let state = app.world().resource::<EditorState>();
+            assert_eq!(state.mesh.points().as_ptr(), storage);
+            assert_eq!(state.mesh.points()[0], state.rest[0]);
+            assert_eq!(
+                state.mesh.points()[7].position,
+                state.rest[7].position + Vec2::new(0.0, 0.025)
+            );
+        }
     }
 
     #[test]

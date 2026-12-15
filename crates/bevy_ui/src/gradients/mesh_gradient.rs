@@ -5,7 +5,12 @@ use bevy_math::Vec2;
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 #[cfg(feature = "serialize")]
 use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
+use smallvec::SmallVec;
 use thiserror::Error;
+
+// Keep temporary point data inline for common grids up to 5 by 4.
+// Larger grids and the heavier Bézier row cache use heap storage.
+const INLINE_POINTS: usize = 20;
 
 /// The smallest supported mesh-gradient dimension.
 pub const MIN_MESH_GRADIENT_DIMENSION: usize = 2;
@@ -526,9 +531,18 @@ impl MeshGradient {
     where
         F: FnOnce(&mut [MeshGradientPoint]) -> Result<(), MeshGradientError>,
     {
-        let mut candidate = self.points.clone();
+        let mut candidate =
+            SmallVec::<[MeshGradientPoint; INLINE_POINTS]>::from_slice(&self.points);
         edit(&mut candidate)?;
-        self.try_replace_points(candidate)
+        Self::validate(
+            self.width,
+            self.height,
+            &candidate,
+            self.color_space,
+            self.geometry,
+        )?;
+        self.points.copy_from_slice(&candidate);
+        Ok(())
     }
 
     /// Replaces all points without changing the grid dimensions.
@@ -646,7 +660,7 @@ impl MeshGradient {
             });
         }
 
-        let mut values = Vec::with_capacity(points.len());
+        let mut values = SmallVec::<[[f64; 6]; INLINE_POINTS]>::with_capacity(points.len());
         for (index, point) in points.iter().enumerate() {
             if !point.position.is_finite() {
                 return Err(MeshGradientError::NonFinitePosition { point: index });
@@ -1815,6 +1829,7 @@ mod tests {
     #[test]
     fn batch_edits_validate_only_the_complete_candidate() {
         let mut mesh = create_regular_mesh(3, 3);
+        let storage = mesh.points().as_ptr();
         mesh.try_edit_points(|points| {
             points.swap(3, 4);
             points.swap(4, 3);
@@ -1822,6 +1837,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        assert_eq!(mesh.points().as_ptr(), storage);
         assert_eq!(mesh.point(4).unwrap().position, Vec2::new(0.55, 0.45));
     }
 
