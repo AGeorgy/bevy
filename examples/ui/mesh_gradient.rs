@@ -396,19 +396,21 @@ fn spawn_preview_column(parent: &mut ChildSpawnerCommands, state: &EditorState, 
 }
 
 fn spawn_preview(parent: &mut ChildSpawnerCommands, state: &EditorState, kind: PreviewKind) {
-    let show = match kind {
-        PreviewKind::Background => state.show_background,
-        PreviewKind::Border => state.show_border,
+    let inset = UiRect::all(px(24));
+    let (show, margin, border, radius, min_height) = match kind {
+        PreviewKind::Background => (state.show_background, inset, UiRect::ZERO, 10, 132),
+        PreviewKind::Border => (state.show_border, UiRect::ZERO, inset, 34, 180),
     };
     let mut entity = parent.spawn((
         kind,
         Node {
             position_type: PositionType::Relative,
             flex_grow: 1.0,
-            width: percent(100),
-            min_height: px(180),
-            border: UiRect::all(px(24)),
-            border_radius: BorderRadius::all(px(34)),
+            // Keep the handle gutter outside the editable mesh's coordinate space.
+            min_height: px(min_height),
+            margin,
+            border,
+            border_radius: BorderRadius::all(px(radius)),
             ..default()
         },
         BackgroundColor(Color::srgb(0.055, 0.065, 0.09)),
@@ -835,7 +837,7 @@ fn select_point(
 }
 
 fn logical_canvas_size(canvas: &ComputedNode) -> Vec2 {
-    canvas.padding_box().size() * canvas.inverse_scale_factor()
+    canvas.size() * canvas.inverse_scale_factor()
 }
 
 fn drag_point(
@@ -1211,7 +1213,7 @@ mod tests {
     }
 
     #[test]
-    fn point_input_respects_canvas_scale_borders_and_grid_replacement() {
+    fn point_input_matches_rendered_canvas_and_ignores_replaced_grid() {
         use bevy::{
             camera::NormalizedRenderTarget,
             picking::{
@@ -1224,10 +1226,15 @@ mod tests {
         app.add_observer(select_point).add_observer(drag_point);
         app.update();
         let world = app.world_mut();
+        let canvas_node = world
+            .query_filtered::<&Node, With<EditorCanvas>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(canvas_node.border, UiRect::ZERO);
         let mut canvas = world.query_filtered::<&mut ComputedNode, With<EditorCanvas>>();
         let mut node = canvas.single_mut(world).unwrap();
         node.size = Vec2::new(480.0, 280.0);
-        node.border = 40.0.into();
+
         node.inverse_scale_factor = 0.5;
         let (entity, _) = world
             .query::<(Entity, &ControlPoint)>()
@@ -1255,7 +1262,7 @@ mod tests {
         world.trigger(drag.clone());
         assert_eq!(
             world.resource::<EditorState>().mesh.points()[11].position,
-            start + Vec2::splat(0.25)
+            start + delta / Vec2::new(240., 140.)
         );
 
         world.resource_mut::<EditorState>().replace_grid(3, 3);
