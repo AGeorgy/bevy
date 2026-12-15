@@ -35,7 +35,7 @@ struct NextButton;
 struct CurrentColorSpaceLabel;
 
 /// Shows the mesh preview's interpolation space.
-#[derive(Component)]
+#[derive(Component, Clone, Default)]
 struct MeshColorSpaceLabel;
 
 /// Resource that holds the current settings for the app
@@ -59,6 +59,7 @@ fn setup(mut commands: Commands) {
     commands.spawn(Camera2d);
 
     let buttons_id = commands.spawn_scene(buttons_scene()).id();
+    let mesh_id = commands.spawn_scene(mesh_preview()).id();
 
     commands
         .spawn(Node {
@@ -214,37 +215,31 @@ fn setup(mut commands: Commands) {
                     });
                 });
             }
-
-            let mesh = create_compact_mesh_gradient();
-            commands
-                .spawn(Node {
-                    flex_direction: FlexDirection::Column,
-                    row_gap: px(5),
-                    ..default()
-                })
-                .with_children(|commands| {
-                    commands.spawn((
-                        MeshColorSpaceLabel,
-                        Text(format!("Mesh: {:?}", mesh.color_space())),
-                        TextFont {
-                            font_size: FontSize::Px(16.0),
-                            ..default()
-                        },
-                    ));
-                    commands.spawn((
-                        Node {
-                            width: px(150),
-                            height: px(90),
-                            border: UiRect::all(px(10)),
-                            border_radius: BorderRadius::all(px(20)),
-                            ..default()
-                        },
-                        BackgroundGradient::from(mesh.clone()),
-                        BorderGradient::from(mesh),
-                    ));
-                });
         })
+        .add_child(mesh_id)
         .add_child(buttons_id);
+}
+
+fn mesh_preview() -> impl Scene {
+    let mesh = create_compact_mesh_gradient();
+    let caption = format!("Mesh: {:?}", mesh.color_space());
+    bsn! {
+        Node { flex_direction: FlexDirection::Column, row_gap: px(5) }
+        Children [
+            MeshColorSpaceLabel
+            Text::new(caption)
+            TextFont { font_size: px(16) }
+            --
+            Node {
+                width: px(150),
+                height: px(90),
+                border: UiRect::all(px(10)),
+                border_radius: BorderRadius::all(px(20)),
+            }
+            BackgroundGradient::from(mesh.clone())
+            BorderGradient::from(mesh)
+        ]
+    }
 }
 
 fn create_compact_mesh_gradient() -> MeshGradient {
@@ -403,24 +398,32 @@ mod tests {
     #[test]
     fn color_space_buttons_update_mesh_background_and_border() {
         let mut app = App::new();
-        app.init_resource::<AppSettings>()
-            .add_observer(on_activate_change_space);
-        let button = app.world_mut().spawn((Button, NextButton)).id();
-        let mesh = create_compact_mesh_gradient();
-        assert_eq!(mesh.color_space(), COLOR_SPACES[0]);
-        let preview = app
-            .world_mut()
-            .spawn((
-                BackgroundGradient::from(mesh.clone()),
-                BorderGradient::from(mesh),
-            ))
-            .id();
-        let label = app
-            .world_mut()
-            .spawn((MeshColorSpaceLabel, Text::default()))
-            .id();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+        ))
+        .init_resource::<AppSettings>()
+        .add_systems(Startup, setup)
+        .add_observer(on_activate_change_space);
+        app.update();
 
-        let previous = app.world_mut().spawn((Button, PreviousButton)).id();
+        let world = app.world_mut();
+        let button = world
+            .query_filtered::<Entity, With<NextButton>>()
+            .single(world)
+            .unwrap();
+        let previous = world
+            .query_filtered::<Entity, With<PreviousButton>>()
+            .single(world)
+            .unwrap();
+        let label = world
+            .query_filtered::<Entity, With<MeshColorSpaceLabel>>()
+            .single(world)
+            .unwrap();
+        let preview = world.query::<(Entity, &BackgroundGradient)>().iter(world)
+            .find_map(|(entity, background)| matches!(background.0.as_slice(), [Gradient::Mesh(mesh)] if mesh.color_space() == COLOR_SPACES[0]).then_some(entity))
+            .unwrap();
         // Exercise both directions, including wraparound, for every UI space.
         for (button, direction) in [(button, 1isize), (previous, -1)] {
             for _ in 0..COLOR_SPACES.len() {
