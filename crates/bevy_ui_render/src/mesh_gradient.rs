@@ -879,17 +879,16 @@ impl ScreenBounds {
         {
             return error;
         }
-        let maximum = TopologyKey::new_uniform(self.width, self.height, MAX_SUBDIVISIONS);
-        if !self.estimate_error_bound(&maximum).meets_tolerance(1.0) {
-            return error;
-        }
 
+        // A capped patch can dominate both scores. Break ties with the total
+        // error so other patches can recover subdivisions after an edit.
         let minimum = TopologyKey::new_uniform(self.width, self.height, MIN_SUBDIVISIONS);
         let fresh = self.refine(minimum, 1.0, None);
-        let fresh_error = self.estimate_error_bound(&fresh);
-        if fresh_error.meets_tolerance(1.0) {
+        let fresh_score = self.compute_error_score(&fresh);
+        let retained = self.compute_error_score(previous);
+        if (fresh_score.maximum, fresh_score.sum) < (retained.maximum, retained.sum) {
             *previous = fresh;
-            fresh_error
+            fresh_score.bound
         } else {
             error
         }
@@ -1863,26 +1862,43 @@ mod tests {
 
     #[test]
     fn moving_contrast_reallocates_the_triangle_budget() {
-        let mut mesh = create_test_mesh(6, 0.0, 0.0, InterpolationColorSpace::LinearRgba);
-        let mut state = QualityState::default();
-        // Either half fits at full quality, but refining both exceeds the budget.
-        for side in [0..3, 3..6] {
-            for y in 0..6 {
-                for x in 0..6 {
-                    let red = if side.contains(&x) && (x + y) % 2 == 0 {
-                        256.0
-                    } else {
-                        0.0
-                    };
-                    mesh.try_set_color(y * 6 + x, Color::linear_rgba(red, 0.0, 0.0, 1.0))
-                        .unwrap();
+        // A permanently capped corner must not lock the budget on the old side.
+        for capped in [false, true] {
+            let mut mesh = create_test_mesh(6, 0.0, 0.0, InterpolationColorSpace::LinearRgba);
+            let mut state = QualityState::default();
+            // Either half fits at full quality, but refining both exceeds the budget.
+            for side in [0..3, 3..6] {
+                for y in 0..6 {
+                    for x in 0..6 {
+                        let red = if x == 0 && y == 0 && capped {
+                            8192.0
+                        } else if side.contains(&x) && (x + y) % 2 == 0 {
+                            256.0
+                        } else {
+                            0.0
+                        };
+                        mesh.try_set_color(y * 6 + x, Color::linear_rgba(red, 0.0, 0.0, 1.0))
+                            .unwrap();
+                    }
                 }
+                let bounds = create_surface_bounds(&mesh);
+                let axes = create_screen_axes(4096.0);
+                let selection = state.update(&bounds, axes);
+                let mut screen = ScreenBounds::default();
+                bounds.update_screen(axes, &mut screen, None);
+                for y in 0..5 {
+                    for x in 0..5 {
+                        let error = screen.estimate_patch_error(x, y, selection.key);
+                        assert_eq!(
+                            error.meets_tolerance(1.0),
+                            !capped || (x, y) != (0, 0),
+                            "patch ({x}, {y}): {error:?}"
+                        );
+                    }
+                }
+                assert!(selection.key.count_triangles() <= MAX_TRIANGLES);
+                assert_eq!(selection.report_cap, capped && side.start == 0);
             }
-            let bounds = create_surface_bounds(&mesh);
-            let selection = state.update(&bounds, create_screen_axes(4096.0));
-            assert!(selection.error.meets_tolerance(1.0));
-            assert!(selection.key.count_triangles() <= MAX_TRIANGLES);
-            assert!(!selection.report_cap);
         }
     }
 

@@ -23,7 +23,8 @@ use bevy::{
 
 const COLS: usize = 30;
 const MESH_COLS: usize = 10;
-const MESH_NODE_SIZE: f32 = 256.0;
+const MESH_NODE_SIZE: usize = 256;
+const MESH_VIEWPORT: usize = MESH_COLS * MESH_NODE_SIZE;
 const BENCHMARK_WARMUP_FRAMES: usize = 300;
 const BENCHMARK_SAMPLE_FRAMES: usize = 1_000;
 const UI_CPU_TIME: DiagnosticPath = DiagnosticPath::const_new("render/ui/elapsed_cpu");
@@ -64,7 +65,17 @@ impl Args {
     }
 }
 
-fn main() {
+// Keep the original 256 px cells through 100 meshes. Larger runs share
+// that viewport, with at least one physical pixel per cell on each axis.
+fn mesh_grid(count: usize) -> Option<(usize, usize)> {
+    if !(1..=MESH_VIEWPORT * MESH_VIEWPORT).contains(&count) {
+        return None;
+    }
+    let columns = MESH_COLS.max((count - 1).isqrt() + 1);
+    Some((columns, count.div_ceil(columns)))
+}
+
+fn main() -> AppExit {
     // `from_env` panics on the web
     #[cfg(not(target_family = "wasm"))]
     let mut args: Args = argh::from_env();
@@ -92,9 +103,16 @@ fn main() {
     );
 
     let resolution = if args.mesh {
+        let Some((_, rows)) = mesh_grid(total_gradients) else {
+            eprintln!(
+                "Mesh gradient count must be between 1 and {}.",
+                MESH_VIEWPORT * MESH_VIEWPORT
+            );
+            return AppExit::error();
+        };
         WindowResolution::new(
-            (MESH_COLS as f32 * MESH_NODE_SIZE) as u32,
-            (args.gradient_count().div_ceil(MESH_COLS) as f32 * MESH_NODE_SIZE) as u32,
+            MESH_VIEWPORT as u32,
+            (rows * MESH_NODE_SIZE).min(MESH_VIEWPORT) as u32,
         )
         .with_scale_factor_override(1.0)
     } else {
@@ -124,7 +142,7 @@ fn main() {
             .init_resource::<BenchmarkSamples>()
             .add_systems(Last, collect_benchmark);
     }
-    app.run();
+    app.run()
 }
 
 fn setup(mut commands: Commands, args: Res<Args>) {
@@ -132,8 +150,11 @@ fn setup(mut commands: Commands, args: Res<Args>) {
 
     commands.spawn(Camera2d);
 
-    let columns = if args.mesh { MESH_COLS } else { COLS };
-    let rows_to_spawn = args.gradient_count().div_ceil(columns);
+    let (columns, rows_to_spawn) = if args.mesh {
+        mesh_grid(args.gradient_count()).expect("mesh count validated at startup")
+    } else {
+        (COLS, args.gradient_count().div_ceil(COLS))
+    };
 
     // Create a grid of gradients
     commands
@@ -141,23 +162,15 @@ fn setup(mut commands: Commands, args: Res<Args>) {
             width: percent(100),
             height: percent(100),
             display: Display::Grid,
-            grid_template_columns: if args.mesh {
-                RepeatedGridTrack::px(columns as u16, MESH_NODE_SIZE)
-            } else {
-                RepeatedGridTrack::flex(columns as u16, 1.0)
-            },
-            grid_template_rows: if args.mesh {
-                RepeatedGridTrack::px(rows_to_spawn as u16, MESH_NODE_SIZE)
-            } else {
-                RepeatedGridTrack::flex(rows_to_spawn as u16, 1.0)
-            },
+            grid_template_columns: RepeatedGridTrack::flex(columns as u16, 1.0),
+            grid_template_rows: RepeatedGridTrack::flex(rows_to_spawn as u16, 1.0),
             ..default()
         })
         .with_children(|parent| {
             for i in 0..args.gradient_count() {
                 if args.mesh {
                     parent.spawn(GradientNode { index: i }).apply_scene(bsn! {
-                        Node { width: px(MESH_NODE_SIZE), height: px(MESH_NODE_SIZE) }
+                        Node { width: percent(100), height: percent(100) }
                         BackgroundGradient::from(create_mesh_gradient(i))
                     });
                     continue;
@@ -403,6 +416,16 @@ mod tests {
     use super::*;
     use bevy::diagnostic::{Diagnostic, DiagnosticMeasurement};
     use core::time::Duration;
+
+    #[test]
+    fn mesh_grid_fits_large_runs_in_the_same_viewport() {
+        assert_eq!(mesh_grid(0), None);
+        assert_eq!(mesh_grid(64), Some((10, 7)));
+        assert_eq!(mesh_grid(100), Some((10, 10)));
+        assert_eq!(mesh_grid(101), Some((11, 10)));
+        assert_eq!(mesh_grid(900), Some((30, 30)));
+        assert_eq!(mesh_grid(usize::MAX), None);
+    }
 
     #[test]
     fn latency_uses_middle_pair_and_nearest_rank() {
