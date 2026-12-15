@@ -908,36 +908,72 @@ impl ScreenBounds {
                 return topology;
             }
             let [column, row] = current.worst_patch;
-            let mut candidates = SmallVec::<[TopologyKey; 6]>::new();
-            candidates.extend(
-                [
-                    topology.try_double_u_subdivisions(column, row),
-                    topology.try_double_v_subdivisions(column, row),
-                ]
-                .into_iter()
-                .flatten(),
-            );
-            let columns = topology.u_subdivisions(column, row);
-            let rows = topology.v_subdivisions(column, row);
-            if column > 0 && rows > topology.v_subdivisions(column - 1, row) {
-                candidates.extend(topology.try_double_v_subdivisions(column - 1, row));
+            if let Some(next) = self.refine_patch(&topology, column, row, cap) {
+                topology = next;
+                continue;
             }
-            if column + 1 < self.width - 1 && rows > topology.v_subdivisions(column + 1, row) {
-                candidates.extend(topology.try_double_v_subdivisions(column + 1, row));
+
+            // A capped patch still contributes to the reported error. It must
+            // not prevent other patches from using the remaining budget.
+            if topology.count_triangles() + 2 * MIN_SUBDIVISIONS * MIN_SUBDIVISIONS > MAX_TRIANGLES
+            {
+                return topology;
             }
-            if row > 0 && columns > topology.u_subdivisions(column, row - 1) {
-                candidates.extend(topology.try_double_u_subdivisions(column, row - 1));
+            let mut next = None;
+            let mut worst = 0.0;
+            for y in 0..self.height - 1 {
+                for x in 0..self.width - 1 {
+                    if [x, y] == current.worst_patch {
+                        continue;
+                    }
+                    let error = self.estimate_patch_error(x, y, &topology);
+                    if !error.meets_tolerance(fraction)
+                        && error.compute_severity() > worst
+                        && let Some(candidate) = self.refine_patch(&topology, x, y, cap)
+                    {
+                        next = Some(candidate);
+                        worst = error.compute_severity();
+                    }
+                }
             }
-            if row + 1 < self.height - 1 && columns > topology.u_subdivisions(column, row + 1) {
-                candidates.extend(topology.try_double_u_subdivisions(column, row + 1));
-            }
-            let Some(candidate) =
-                self.find_best_refinement(candidates, cap, Self::compute_error_score)
-            else {
+            let Some(candidate) = next else {
                 return topology;
             };
             topology = candidate;
         }
+    }
+
+    fn refine_patch(
+        &self,
+        topology: &TopologyKey,
+        column: usize,
+        row: usize,
+        cap: Option<&TopologyKey>,
+    ) -> Option<TopologyKey> {
+        let mut candidates = SmallVec::<[TopologyKey; 6]>::new();
+        candidates.extend(
+            [
+                topology.try_double_u_subdivisions(column, row),
+                topology.try_double_v_subdivisions(column, row),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        let columns = topology.u_subdivisions(column, row);
+        let rows = topology.v_subdivisions(column, row);
+        if column > 0 && rows > topology.v_subdivisions(column - 1, row) {
+            candidates.extend(topology.try_double_v_subdivisions(column - 1, row));
+        }
+        if column + 1 < self.width - 1 && rows > topology.v_subdivisions(column + 1, row) {
+            candidates.extend(topology.try_double_v_subdivisions(column + 1, row));
+        }
+        if row > 0 && columns > topology.u_subdivisions(column, row - 1) {
+            candidates.extend(topology.try_double_u_subdivisions(column, row - 1));
+        }
+        if row + 1 < self.height - 1 && columns > topology.u_subdivisions(column, row + 1) {
+            candidates.extend(topology.try_double_u_subdivisions(column, row + 1));
+        }
+        self.find_best_refinement(candidates, cap, Self::compute_error_score)
     }
 
     fn refine_base(
@@ -1796,6 +1832,33 @@ mod tests {
         let mut alpha_state = QualityState::default();
         let alpha = alpha_state.update(&create_surface_bounds(&grid), create_screen_axes(1.0));
         assert_eq!(alpha.key, quiet.key);
+    }
+
+    #[test]
+    fn capped_patch_does_not_starve_a_distant_checkerboard() {
+        for red in [0.0, 8192.0] {
+            let points = [red, 0., 0., 1., 0., 0., 1., 0.]
+                .into_iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    MeshGradientPoint::new(
+                        Vec2::new((i % 4) as f32 / 3., (i / 4) as f32),
+                        Color::linear_rgb(r, 0., 0.),
+                    )
+                })
+                .collect();
+            let bounds = create_surface_bounds(&MeshGradient::new(4, 2, points).unwrap());
+            let axes = [DVec2::X * 1536., DVec2::Y * 512.];
+            // Start fresh so the normal case cannot pre-refine the last patch.
+            let mut state = QualityState::default();
+            let selection = state.update(&bounds, axes);
+            let mut screen = ScreenBounds::default();
+            bounds.update_screen(axes, &mut screen, None);
+            let error = screen.estimate_patch_error(2, 0, selection.key);
+            assert!(error.meets_tolerance(1.0), "{error:?} {:?}", selection.key);
+            assert_eq!(selection.report_cap, red > 0.);
+            assert!(selection.key.count_triangles() <= MAX_TRIANGLES);
+        }
     }
 
     #[test]
