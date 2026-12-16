@@ -1,6 +1,6 @@
 //! Stress test for animated UI gradients.
 //!
-//! Use `--mesh` to exercise checked 4x4 mesh gradients and `--benchmark` to
+//! Use `--mesh` to exercise 4x4 mesh gradients and `--benchmark` to
 //! collect frame, update, and UI render-pass timings.
 
 use argh::FromArgs;
@@ -245,20 +245,17 @@ fn animate_gradients(
         match bg_gradient.0.first_mut() {
             Some(Gradient::Mesh(mesh)) => {
                 let phase = t + node.index as f32 * 0.07;
-                mesh.try_edit_points(|points| {
-                    for row in 1..3 {
-                        for column in 1..3 {
-                            let point = &mut points[row * 4 + column];
-                            let offset = phase + row as f32 * 0.8 + column as f32 * 0.6;
-                            point.position = Vec2::new(
-                                column as f32 / 3.0 + sin(offset) * 0.022,
-                                row as f32 / 3.0 + sin(offset * 0.83) * 0.018,
-                            );
-                        }
+                let points = mesh.points_mut();
+                for row in 1..3 {
+                    for column in 1..3 {
+                        let point = &mut points[row * 4 + column];
+                        let offset = phase + row as f32 * 0.8 + column as f32 * 0.6;
+                        point.position = Vec2::new(
+                            column as f32 / 3.0 + sin(offset) * 0.022,
+                            row as f32 / 3.0 + sin(offset * 0.83) * 0.018,
+                        );
                     }
-                    Ok(())
-                })
-                .expect("the bounded benchmark animation must remain valid");
+                }
             }
             Some(Gradient::Linear(gradient)) => {
                 let offset = node.index as f32 * 0.01;
@@ -313,7 +310,7 @@ fn create_mesh_gradient(index: usize) -> MeshGradient {
             )
         })
     });
-    MeshGradient::from_colors(colors).expect("the benchmark mesh must be valid")
+    MeshGradient::from_colors(colors)
 }
 
 fn collect_benchmark(

@@ -4268,7 +4268,7 @@ doc-scrape-examples = true
 
 [package.metadata.example.mesh_gradient]
 name = "Mesh Gradient"
-description = "Edit a checked mesh gradient as synchronized UI background and border previews"
+description = "Edit a mesh gradient as synchronized UI background and border previews"
 category = "UI (User Interface)"
 wasm = true
 

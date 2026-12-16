@@ -1,8 +1,7 @@
-//! Edit a checked mesh gradient while previewing it as a UI background and border.
+//! Edit a mesh gradient while previewing it as a UI background and border.
 //!
 //! Drag a colored point in the left preview or select it and edit its RGBA channels.
 //! Drag points past each other to fold the surface and create sharp transitions.
-//! If [`MeshGradient`] rejects an edit, both previews retain the last valid mesh.
 //!
 //! **Debug UI** toggles the dashed control grid and draggable point circles.
 //! **Vertex** is the mobile default. It evaluates colors at tessellation
@@ -51,7 +50,7 @@ struct EditorState {
 
 impl EditorState {
     fn new() -> Self {
-        let mesh = MeshGradient::from_colors(REFERENCE_COLORS).expect("preset must be valid");
+        let mesh = MeshGradient::from_colors(REFERENCE_COLORS);
         Self {
             mesh,
             rest: Vec::new(),
@@ -111,12 +110,8 @@ impl EditorState {
     fn accept_point(&mut self, index: usize, candidate: MeshGradientPoint, action: &str) {
         self.animate = false;
         self.elapsed = 0.0;
-        match self.mesh.try_set_point(index, candidate) {
-            Ok(()) => {
-                self.status = format!("Accepted {action}; animation paused");
-            }
-            Err(error) => self.reject(action, error),
-        }
+        self.mesh.points_mut()[index] = candidate;
+        self.status = format!("Accepted {action}, animation paused");
     }
 
     fn reject(&mut self, action: &str, error: MeshGradientError) {
@@ -247,7 +242,7 @@ fn create_preset(
     space: InterpolationColorSpace,
 ) -> Result<MeshGradient, MeshGradientError> {
     if (width, height) == (DEFAULT_WIDTH, DEFAULT_HEIGHT) {
-        return MeshGradient::from_colors_in_color_space(REFERENCE_COLORS, space);
+        return Ok(MeshGradient::from_colors(REFERENCE_COLORS).in_color_space(space));
     }
     let points = (0..width * height)
         .map(|index| {
@@ -268,7 +263,7 @@ fn create_preset(
             MeshGradientPoint::new(position, color)
         })
         .collect();
-    MeshGradient::try_from_vec_in_color_space(width, height, points, space)
+    MeshGradient::try_from_vec(width, height, points).map(|mesh| mesh.in_color_space(space))
 }
 
 fn initialize_editor(mut commands: Commands, mut state: ResMut<EditorState>) {
@@ -309,7 +304,7 @@ fn editor_scene(state: &EditorState) -> impl Scene {
                 TextFont { font_size: px(23) }
                 TextColor(TEXT)
                 --
-                @label_scene("Drag colored points; checked edits keep both previews synchronized.", 13)
+                @label_scene("Drag colored points; edits keep both previews synchronized.", 13)
             ]
             --
             PreviewRow
@@ -697,12 +692,8 @@ fn handle_action(
             state.status = format!("Color interpolation: {interpolation:?}");
         }
         EditorAction::SetColorSpace(color_space) => {
-            state.status = match state.mesh.try_set_color_space(color_space) {
-                Ok(()) => format!("Color space: {color_space:?}"),
-                Err(error) => {
-                    format!("Rejected color-space change; retained last valid surface: {error}")
-                }
-            };
+            state.mesh.set_color_space(color_space);
+            state.status = format!("Color space: {color_space:?}");
         }
     }
 }
@@ -810,16 +801,12 @@ fn animate_control_points(time: Res<Time>, mut state: ResMut<EditorState>) {
         0.035 * ops::sin(state.elapsed),
         0.025 * ops::cos(state.elapsed * 0.7),
     );
-    if let Err(error) = state.mesh.try_edit_points(|points| {
-        for row in 1..height - 1 {
-            for column in 1..width - 1 {
-                let index = row * width + column;
-                points[index].position = state.rest[index].position + displacement;
-            }
+    let points = state.mesh.points_mut();
+    for row in 1..height - 1 {
+        for column in 1..width - 1 {
+            let index = row * width + column;
+            points[index].position = state.rest[index].position + displacement;
         }
-        Ok(())
-    }) {
-        state.reject("animation frame", error);
     }
 }
 
@@ -1100,10 +1087,7 @@ mod tests {
     #[test]
     fn switching_presets_preserves_interpolation_and_restores_the_default_grid() {
         let mut state = EditorState::new();
-        state
-            .mesh
-            .try_set_color_space(InterpolationColorSpace::Srgba)
-            .unwrap();
+        state.mesh.set_color_space(InterpolationColorSpace::Srgba);
         state
             .mesh
             .set_color_interpolation(MeshGradientColorInterpolation::Bicubic);
@@ -1288,10 +1272,7 @@ mod tests {
         for (alpha, left) in [(0.0, 0), (0.5, 89), (1.0, 178)] {
             let mut state = app.world_mut().resource_mut::<EditorState>();
             let index = state.selected;
-            state
-                .mesh
-                .try_set_color(index, Color::WHITE.with_alpha(alpha))
-                .unwrap();
+            state.mesh.points_mut()[index].color = Color::WHITE.with_alpha(alpha);
             app.update();
             assert_eq!(thumbs.single(app.world()).unwrap().left, px(left));
         }
@@ -1345,7 +1326,7 @@ mod tests {
     }
 
     #[test]
-    fn previews_follow_checked_edits_and_independent_visibility() {
+    fn previews_follow_edits_and_independent_visibility() {
         let mut app = create_editor_sync_app();
         app.update();
         assert_previews_synced(app.world_mut());
@@ -1360,10 +1341,7 @@ mod tests {
             state
                 .mesh
                 .set_color_interpolation(MeshGradientColorInterpolation::Bicubic);
-            state
-                .mesh
-                .try_set_color_space(InterpolationColorSpace::Srgba)
-                .unwrap();
+            state.mesh.set_color_space(InterpolationColorSpace::Srgba);
         }
         app.update();
         assert_previews_synced(app.world_mut());
@@ -1389,8 +1367,8 @@ mod tests {
         app.world_mut()
             .resource_mut::<EditorState>()
             .mesh
-            .try_set_color(7, Color::WHITE)
-            .unwrap();
+            .points_mut()[7]
+            .color = Color::WHITE;
         app.update();
         assert_previews_synced(app.world_mut());
         let changes = app.world().resource::<EditorSyncChanges>();

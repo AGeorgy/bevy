@@ -1270,7 +1270,7 @@ mod tests {
     use super::*;
     use bevy_color::Color;
     use bevy_math::Vec2;
-    use bevy_ui::{InterpolationColorSpace, MeshGradientPoint};
+    use bevy_ui::{InColorSpace, InterpolationColorSpace, MeshGradientPoint};
 
     fn create_surface_bounds(mesh: &MeshGradient) -> Arc<SurfaceBounds> {
         Arc::new(SurfaceBounds::new(mesh))
@@ -1326,7 +1326,9 @@ mod tests {
                 ));
             }
         }
-        MeshGradient::try_from_vec_in_color_space(size, size, points, space).unwrap()
+        MeshGradient::try_from_vec(size, size, points)
+            .unwrap()
+            .in_color_space(space)
     }
 
     fn create_checkerboard_mesh(
@@ -1336,9 +1338,9 @@ mod tests {
     ) -> MeshGradient {
         let bright = Color::linear_rgb(contrast, 0.0, 0.0);
         let dark = Color::linear_rgb(0.0, 0.0, 0.0);
-        MeshGradient::from_colors_in_color_space([[dark, bright], [bright, dark]], space)
-            .map(|mesh| mesh.with_color_interpolation(interpolation))
-            .unwrap()
+        MeshGradient::from_colors([[dark, bright], [bright, dark]])
+            .in_color_space(space)
+            .with_color_interpolation(interpolation)
     }
 
     fn create_screen_axes(size: f64) -> [DVec2; 2] {
@@ -1675,8 +1677,7 @@ mod tests {
             let before = create_surface_bounds(&grid);
             let mut before_state = QualityState::default();
             let before = before_state.update(&before, create_screen_axes(4096.0));
-            grid.try_set_color(0, Color::hsva(350.0, 1.0, 1.0, 1.0))
-                .unwrap();
+            grid.points_mut()[0].color = Color::hsva(350.0, 1.0, 1.0, 1.0);
             let after = create_surface_bounds(&grid);
             let mut after_state = QualityState::default();
             let after = after_state.update(&after, create_screen_axes(4096.0));
@@ -1813,9 +1814,8 @@ mod tests {
         // The middle surface is extracted but never projected (e.g. fully clipped).
         for index in [0, 27, 63] {
             let old = mesh.clone();
-            mesh.try_set_position(index, mesh.points()[index].position + Vec2::splat(0.005))
-                .unwrap();
-            mesh.try_set_color(index, Color::WHITE).unwrap();
+            mesh.points_mut()[index].position += Vec2::splat(0.005);
+            mesh.points_mut()[index].color = Color::WHITE;
             bounds = Arc::new(SurfaceBounds::from_mesh(&mesh, Some((&old, &bounds))));
             let full = SurfaceBounds::new(&mesh);
             assert!(bounds.patches == full.patches);
@@ -1859,15 +1859,10 @@ mod tests {
         let mut cached = QualityState::default();
         let mut rebuilt = QualityState::default();
         let mut checker = create_test_mesh(16, 0.0, 0.0, InterpolationColorSpace::LinearRgba);
-        checker
-            .try_edit_points(|points| {
-                for (index, point) in points.iter_mut().enumerate() {
-                    let red = ((index % 16 + index / 16) % 2) as f32;
-                    point.color = Color::linear_rgba(red, 0.0, 0.0, 1.0);
-                }
-                Ok(())
-            })
-            .unwrap();
+        for (index, point) in checker.points_mut().iter_mut().enumerate() {
+            let red = ((index % 16 + index / 16) % 2) as f32;
+            point.color = Color::linear_rgba(red, 0.0, 0.0, 1.0);
+        }
         for (axes, frames) in [
             (create_screen_axes(512.0), 10),
             (create_screen_axes(4096.0), 3),
@@ -1877,9 +1872,7 @@ mod tests {
             compare_frames(&checker, axes, frames, &mut cached, &mut rebuilt);
         }
         let center = checker.points()[136].position;
-        checker
-            .try_set_position(136, center + Vec2::new(0.01, 0.0))
-            .unwrap();
+        checker.points_mut()[136].position = center + Vec2::new(0.01, 0.0);
         compare_frames(
             &checker,
             create_screen_axes(512.0),
@@ -1887,7 +1880,7 @@ mod tests {
             &mut cached,
             &mut rebuilt,
         );
-        checker.try_set_color(136, Color::WHITE).unwrap();
+        checker.points_mut()[136].color = Color::WHITE;
         compare_frames(
             &checker,
             create_screen_axes(512.0),
@@ -1985,13 +1978,9 @@ mod tests {
         let mut grid = create_test_mesh(3, 0.02, 0.0, InterpolationColorSpace::LinearRgba);
         let mut quiet_state = QualityState::default();
         let quiet = quiet_state.update(&create_surface_bounds(&grid), create_screen_axes(1.0));
-        grid.try_edit_points(|points| {
-            for point in points {
-                point.color = Color::linear_rgba(0.0, 0.0, 0.0, point.position.x);
-            }
-            Ok(())
-        })
-        .unwrap();
+        for point in grid.points_mut() {
+            point.color = Color::linear_rgba(0.0, 0.0, 0.0, point.position.x);
+        }
         let mut alpha_state = QualityState::default();
         let alpha = alpha_state.update(&create_surface_bounds(&grid), create_screen_axes(1.0));
         assert_eq!(alpha.key, quiet.key);
@@ -2088,8 +2077,7 @@ mod tests {
                         } else {
                             0.0
                         };
-                        mesh.try_set_color(y * 6 + x, Color::linear_rgba(red, 0.0, 0.0, 1.0))
-                            .unwrap();
+                        mesh.points_mut()[y * 6 + x].color = Color::linear_rgba(red, 0.0, 0.0, 1.0);
                     }
                 }
                 let bounds = create_surface_bounds(&mesh);
@@ -2135,14 +2123,10 @@ mod tests {
     #[test]
     fn hdr_color_changes_reuse_geometry_topology() {
         let mut hdr = create_test_mesh(3, 0.02, 1.0, InterpolationColorSpace::LinearRgba);
-        hdr.try_edit_points(|points| {
-            for point in points {
-                let p = point.position;
-                point.color = Color::linear_rgba(100.0 + p.x, -100.0 - p.y, 0.5, 1.0);
-            }
-            Ok(())
-        })
-        .unwrap();
+        for point in hdr.points_mut() {
+            let p = point.position;
+            point.color = Color::linear_rgba(100.0 + p.x, -100.0 - p.y, 0.5, 1.0);
+        }
         let mut hdr_key_state = QualityState::default();
         let hdr_key = hdr_key_state
             .update(&create_surface_bounds(&hdr), create_screen_axes(4096.0))
@@ -2170,7 +2154,7 @@ mod tests {
             .update(&create_surface_bounds(&grid), create_screen_axes(512.0))
             .key
             .clone();
-        grid.try_set_position(4, Vec2::new(0.52001, 0.5)).unwrap();
+        grid.points_mut()[4].position = Vec2::new(0.52001, 0.5);
         let next = state.update(&create_surface_bounds(&grid), create_screen_axes(512.0));
         assert_eq!(&first, next.key);
         let replacement = create_test_mesh(16, 0.0, 1.0, InterpolationColorSpace::LinearRgba);
@@ -2330,13 +2314,9 @@ mod tests {
         points[7].position = Vec2::new(0.57, 0.405);
         points[8].position = Vec2::new(0.64, 0.233);
         points[12].position = Vec2::new(0.393, 0.49);
-        let mesh = MeshGradient::try_from_vec_in_color_space(
-            5,
-            4,
-            points,
-            InterpolationColorSpace::Oklaba,
-        )
-        .unwrap();
+        let mesh = MeshGradient::try_from_vec(5, 4, points)
+            .unwrap()
+            .in_color_space(InterpolationColorSpace::Oklaba);
         let mut selection_state = QualityState::default();
         let selection = selection_state.update(
             &create_surface_bounds(&mesh),
