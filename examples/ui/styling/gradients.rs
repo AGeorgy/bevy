@@ -3,7 +3,7 @@
 use bevy::{
     color::palettes::css::{BLUE, GREEN, INDIGO, LIME, ORANGE, RED, VIOLET, YELLOW},
     prelude::*,
-    ui::{ColorStop, MeshGradient, MeshGradientPoint},
+    ui::{ColorStop, MeshGradient},
     ui_widgets::{Activate, Button},
 };
 use std::f32::consts::TAU;
@@ -243,20 +243,8 @@ fn mesh_preview() -> impl Scene {
 }
 
 fn create_compact_mesh_gradient() -> MeshGradient {
-    MeshGradient::new_in_color_space(
-        2,
-        2,
-        [
-            (Vec2::new(0.0, 0.0), RED),
-            (Vec2::new(1.0, 0.0), LIME),
-            (Vec2::new(0.0, 1.0), INDIGO),
-            (Vec2::new(1.0, 1.0), BLUE),
-        ]
-        .map(|(position, color)| MeshGradientPoint::new(position, color.into()))
-        .to_vec(),
-        COLOR_SPACES[0],
-    )
-    .expect("the example mesh must be valid")
+    MeshGradient::from_colors_in_color_space([[RED, LIME], [INDIGO, BLUE]], COLOR_SPACES[0])
+        .expect("the example mesh must be valid")
 }
 
 /// Scene of the current color space, the previous button, and the next button.

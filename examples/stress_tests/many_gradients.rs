@@ -15,7 +15,7 @@ use bevy::{
     render::diagnostic::RenderDiagnosticsPlugin,
     ui::{
         BackgroundGradient, ColorStop, Display, Gradient, InterpolationColorSpace, LinearGradient,
-        MeshGradient, MeshGradientPoint, RepeatedGridTrack,
+        MeshGradient, RepeatedGridTrack,
     },
     window::{PresentMode, WindowResolution},
     winit::WinitSettings,
@@ -301,24 +301,19 @@ fn animate_gradients(
 
 fn create_mesh_gradient(index: usize) -> MeshGradient {
     let phase = index as f32 * 0.13;
-    let points = (0..16)
-        .map(|point| {
-            let column = point % 4;
-            let row = point / 4;
+    let colors: [[Color; 4]; 4] = core::array::from_fn(|row| {
+        let y = row as f32 / 3.0;
+        core::array::from_fn(|column| {
             let x = column as f32 / 3.0;
-            let y = row as f32 / 3.0;
-            MeshGradientPoint::new(
-                Vec2::new(x, y),
-                Color::oklaba(
-                    0.62 + 0.18 * x - 0.06 * y,
-                    0.14 * sin(phase + x * 2.1) - 0.08 * y,
-                    0.14 * sin(phase * 0.7 + y * 2.3) - 0.08 * x,
-                    0.72 + 0.28 * (1.0 - x * y),
-                ),
+            Color::oklaba(
+                0.62 + 0.18 * x - 0.06 * y,
+                0.14 * sin(phase + x * 2.1) - 0.08 * y,
+                0.14 * sin(phase * 0.7 + y * 2.3) - 0.08 * x,
+                0.72 + 0.28 * (1.0 - x * y),
             )
         })
-        .collect();
-    MeshGradient::new(4, 4, points).expect("the benchmark mesh must be valid")
+    });
+    MeshGradient::from_colors(colors).expect("the benchmark mesh must be valid")
 }
 
 fn collect_benchmark(

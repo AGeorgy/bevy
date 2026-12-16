@@ -1768,8 +1768,7 @@ mod tests {
                 ));
             }
         }
-        MeshGradient::new_in_color_space(16, 16, points, InterpolationColorSpace::LinearRgba)
-            .unwrap()
+        MeshGradient::try_from_vec(16, 16, points).unwrap()
     }
 
     fn create_shader_id(value: u128) -> AssetId<Shader> {
@@ -2058,14 +2057,7 @@ mod tests {
                 .clone()
         };
         let key = make_key(&create_full_capacity_mesh());
-        let small_mesh = MeshGradient::new(
-            2,
-            2,
-            [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE]
-                .map(|position| MeshGradientPoint::new(position, Color::WHITE))
-                .to_vec(),
-        )
-        .unwrap();
+        let small_mesh = MeshGradient::from_colors([[Color::WHITE; 2]; 2]).unwrap();
         let unused_key = make_key(&small_mesh);
         let mut cache =
             HashMap::from_iter([(key.clone(), Arc::new(())), (unused_key, Arc::new(()))]);
@@ -2185,21 +2177,10 @@ mod tests {
                 assert_eq!(declarations(&compiled_short), declarations(&compiled_long));
 
                 let make_mesh = |space: InterpolationColorSpace| {
-                    MeshGradient::new_in_color_space(
-                        2,
-                        2,
-                        [
-                            (Vec2::ZERO, Color::hsla(350.0, 0.8, 0.5, 1.0)),
-                            (Vec2::X, Color::hsla(10.0, 0.8, 0.5, 1.0)),
-                            (Vec2::Y, Color::hsla(350.0, 0.8, 0.5, 1.0)),
-                            (Vec2::ONE, Color::hsla(10.0, 0.8, 0.5, 1.0)),
-                        ]
-                        .map(|(position, color)| MeshGradientPoint::new(position, color))
-                        .to_vec(),
-                        space,
-                    )
-                    .unwrap()
-                    .with_color_interpolation(interpolation)
+                    let row = [350.0, 10.0].map(|hue| Color::hsla(hue, 0.8, 0.5, 1.0));
+                    MeshGradient::from_colors_in_color_space([row; 2], space)
+                        .unwrap()
+                        .with_color_interpolation(interpolation)
                 };
                 let short_points = build_mesh_gradient_points_uniform(&make_mesh(short));
                 let long_points = build_mesh_gradient_points_uniform(&make_mesh(long));
@@ -2234,13 +2215,11 @@ mod tests {
             written
         };
         assert_eq!(upload(&mesh), 0);
-        mesh.try_replace_grid(
-            2,
-            2,
-            [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE]
-                .map(|p| MeshGradientPoint::new(p, Color::WHITE))
-                .into(),
-        )
+        let point = |p| MeshGradientPoint::new(p, Color::WHITE);
+        mesh.try_replace_grid([
+            [point(Vec2::ZERO), point(Vec2::X)],
+            [point(Vec2::Y), point(Vec2::ONE)],
+        ])
         .unwrap();
         upload(&mesh);
         mesh.try_set_position(0, Vec2::splat(0.01)).unwrap();
@@ -2290,19 +2269,9 @@ mod tests {
             (InterpolationColorSpace::Hsva, 20.0 / 360.0),
             (InterpolationColorSpace::HsvaLong, -340.0 / 360.0),
         ] {
-            let mesh = MeshGradient::new_in_color_space(
-                2,
-                2,
-                [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE]
-                    .into_iter()
-                    .zip([350.0, 10.0, 240.0, 280.0])
-                    .map(|(position, hue)| {
-                        MeshGradientPoint::new(position, Color::hsva(hue, 1.0, 1.0, 1.0))
-                    })
-                    .collect(),
-                space,
-            )
-            .unwrap();
+            let colors = [[350.0, 10.0], [240.0, 280.0]]
+                .map(|row| row.map(|hue| Color::hsva(hue, 1.0, 1.0, 1.0)));
+            let mesh = MeshGradient::from_colors_in_color_space(colors, space).unwrap();
             let points = build_mesh_gradient_points_uniform(&mesh);
             assert!((points.colors[1].x - points.colors[0].x - expected_top_delta).abs() < 1e-5);
             for (index, hue) in [350.0, 10.0, 240.0, 280.0].into_iter().enumerate() {
@@ -2344,19 +2313,11 @@ mod tests {
             InterpolationColorSpace::Okhsla,
             InterpolationColorSpace::OkhslaLong,
         ] {
-            let mesh = MeshGradient::new_in_color_space(
-                2,
-                2,
-                [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE]
-                    .into_iter()
-                    .zip([
-                        Color::srgb(1.0, 0.0, 0.0),
-                        Color::srgb(0.0, 1.0, 0.0),
-                        Color::srgb(0.294, 0.0, 0.51),
-                        Color::srgb(0.0, 0.0, 1.0),
-                    ])
-                    .map(|(position, color)| MeshGradientPoint::new(position, color))
-                    .collect(),
+            let mesh = MeshGradient::from_colors_in_color_space(
+                [
+                    [Color::srgb(1.0, 0.0, 0.0), Color::srgb(0.0, 1.0, 0.0)],
+                    [Color::srgb(0.294, 0.0, 0.51), Color::srgb(0.0, 0.0, 1.0)],
+                ],
                 space,
             )
             .unwrap();

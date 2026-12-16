@@ -1326,7 +1326,7 @@ mod tests {
                 ));
             }
         }
-        MeshGradient::new_in_color_space(size, size, points, space).unwrap()
+        MeshGradient::try_from_vec_in_color_space(size, size, points, space).unwrap()
     }
 
     fn create_checkerboard_mesh(
@@ -1334,16 +1334,9 @@ mod tests {
         space: InterpolationColorSpace,
         interpolation: MeshGradientColorInterpolation,
     ) -> MeshGradient {
-        let points = [
-            (Vec2::new(0.0, 0.0), 0.0),
-            (Vec2::new(1.0, 0.0), contrast),
-            (Vec2::new(0.0, 1.0), contrast),
-            (Vec2::new(1.0, 1.0), 0.0),
-        ]
-        .map(|(position, red)| {
-            MeshGradientPoint::new(position, Color::linear_rgba(red, 0.0, 0.0, 1.0))
-        });
-        MeshGradient::new_in_color_space(2, 2, points.into(), space)
+        let bright = Color::linear_rgb(contrast, 0.0, 0.0);
+        let dark = Color::linear_rgb(0.0, 0.0, 0.0);
+        MeshGradient::from_colors_in_color_space([[dark, bright], [bright, dark]], space)
             .map(|mesh| mesh.with_color_interpolation(interpolation))
             .unwrap()
     }
@@ -2064,7 +2057,7 @@ mod tests {
                     )
                 })
                 .collect();
-            let bounds = create_surface_bounds(&MeshGradient::new(4, 2, points).unwrap());
+            let bounds = create_surface_bounds(&MeshGradient::try_from_vec(4, 2, points).unwrap());
             let axes = [DVec2::X * 1536., DVec2::Y * 512.];
             // Start fresh so the normal case cannot pre-refine the last patch.
             let mut state = QualityState::default();
@@ -2337,8 +2330,13 @@ mod tests {
         points[7].position = Vec2::new(0.57, 0.405);
         points[8].position = Vec2::new(0.64, 0.233);
         points[12].position = Vec2::new(0.393, 0.49);
-        let mesh = MeshGradient::new_in_color_space(5, 4, points, InterpolationColorSpace::Oklaba)
-            .unwrap();
+        let mesh = MeshGradient::try_from_vec_in_color_space(
+            5,
+            4,
+            points,
+            InterpolationColorSpace::Oklaba,
+        )
+        .unwrap();
         let mut selection_state = QualityState::default();
         let selection = selection_state.update(
             &create_surface_bounds(&mesh),

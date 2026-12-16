@@ -51,9 +51,7 @@ struct EditorState {
 
 impl EditorState {
     fn new() -> Self {
-        let points = create_preset_points(DEFAULT_WIDTH, DEFAULT_HEIGHT);
-        let mesh =
-            MeshGradient::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, points).expect("preset must be valid");
+        let mesh = MeshGradient::from_colors(REFERENCE_COLORS).expect("preset must be valid");
         Self {
             mesh,
             rest: Vec::new(),
@@ -70,9 +68,9 @@ impl EditorState {
 
     fn replace_grid(&mut self, width: usize, height: usize) {
         let dimensions_changed = self.mesh.dimensions() != (width, height);
-        let points = create_preset_points(width, height);
-        match self.mesh.try_replace_grid(width, height, points) {
-            Ok(()) => {
+        match create_preset(width, height, self.mesh.color_space()) {
+            Ok(mesh) => {
+                self.mesh = mesh.with_color_interpolation(self.mesh.color_interpolation());
                 self.selected = (width * height) / 2;
                 self.animate = false;
                 self.elapsed = 0.0;
@@ -212,63 +210,65 @@ fn main() {
         .run();
 }
 
-fn create_preset_points(width: usize, height: usize) -> Vec<MeshGradientPoint> {
-    const REFERENCE_COLORS: [[Color; DEFAULT_WIDTH]; DEFAULT_HEIGHT] = [
-        [
-            Color::srgb(0.02, 0.78, 0.72),
-            Color::srgb(0.04, 0.70, 0.80),
-            Color::srgb(0.05, 0.62, 0.85),
-            Color::srgb(0.06, 0.59, 0.86),
-            Color::srgb(0.08, 0.62, 0.88),
-        ],
-        [
-            Color::srgb(0.03, 0.57, 0.79),
-            Color::srgb(0.21, 0.50, 0.84),
-            Color::srgb(0.74, 0.25, 0.88),
-            Color::srgb(0.43, 0.36, 0.70),
-            Color::srgb(0.61, 0.43, 0.65),
-        ],
-        [
-            Color::srgb(0.28, 0.29, 0.81),
-            Color::srgb(0.45, 0.25, 0.77),
-            Color::srgb(0.91, 0.13, 0.64),
-            Color::srgb(0.94, 0.06, 0.48),
-            Color::srgb(0.98, 0.01, 0.29),
-        ],
-        [
-            Color::srgb(1.00, 0.43, 0.00),
-            Color::srgb(1.00, 0.58, 0.00),
-            Color::srgb(1.00, 0.78, 0.00),
-            Color::srgb(0.45, 0.78, 0.00),
-            Color::srgb(0.00, 0.72, 0.29),
-        ],
-    ];
+const REFERENCE_COLORS: [[Color; DEFAULT_WIDTH]; DEFAULT_HEIGHT] = [
+    [
+        Color::srgb(0.02, 0.78, 0.72),
+        Color::srgb(0.04, 0.70, 0.80),
+        Color::srgb(0.05, 0.62, 0.85),
+        Color::srgb(0.06, 0.59, 0.86),
+        Color::srgb(0.08, 0.62, 0.88),
+    ],
+    [
+        Color::srgb(0.03, 0.57, 0.79),
+        Color::srgb(0.21, 0.50, 0.84),
+        Color::srgb(0.74, 0.25, 0.88),
+        Color::srgb(0.43, 0.36, 0.70),
+        Color::srgb(0.61, 0.43, 0.65),
+    ],
+    [
+        Color::srgb(0.28, 0.29, 0.81),
+        Color::srgb(0.45, 0.25, 0.77),
+        Color::srgb(0.91, 0.13, 0.64),
+        Color::srgb(0.94, 0.06, 0.48),
+        Color::srgb(0.98, 0.01, 0.29),
+    ],
+    [
+        Color::srgb(1.00, 0.43, 0.00),
+        Color::srgb(1.00, 0.58, 0.00),
+        Color::srgb(1.00, 0.78, 0.00),
+        Color::srgb(0.45, 0.78, 0.00),
+        Color::srgb(0.00, 0.72, 0.29),
+    ],
+];
 
-    let reference_preset = (width, height) == (DEFAULT_WIDTH, DEFAULT_HEIGHT);
-    (0..width * height)
+fn create_preset(
+    width: usize,
+    height: usize,
+    space: InterpolationColorSpace,
+) -> Result<MeshGradient, MeshGradientError> {
+    if (width, height) == (DEFAULT_WIDTH, DEFAULT_HEIGHT) {
+        return MeshGradient::from_colors_in_color_space(REFERENCE_COLORS, space);
+    }
+    let points = (0..width * height)
         .map(|index| {
             let column = index % width;
             let row = index / width;
             let x = column as f32 / (width - 1) as f32;
             let y = row as f32 / (height - 1) as f32;
             let mut position = Vec2::new(x, y);
-            if !reference_preset && column > 0 && column + 1 < width && row > 0 && row + 1 < height
-            {
+            if column > 0 && column + 1 < width && row > 0 && row + 1 < height {
                 position += Vec2::new(0.045, -0.03);
             }
-            let color = if reference_preset {
-                REFERENCE_COLORS[row][column]
-            } else {
-                Color::oklaba(
-                    0.68 + 0.12 * x - 0.08 * y,
-                    0.15 - 0.27 * x + 0.04 * y,
-                    0.13 + 0.04 * x - 0.25 * y,
-                    1.0 - 0.22 * x * y,
-                )
-            };
+            let color = Color::oklaba(
+                0.68 + 0.12 * x - 0.08 * y,
+                0.15 - 0.27 * x + 0.04 * y,
+                0.13 + 0.04 * x - 0.25 * y,
+                1.0 - 0.22 * x * y,
+            );
             MeshGradientPoint::new(position, color)
         })
-        .collect()
+        .collect();
+    MeshGradient::try_from_vec_in_color_space(width, height, points, space)
 }
 
 fn initialize_editor(mut commands: Commands, mut state: ResMut<EditorState>) {
@@ -1096,6 +1096,28 @@ fn style_buttons(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_presets_preserves_interpolation_and_restores_the_default_grid() {
+        let mut state = EditorState::new();
+        state
+            .mesh
+            .try_set_color_space(InterpolationColorSpace::Srgba)
+            .unwrap();
+        state
+            .mesh
+            .set_color_interpolation(MeshGradientColorInterpolation::Bicubic);
+        let original = state.mesh.clone();
+        state.replace_grid(3, 3);
+        assert_eq!(state.mesh.dimensions(), (3, 3));
+        assert_eq!(state.mesh.color_space(), original.color_space());
+        assert_eq!(
+            state.mesh.color_interpolation(),
+            original.color_interpolation()
+        );
+        state.replace_grid(DEFAULT_WIDTH, DEFAULT_HEIGHT);
+        assert_eq!(state.mesh, original);
+    }
 
     #[test]
     fn animation_requires_an_interior_point() {
