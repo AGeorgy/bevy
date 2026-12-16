@@ -274,35 +274,122 @@ impl Clone for MeshGradient {
 }
 
 impl MeshGradient {
-    /// Creates a checked mesh gradient in linear RGB.
+    /// Creates a linear RGB mesh from rows of explicitly positioned points.
     ///
-    /// `points` must contain `width * height` values in row-major order.
-    /// Points may coincide or cross.
+    /// The outer array contains rows from top to bottom. Each row has the same
+    /// number of columns. Both dimensions must be in `2..=16` at compile time.
+    /// Points may coincide or cross. For runtime dimensions, use [`Self::try_from_vec`].
+    ///
+    /// ```compile_fail,E0308
+    /// use bevy_ui::{MeshGradient, MeshGradientPoint};
+    /// use bevy_math::Vec2;
+    /// use bevy_color::Color;
+    /// let p = MeshGradientPoint::new(Vec2::ZERO, Color::WHITE);
+    /// let _ = MeshGradient::new([[p, p], [p]]);
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`MeshGradientError`] for numeric values outside the supported range.
+    pub fn new<const W: usize, const H: usize>(
+        rows: [[MeshGradientPoint; W]; H],
+    ) -> Result<Self, MeshGradientError> {
+        Self::new_in_color_space(rows, InterpolationColorSpace::LinearRgba)
+    }
+
+    /// Like [`Self::new`], with an explicit interpolation color space.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`MeshGradientError`] for numeric values outside the supported range.
+    pub fn new_in_color_space<const W: usize, const H: usize>(
+        rows: [[MeshGradientPoint; W]; H],
+        color_space: InterpolationColorSpace,
+    ) -> Result<Self, MeshGradientError> {
+        Self::check_dimensions::<W, H>();
+        Self::try_from_vec_in_color_space(W, H, rows.as_flattened().to_vec(), color_space)
+    }
+
+    /// Creates a linear RGB mesh with colors spaced evenly across the node.
+    ///
+    /// The first row spans the top edge and the last row spans the bottom edge.
+    /// Both dimensions must be in `2..=16` at compile time.
+    ///
+    /// ```
+    /// use bevy_color::palettes::css::{RED, LIME, INDIGO, BLUE};
+    /// use bevy_ui::MeshGradient;
+    /// let mesh = MeshGradient::from_colors([[RED, LIME], [INDIGO, BLUE]])?;
+    /// # Ok::<(), bevy_ui::MeshGradientError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`MeshGradientError`] for invalid colors or derived controls.
+    pub fn from_colors<const W: usize, const H: usize>(
+        rows: [[impl Into<Color>; W]; H],
+    ) -> Result<Self, MeshGradientError> {
+        Self::from_colors_in_color_space(rows, InterpolationColorSpace::LinearRgba)
+    }
+
+    /// Like [`Self::from_colors`], with an explicit interpolation color space.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`MeshGradientError`] for invalid colors or derived controls.
+    pub fn from_colors_in_color_space<const W: usize, const H: usize>(
+        rows: [[impl Into<Color>; W]; H],
+        color_space: InterpolationColorSpace,
+    ) -> Result<Self, MeshGradientError> {
+        Self::check_dimensions::<W, H>();
+        let mut points = Vec::with_capacity(W * H);
+        for (row, colors) in rows.into_iter().enumerate() {
+            let y = row as f32 / (H - 1) as f32;
+            for (column, color) in colors.into_iter().enumerate() {
+                let x = column as f32 / (W - 1) as f32;
+                points.push(MeshGradientPoint::new(Vec2::new(x, y), color.into()));
+            }
+        }
+        Self::try_from_vec_in_color_space(W, H, points, color_space)
+    }
+
+    fn check_dimensions<const W: usize, const H: usize>() {
+        const {
+            assert!(
+                W >= MIN_MESH_GRADIENT_DIMENSION
+                    && W <= MAX_MESH_GRADIENT_DIMENSION
+                    && H >= MIN_MESH_GRADIENT_DIMENSION
+                    && H <= MAX_MESH_GRADIENT_DIMENSION,
+                "mesh gradients require 2 to 16 rows and columns",
+            );
+        }
+    }
+
+    /// Creates a linear RGB mesh from an owned, row-major buffer with runtime dimensions.
     ///
     /// # Errors
     ///
     /// Returns a [`MeshGradientError`] for invalid dimensions, a mismatched
     /// point count, or numeric values outside the supported range.
-    pub fn new(
+    pub fn try_from_vec(
         width: usize,
         height: usize,
         points: Vec<MeshGradientPoint>,
     ) -> Result<Self, MeshGradientError> {
-        Self::new_in_color_space(width, height, points, InterpolationColorSpace::LinearRgba)
+        Self::try_from_vec_in_color_space(
+            width,
+            height,
+            points,
+            InterpolationColorSpace::LinearRgba,
+        )
     }
 
-    /// Creates a checked mesh gradient in the selected interpolation color
-    /// space.
-    ///
-    /// `points` must contain `width * height` values in row-major order.
-    /// Points may coincide or cross.
+    /// Like [`Self::try_from_vec`], with an explicit interpolation color space.
     ///
     /// # Errors
     ///
     /// Returns a [`MeshGradientError`] for invalid dimensions, a mismatched
-    /// point count, or numeric values outside the supported range in the
-    /// selected color space.
-    pub fn new_in_color_space(
+    /// point count, or numeric values outside the supported range.
+    pub fn try_from_vec_in_color_space(
         width: usize,
         height: usize,
         points: Vec<MeshGradientPoint>,
@@ -471,16 +558,30 @@ impl MeshGradient {
         &mut self,
         points: Vec<MeshGradientPoint>,
     ) -> Result<(), MeshGradientError> {
-        self.try_replace_grid(self.width, self.height, points)
+        self.try_replace_grid_from_vec(self.width, self.height, points)
     }
 
-    /// Replaces the entire grid atomically while retaining the color space.
+    /// Replaces the grid with rows of points, preserving both interpolation settings.
+    /// The dimensions follow the same compile-time limits as [`Self::new`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`MeshGradientError`] for invalid numeric values and leaves the mesh unchanged.
+    pub fn try_replace_grid<const W: usize, const H: usize>(
+        &mut self,
+        rows: [[MeshGradientPoint; W]; H],
+    ) -> Result<(), MeshGradientError> {
+        Self::check_dimensions::<W, H>();
+        self.try_replace_grid_from_vec(W, H, rows.as_flattened().to_vec())
+    }
+
+    /// Replaces the grid from an owned row-major buffer, preserving both interpolation settings.
     ///
     /// # Errors
     ///
     /// Returns a [`MeshGradientError`] for invalid dimensions, point count,
     /// or unsafe numeric values. Rejected edits leave the mesh unchanged.
-    pub fn try_replace_grid(
+    pub fn try_replace_grid_from_vec(
         &mut self,
         width: usize,
         height: usize,
@@ -826,7 +927,7 @@ impl<'de> serde::Deserialize<'de> for MeshGradient {
         D: serde::Deserializer<'de>,
     {
         let raw = SerializedMeshGradient::deserialize(deserializer)?;
-        Self::new_in_color_space(raw.width, raw.height, raw.points, raw.color_space)
+        Self::try_from_vec_in_color_space(raw.width, raw.height, raw.points, raw.color_space)
             .map(|mesh| mesh.with_color_interpolation(raw.color_interpolation))
             .map_err(serde::de::Error::custom)
     }
@@ -864,19 +965,13 @@ mod tests {
     }
 
     fn create_regular_mesh(width: usize, height: usize) -> MeshGradient {
-        MeshGradient::new_in_color_space(
-            width,
-            height,
-            create_regular_grid(width, height),
-            InterpolationColorSpace::LinearRgba,
-        )
-        .unwrap()
+        MeshGradient::try_from_vec(width, height, create_regular_grid(width, height)).unwrap()
     }
 
     #[test]
     fn clone_from_reuses_point_storage_across_grid_changes() {
         let large = create_regular_mesh(4, 4);
-        let small = MeshGradient::new_in_color_space(
+        let small = MeshGradient::try_from_vec_in_color_space(
             2,
             3,
             create_regular_grid(2, 3),
@@ -911,8 +1006,75 @@ mod tests {
     }
 
     #[test]
+    fn color_rows_match_explicit_points_and_flat_storage() {
+        use bevy_color::palettes::css::{BLUE, GREEN, RED, WHITE};
+        let colors = [[RED, GREEN, BLUE], [BLUE, WHITE, GREEN]];
+        let mesh = MeshGradient::from_colors(colors).unwrap();
+        let point = |x, y, color: Srgba| MeshGradientPoint::new(Vec2::new(x, y), color.into());
+        let rows = [
+            [
+                point(0., 0., RED),
+                point(0.5, 0., GREEN),
+                point(1., 0., BLUE),
+            ],
+            [
+                point(0., 1., BLUE),
+                point(0.5, 1., WHITE),
+                point(1., 1., GREEN),
+            ],
+        ];
+        assert_eq!(mesh.dimensions(), (3, 2));
+        assert_eq!(mesh.points(), rows.as_flattened());
+        assert_eq!(mesh, MeshGradient::new(rows).unwrap());
+        let points = rows.as_flattened().to_vec();
+        let storage = points.as_ptr();
+        let dynamic = MeshGradient::try_from_vec(3, 2, points).unwrap();
+        assert_eq!(dynamic.points().as_ptr(), storage);
+        assert_eq!(mesh, dynamic);
+    }
+
+    #[test]
+    fn point_rows_preserve_positions_and_checked_replacement_is_atomic() {
+        let space = InterpolationColorSpace::Srgba;
+        let mut mesh = MeshGradient::from_colors_in_color_space([[Color::WHITE; 2]; 2], space)
+            .unwrap()
+            .with_color_interpolation(MeshGradientColorInterpolation::Bicubic);
+        let mut rows = [[MeshGradientPoint::new(Vec2::ZERO, Color::BLACK); 2]; 3];
+        rows[2][1].position = Vec2::new(1.25, 0.75);
+        mesh.try_replace_grid(rows).unwrap();
+        assert_eq!(mesh.dimensions(), (2, 3));
+        assert_eq!(mesh.point_at(1, 2), Some(&rows[2][1]));
+        assert_eq!(mesh.color_space(), space);
+        assert_eq!(
+            mesh.color_interpolation(),
+            MeshGradientColorInterpolation::Bicubic
+        );
+        let expected = MeshGradient::new_in_color_space(rows, space)
+            .unwrap()
+            .with_color_interpolation(MeshGradientColorInterpolation::Bicubic);
+        assert_eq!(mesh, expected);
+        rows[1][0].position.x = f32::NAN;
+        let error = MeshGradientError::NonFinitePosition { point: 2 };
+        assert_eq!(MeshGradient::new(rows), Err(error.clone()));
+        assert_eq!(mesh.try_replace_grid(rows), Err(error));
+        assert_eq!(mesh, expected);
+    }
+
+    #[test]
+    fn color_rows_validate_alpha_and_include_the_last_corner() {
+        let mut colors = [[Color::WHITE; 16]; 16];
+        let mesh = MeshGradient::from_colors(colors).unwrap();
+        assert_eq!(mesh.point_at(15, 15).unwrap().position, Vec2::ONE);
+        colors[15][15] = Color::srgba(1., 0., 0., 1.5);
+        assert_eq!(
+            MeshGradient::from_colors(colors),
+            Err(MeshGradientError::AlphaOutOfRange { point: 255 })
+        );
+    }
+
+    #[test]
     fn defaults_to_the_mobile_friendly_color_path() {
-        let mesh = MeshGradient::new(2, 2, create_regular_grid(2, 2)).unwrap();
+        let mesh = MeshGradient::from_colors([[Color::WHITE; 2]; 2]).unwrap();
 
         assert_eq!(
             InterpolationColorSpace::default(),
@@ -939,19 +1101,19 @@ mod tests {
     #[test]
     fn dimensions_and_cardinality_are_checked() {
         assert!(matches!(
-            MeshGradient::new(1, 2, create_regular_grid(2, 2)),
+            MeshGradient::try_from_vec(1, 2, create_regular_grid(2, 2)),
             Err(MeshGradientError::DimensionsTooSmall { .. })
         ));
         assert!(matches!(
-            MeshGradient::new(usize::MAX, 2, Vec::new()),
+            MeshGradient::try_from_vec(usize::MAX, 2, Vec::new()),
             Err(MeshGradientError::DimensionsOverflow { .. })
         ));
         assert!(matches!(
-            MeshGradient::new(17, 2, Vec::new()),
+            MeshGradient::try_from_vec(17, 2, Vec::new()),
             Err(MeshGradientError::CapacityExceeded { .. })
         ));
         assert!(matches!(
-            MeshGradient::new(2, 2, create_regular_grid(2, 2)[..3].to_vec()),
+            MeshGradient::try_from_vec(2, 2, create_regular_grid(2, 2)[..3].to_vec()),
             Err(MeshGradientError::PointCount {
                 expected: 4,
                 actual: 3
@@ -964,28 +1126,33 @@ mod tests {
         let mut points = create_regular_grid(2, 2);
         points[0].position.x = f32::NAN;
         assert!(matches!(
-            MeshGradient::new(2, 2, points),
+            MeshGradient::try_from_vec(2, 2, points),
             Err(MeshGradientError::NonFinitePosition { point: 0 })
         ));
 
         let mut points = create_regular_grid(2, 2);
         points[0].color = Color::linear_rgba(f32::NAN, 0.0, 0.0, 1.0);
         assert!(matches!(
-            MeshGradient::new_in_color_space(2, 2, points, InterpolationColorSpace::LinearRgba),
+            MeshGradient::try_from_vec(2, 2, points),
             Err(MeshGradientError::NonFiniteColor { point: 0 })
         ));
 
         let mut points = create_regular_grid(2, 2);
         points[0].color = Color::linear_rgba(0.0, 0.0, 0.0, 1.1);
         assert!(matches!(
-            MeshGradient::new_in_color_space(2, 2, points, InterpolationColorSpace::LinearRgba),
+            MeshGradient::try_from_vec(2, 2, points),
             Err(MeshGradientError::AlphaOutOfRange { point: 0 })
         ));
 
         let mut points = create_regular_grid(2, 2);
         points[0].color = Color::from(Oklaba::new(1.0e20, 0.0, 0.0, 1.0));
         assert!(matches!(
-            MeshGradient::new_in_color_space(2, 2, points, InterpolationColorSpace::Oklaba),
+            MeshGradient::try_from_vec_in_color_space(
+                2,
+                2,
+                points,
+                InterpolationColorSpace::Oklaba
+            ),
             Err(MeshGradientError::NonFiniteColor { point: 0 })
         ));
 
@@ -995,7 +1162,7 @@ mod tests {
         points[0].color = Color::okhsla(f32::NAN, 1.0, 0.0, 1.0);
         assert!(points[0].color.to_linear().to_vec4().is_finite());
         assert!(matches!(
-            MeshGradient::new(2, 2, points),
+            MeshGradient::try_from_vec(2, 2, points),
             Err(MeshGradientError::NonFiniteColor { point: 0 })
         ));
     }
@@ -1010,15 +1177,13 @@ mod tests {
                 point
             })
             .collect();
-        let mesh =
-            MeshGradient::new_in_color_space(2, 2, points, InterpolationColorSpace::LinearRgba)
-                .unwrap();
+        let mesh = MeshGradient::try_from_vec(2, 2, points).unwrap();
         assert_eq!(mesh.point_at(0, 0).unwrap().position, Vec2::splat(-1.0));
 
         let mut unrepresentable = create_regular_grid(2, 2);
         unrepresentable[0].color = Color::linear_rgba(f32::MAX, 0.0, 0.0, 1.0);
         assert!(matches!(
-            MeshGradient::new_in_color_space(
+            MeshGradient::try_from_vec_in_color_space(
                 2,
                 2,
                 unrepresentable,
@@ -1035,7 +1200,7 @@ mod tests {
             point.color = Color::linear_rgba(2.0e38, 0.0, 0.0, 1.0);
         }
         assert!(matches!(
-            MeshGradient::new(2, 2, points),
+            MeshGradient::try_from_vec(2, 2, points),
             Err(MeshGradientError::NonFiniteDerived { column: 0, row: 0 })
         ));
 
@@ -1044,7 +1209,7 @@ mod tests {
             point.position *= 2.0e38;
         }
         assert!(matches!(
-            MeshGradient::new(2, 2, points),
+            MeshGradient::try_from_vec(2, 2, points),
             Err(MeshGradientError::NonFiniteDerived { column: 0, row: 0 })
         ));
 
@@ -1085,7 +1250,12 @@ mod tests {
             point.color = Color::from(Oklaba::new(l, 0.0, 0.0, 1.0));
         }
         assert!(matches!(
-            MeshGradient::new_in_color_space(4, 2, points, InterpolationColorSpace::Oklaba),
+            MeshGradient::try_from_vec_in_color_space(
+                4,
+                2,
+                points,
+                InterpolationColorSpace::Oklaba
+            ),
             Err(MeshGradientError::NonFiniteDerived { .. })
         ));
 
@@ -1153,7 +1323,7 @@ mod tests {
             }
             assert!(
                 matches!(
-                    MeshGradient::new_in_color_space(4, 2, points, space),
+                    MeshGradient::try_from_vec_in_color_space(4, 2, points, space),
                     Err(MeshGradientError::NonFiniteDerived { .. })
                 ),
                 "{space:?}"
@@ -1178,7 +1348,7 @@ mod tests {
             }
             assert!(
                 matches!(
-                    MeshGradient::new_in_color_space(2, 2, points, space),
+                    MeshGradient::try_from_vec_in_color_space(2, 2, points, space),
                     Err(MeshGradientError::NonFiniteColor { .. })
                 ),
                 "{space:?}"
@@ -1205,7 +1375,7 @@ mod tests {
             for point in &mut points {
                 point.color = Color::linear_rgba(8.0, 4.0, 2.0, 0.5);
             }
-            let mut mesh = MeshGradient::new_in_color_space(2, 2, points, space).unwrap();
+            let mut mesh = MeshGradient::try_from_vec_in_color_space(2, 2, points, space).unwrap();
             for mode in [
                 MeshGradientColorInterpolation::Vertex,
                 MeshGradientColorInterpolation::Bicubic,
@@ -1246,7 +1416,7 @@ mod tests {
             for point in &mut points {
                 point.color = color;
             }
-            let mut mesh = MeshGradient::new_in_color_space(2, 2, points, space).unwrap();
+            let mut mesh = MeshGradient::try_from_vec_in_color_space(2, 2, points, space).unwrap();
             for mode in [
                 MeshGradientColorInterpolation::Vertex,
                 MeshGradientColorInterpolation::Bicubic,
@@ -1371,7 +1541,7 @@ mod tests {
                     point.position = Vec2::new(sign * magnitude, -sign * magnitude);
                 }
             }
-            let mut mesh = MeshGradient::new(width, height, points).unwrap();
+            let mut mesh = MeshGradient::try_from_vec(width, height, points).unwrap();
             let values: Vec<_> = mesh
                 .points()
                 .iter()
@@ -1431,7 +1601,7 @@ mod tests {
         let mut points = create_regular_grid(3, 3);
         points[4].position = points[5].position;
         points[7].position = Vec2::new(1.25, -0.25);
-        let mesh = MeshGradient::new(3, 3, points.clone()).unwrap();
+        let mesh = MeshGradient::try_from_vec(3, 3, points.clone()).unwrap();
         assert_eq!(mesh.points(), points);
     }
 
@@ -1506,7 +1676,7 @@ mod tests {
         assert_eq!(read_point_bits(&mesh), before);
 
         assert!(mesh
-            .try_replace_grid(1, 2, create_regular_grid(2, 2))
+            .try_replace_grid_from_vec(1, 2, create_regular_grid(2, 2))
             .is_err());
         assert_eq!(mesh.dimensions(), dimensions);
         assert_eq!(mesh.color_space(), color_space);
@@ -1540,7 +1710,7 @@ mod tests {
                 ] {
                     let mut candidate = original.points().to_vec();
                     candidate[index].position = position;
-                    let expected = MeshGradient::new(width, height, candidate);
+                    let expected = MeshGradient::try_from_vec(width, height, candidate);
                     let mut edited = original.clone();
                     let actual = edited.try_set_position(index, position);
                     assert_eq!(actual.as_ref().err(), expected.as_ref().err());
@@ -1698,7 +1868,7 @@ mod tests {
     fn serialization_round_trips_and_revalidates() {
         let mut points = create_regular_grid(3, 3);
         points[4].position = points[5].position;
-        let mut mesh = MeshGradient::new(3, 3, points).unwrap();
+        let mut mesh = MeshGradient::try_from_vec(3, 3, points).unwrap();
         mesh.set_color_interpolation(MeshGradientColorInterpolation::Bicubic);
         let serialized = ron::to_string(&mesh).unwrap();
         assert_eq!(ron::from_str::<MeshGradient>(&serialized).unwrap(), mesh);
@@ -1742,7 +1912,7 @@ mod tests {
                     color.3 as f32 / 16.0,
                 ))
             }).collect();
-            prop_assert!(MeshGradient::new(
+            prop_assert!(MeshGradient::try_from_vec(
                 width,
                 height,
                 points.clone(),
@@ -1776,7 +1946,7 @@ mod tests {
                     (width, height)
                 }
             };
-            let result = MeshGradient::new(invalid_width, invalid_height, points);
+            let result = MeshGradient::try_from_vec(invalid_width, invalid_height, points);
             let expected_error = match (mutation, result) {
                 (0, Err(MeshGradientError::NonFinitePosition { point }))
                 | (1, Err(MeshGradientError::NonFiniteColor { point }))
