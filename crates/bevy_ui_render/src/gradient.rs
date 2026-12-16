@@ -44,8 +44,8 @@ use bevy_sprite::BorderRect;
 use bevy_ui::{
     BackgroundGradient, BorderGradient, ColorStop, ComputedStackIndex, ComputedUiRenderTargetInfo,
     ConicGradient, Gradient, InterpolationColorSpace, LinearGradient, MeshGradient,
-    MeshGradientColorInterpolation, MeshGradientGeometry, RadialGradient, ResolvedBorderRadius,
-    Val, ValContext, MAX_MESH_GRADIENT_DIMENSION,
+    MeshGradientColorInterpolation, RadialGradient, ResolvedBorderRadius, Val, ValContext,
+    MAX_MESH_GRADIENT_DIMENSION,
 };
 use bevy_utils::default;
 use bytemuck::{cast_slice, Pod, Zeroable};
@@ -189,7 +189,6 @@ pub struct UiGradientPipelineKey {
     mesh_color_interpolation: MeshGradientColorInterpolation,
     mesh_border: bool,
     mesh_clipped: bool,
-    mesh_cull_folds: bool,
     mesh_flipped: bool,
     pub target_format: TextureFormat,
 }
@@ -211,7 +210,7 @@ impl UiGradientPipelineKey {
     }
 }
 
-fn build_mesh_gradient_primitive_state(cull_folds: bool, flipped: bool) -> PrimitiveState {
+fn build_mesh_gradient_primitive_state(is_mesh: bool, flipped: bool) -> PrimitiveState {
     PrimitiveState {
         // Parameter triangles are clockwise after the UI coordinate system's
         // downward Y axis is projected to the render target. A mirrored node
@@ -221,7 +220,7 @@ fn build_mesh_gradient_primitive_state(cull_folds: bool, flipped: bool) -> Primi
         } else {
             FrontFace::Cw
         },
-        cull_mode: cull_folds.then_some(Face::Back),
+        cull_mode: is_mesh.then_some(Face::Back),
         ..default()
     }
 }
@@ -355,7 +354,7 @@ impl SpecializedRenderPipeline for GradientPipeline {
             } else {
                 "ui_gradient_pipeline".into()
             }),
-            primitive: build_mesh_gradient_primitive_state(key.mesh_cull_folds, key.mesh_flipped),
+            primitive: build_mesh_gradient_primitive_state(key.mesh, key.mesh_flipped),
             ..default()
         }
     }
@@ -378,7 +377,6 @@ pub struct MeshGradientId {
 pub struct ResolvedMeshGradient {
     id: MeshGradientId,
     color_interpolation: MeshGradientColorInterpolation,
-    geometry: MeshGradientGeometry,
 }
 
 #[derive(Resource, Default)]
@@ -404,7 +402,6 @@ impl MeshGradientSurfaceCache {
         ResolvedMeshGradient {
             id,
             color_interpolation: mesh.color_interpolation(),
-            geometry: mesh.geometry(),
         }
     }
 
@@ -859,15 +856,10 @@ pub fn queue_gradient(
             continue;
         };
         for (render_entity, gradient) in sub_gradients.iter() {
-            let (is_mesh, mesh_color_interpolation, mesh_cull_folds) =
-                match &gradient.resolved_gradient {
-                    ResolvedGradient::Mesh(mesh) => (
-                        true,
-                        mesh.color_interpolation,
-                        mesh.geometry == MeshGradientGeometry::AllowFolds,
-                    ),
-                    _ => (false, MeshGradientColorInterpolation::Vertex, false),
-                };
+            let (is_mesh, mesh_color_interpolation) = match &gradient.resolved_gradient {
+                ResolvedGradient::Mesh(mesh) => (true, mesh.color_interpolation),
+                _ => (false, MeshGradientColorInterpolation::Vertex),
+            };
             let pipeline = pipelines.specialize(
                 &pipeline_cache,
                 &gradients_pipeline,
@@ -878,8 +870,7 @@ pub fn queue_gradient(
                     mesh_color_interpolation,
                     mesh_border: is_mesh && matches!(gradient.node_type, NodeType::Border(_)),
                     mesh_clipped: is_mesh && gradient_has_clip_rects(gradient),
-                    mesh_cull_folds,
-                    mesh_flipped: mesh_cull_folds
+                    mesh_flipped: is_mesh
                         && gradient.transform.matrix2.determinant().is_sign_negative(),
                     target_format: *target_format,
                 }
@@ -1878,7 +1869,6 @@ mod tests {
                                 mesh_color_interpolation,
                                 mesh_border,
                                 mesh_clipped,
-                                mesh_cull_folds: false,
                                 mesh_flipped: false,
                                 target_format: TextureFormat::Rgba8UnormSrgb,
                             };
@@ -1944,7 +1934,6 @@ mod tests {
                 mesh_color_interpolation: MeshGradientColorInterpolation::Vertex,
                 mesh_border: false,
                 mesh_clipped: false,
-                mesh_cull_folds: false,
                 mesh_flipped: false,
                 target_format: TextureFormat::Rgba8UnormSrgb,
             };
@@ -2139,7 +2128,6 @@ mod tests {
                     mesh_color_interpolation: interpolation,
                     mesh_border: false,
                     mesh_clipped: false,
-                    mesh_cull_folds: false,
                     mesh_flipped: false,
                     target_format: TextureFormat::Rgba8UnormSrgb,
                 };

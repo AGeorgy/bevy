@@ -51,7 +51,7 @@ const MAX_GPU_OKHSL_FALLBACK_COMPONENT: f64 = MAX_GPU_OKLAB_COMPONENT / 16.0;
 ///
 /// Positions use node-relative coordinates. `(0, 0)` is the node's top-left
 /// corner and `(1, 1)` is its bottom-right corner. Finite positions outside that
-/// range are supported when the resulting surface can still be certified.
+/// range are supported within the numeric limits of the surface.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Clone, PartialEq, Debug)]
 #[cfg_attr(
@@ -93,26 +93,6 @@ pub enum MeshGradientColorInterpolation {
     /// Hue coordinates use the same continuous winding field as bilinear mode.
     /// Derived OKHSL saturation is clamped to `[0, 1]` before RGB conversion.
     Bicubic,
-}
-
-/// Controls whether a mesh gradient accepts folded surface geometry.
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
-#[reflect(Default, Clone, PartialEq, Debug, Hash)]
-#[cfg_attr(
-    feature = "serialize",
-    derive(serde::Serialize, serde::Deserialize),
-    reflect(Serialize, Deserialize)
-)]
-pub enum MeshGradientGeometry {
-    /// Require a conservative proof that the complete surface does not fold or
-    /// overlap.
-    #[default]
-    NonFolding,
-    /// Accept coincident and crossing points that create sharp transitions or
-    /// overlapping folds. The renderer
-    /// omits locally reversed triangles so a folded layer does not cover the
-    /// forward-facing surface with a narrow overlap artifact.
-    AllowFolds,
 }
 
 /// An error returned when constructing or editing a [`MeshGradient`].
@@ -192,47 +172,24 @@ pub enum MeshGradientError {
         /// Patch row.
         row: usize,
     },
-    /// Under [`MeshGradientGeometry::NonFolding`], a patch has collapsed to an
-    /// area with no usable two-dimensional extent.
-    #[error("mesh-gradient patch ({column}, {row}) is degenerate")]
-    DegenerateGeometry {
-        /// Patch column.
-        column: usize,
-        /// Patch row.
-        row: usize,
-    },
-    /// Under [`MeshGradientGeometry::NonFolding`], the conservative
-    /// continuous-surface proof could not establish that a patch participates
-    /// in a globally non-folding surface.
-    #[error("mesh-gradient patch ({column}, {row}) could not be certified")]
-    UncertifiedGeometry {
-        /// Patch column.
-        column: usize,
-        /// Patch row.
-        row: usize,
-    },
 }
 
 /// A checked, smooth two-dimensional UI gradient controlled by a colored grid.
 ///
 /// `MeshGradient` stores only values that pass its dimensional and numeric
-/// invariants, plus the selected [`MeshGradientGeometry`] policy. Its fields are
-/// private, reflection is opaque, and deserialization re-enters the checked
-/// constructor. Use the checked edit methods for animation; a rejected edit
-/// leaves the previous gradient intact.
+/// invariants. Its fields are private, reflection is opaque, and deserialization
+/// re-enters the checked constructor. Rejected edits leave the previous
+/// gradient intact.
+///
 /// Grids contain between 2 and 16 columns and rows, inclusive, and points are
 /// supplied in row-major order. Positions are relative to the UI node: `(0, 0)`
 /// is its top-left and `(1, 1)` is its bottom-right. The surface may cover only
 /// part of the node, and any uncovered area remains transparent.
 ///
 /// Geometry is a tensor-product Catmull-Rom surface represented as bicubic
-/// Bézier patches. Boundary points are inferred by linear extrapolation. The
-/// validator uses outward-rounded interval arithmetic to prove a sufficient
-/// strong-monotonicity condition over the complete curved surface. This proves
-/// that accepted surfaces do not fold or overlap, but it is conservative and
-/// can reject otherwise valid rotations or strongly skewed grids. Use
-/// [`MeshGradientGeometry::AllowFolds`] for deliberate collapsed or folded
-/// geometry such as sharp transitions.
+/// Bézier patches. Boundary points are inferred by linear extrapolation.
+/// Points may coincide or cross, folding the surface to create sharp color
+/// transitions. The renderer omits locally reversed triangles.
 ///
 /// RGB coordinates may be HDR. Colors are evaluated at tessellation vertices
 /// from the four cell colors by default, then interpolated by the rasterizer.
@@ -296,7 +253,6 @@ pub struct MeshGradient {
     points: Vec<MeshGradientPoint>,
     color_space: InterpolationColorSpace,
     color_interpolation: MeshGradientColorInterpolation,
-    geometry: MeshGradientGeometry,
 }
 
 impl Clone for MeshGradient {
@@ -320,13 +276,13 @@ impl Clone for MeshGradient {
 impl MeshGradient {
     /// Creates a checked mesh gradient in linear RGB.
     ///
-    /// `points` must contain `width * height` values in row-major order. This
-    /// uses [`MeshGradientGeometry::NonFolding`].
+    /// `points` must contain `width * height` values in row-major order.
+    /// Points may coincide or cross.
     ///
     /// # Errors
     ///
-    /// Returns a [`MeshGradientError`] for invalid dimensions, point count,
-    /// numeric values, or a surface that cannot be certified as non-folding.
+    /// Returns a [`MeshGradientError`] for invalid dimensions, a mismatched
+    /// point count, or numeric values outside the supported range.
     pub fn new(
         width: usize,
         height: usize,
@@ -338,56 +294,27 @@ impl MeshGradient {
     /// Creates a checked mesh gradient in the selected interpolation color
     /// space.
     ///
-    /// `points` must contain `width * height` values in row-major order. This
-    /// uses [`MeshGradientGeometry::NonFolding`].
+    /// `points` must contain `width * height` values in row-major order.
+    /// Points may coincide or cross.
     ///
     /// # Errors
     ///
-    /// Returns a [`MeshGradientError`] for invalid dimensions, point count,
-    /// numeric values in the selected color space, or uncertified geometry.
+    /// Returns a [`MeshGradientError`] for invalid dimensions, a mismatched
+    /// point count, or numeric values outside the supported range in the
+    /// selected color space.
     pub fn new_in_color_space(
         width: usize,
         height: usize,
         points: Vec<MeshGradientPoint>,
         color_space: InterpolationColorSpace,
     ) -> Result<Self, MeshGradientError> {
-        Self::new_with_geometry(
-            width,
-            height,
-            points,
-            color_space,
-            MeshGradientGeometry::NonFolding,
-        )
-    }
-
-    /// Creates a checked mesh gradient with the selected color space and
-    /// geometry policy.
-    ///
-    /// `points` must contain `width * height` values in row-major order.
-    /// [`MeshGradientGeometry::AllowFolds`] still validates dimensions, point
-    /// count, numeric finiteness, alpha, and derived GPU control values.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`MeshGradientError`] for dimensions outside the supported
-    /// range, a mismatched point count, invalid position/color/alpha values,
-    /// controls outside the finite GPU evaluation range, or geometry that
-    /// fails the selected policy.
-    pub fn new_with_geometry(
-        width: usize,
-        height: usize,
-        points: Vec<MeshGradientPoint>,
-        color_space: InterpolationColorSpace,
-        geometry: MeshGradientGeometry,
-    ) -> Result<Self, MeshGradientError> {
-        Self::validate(width, height, &points, color_space, geometry)?;
+        Self::validate(width, height, &points, color_space)?;
         Ok(Self {
             width,
             height,
             points,
             color_space,
             color_interpolation: MeshGradientColorInterpolation::default(),
-            geometry,
         })
     }
 
@@ -445,11 +372,6 @@ impl MeshGradient {
         self
     }
 
-    /// Returns the mesh's geometry validation policy.
-    pub const fn geometry(&self) -> MeshGradientGeometry {
-        self.geometry
-    }
-
     /// Replaces one colored point after validating the complete candidate.
     ///
     /// # Errors
@@ -472,7 +394,6 @@ impl MeshGradient {
             self.height,
             &self.points,
             self.color_space,
-            self.geometry,
             Some(index),
         ) {
             self.points[index] = previous;
@@ -486,7 +407,7 @@ impl MeshGradient {
     /// # Errors
     ///
     /// Returns [`MeshGradientError::PointIndexOutOfBounds`] for an invalid
-    /// index, or a numeric or geometry validation error for the new position.
+    /// index, or a numeric validation error for the new position.
     /// Rejected edits leave the mesh unchanged.
     pub fn try_set_position(
         &mut self,
@@ -535,13 +456,7 @@ impl MeshGradient {
         let mut candidate =
             SmallVec::<[MeshGradientPoint; INLINE_POINTS]>::from_slice(&self.points);
         edit(&mut candidate)?;
-        Self::validate(
-            self.width,
-            self.height,
-            &candidate,
-            self.color_space,
-            self.geometry,
-        )?;
+        Self::validate(self.width, self.height, &candidate, self.color_space)?;
         self.points.copy_from_slice(&candidate);
         Ok(())
     }
@@ -550,9 +465,8 @@ impl MeshGradient {
     ///
     /// # Errors
     ///
-    /// Returns a [`MeshGradientError`] for a mismatched point count, invalid
-    /// numeric values, or geometry that fails the current policy. Rejected
-    /// edits leave the mesh unchanged.
+    /// Returns a [`MeshGradientError`] for a mismatched point count or unsafe
+    /// numeric values. Rejected edits leave the mesh unchanged.
     pub fn try_replace_points(
         &mut self,
         points: Vec<MeshGradientPoint>,
@@ -565,14 +479,14 @@ impl MeshGradient {
     /// # Errors
     ///
     /// Returns a [`MeshGradientError`] for invalid dimensions, point count,
-    /// numeric values, or geometry. Rejected edits leave the mesh unchanged.
+    /// or unsafe numeric values. Rejected edits leave the mesh unchanged.
     pub fn try_replace_grid(
         &mut self,
         width: usize,
         height: usize,
         points: Vec<MeshGradientPoint>,
     ) -> Result<(), MeshGradientError> {
-        Self::validate(width, height, &points, self.color_space, self.geometry)?;
+        Self::validate(width, height, &points, self.color_space)?;
         self.width = width;
         self.height = height;
         self.points = points;
@@ -591,35 +505,8 @@ impl MeshGradient {
         &mut self,
         color_space: InterpolationColorSpace,
     ) -> Result<(), MeshGradientError> {
-        Self::validate(
-            self.width,
-            self.height,
-            &self.points,
-            color_space,
-            self.geometry,
-        )?;
+        Self::validate(self.width, self.height, &self.points, color_space)?;
         self.color_space = color_space;
-        Ok(())
-    }
-
-    /// Changes the geometry policy after revalidating the complete surface.
-    ///
-    /// # Errors
-    ///
-    /// Returns a geometry validation error if the surface fails the requested
-    /// policy. Rejected edits leave the mesh unchanged.
-    pub fn try_set_geometry(
-        &mut self,
-        geometry: MeshGradientGeometry,
-    ) -> Result<(), MeshGradientError> {
-        Self::validate(
-            self.width,
-            self.height,
-            &self.points,
-            self.color_space,
-            geometry,
-        )?;
-        self.geometry = geometry;
         Ok(())
     }
 
@@ -628,9 +515,8 @@ impl MeshGradient {
         height: usize,
         points: &[MeshGradientPoint],
         color_space: InterpolationColorSpace,
-        geometry: MeshGradientGeometry,
     ) -> Result<(), MeshGradientError> {
-        Self::validate_candidate(width, height, points, color_space, geometry, None)
+        Self::validate_candidate(width, height, points, color_space, None)
     }
 
     fn validate_candidate(
@@ -638,7 +524,6 @@ impl MeshGradient {
         height: usize,
         points: &[MeshGradientPoint],
         color_space: InterpolationColorSpace,
-        geometry: MeshGradientGeometry,
         changed: Option<usize>,
     ) -> Result<(), MeshGradientError> {
         let expected = width
@@ -726,7 +611,7 @@ impl MeshGradient {
             | InterpolationColorSpace::LinearRgba => {}
         }
         // Patch i samples points i-1 through i+2. The remaining patches
-        // were certified before this single-point edit and are unchanged.
+        // were validated before this single-point edit and are unchanged.
         let affected = |length: usize, coordinate: Option<usize>| match coordinate {
             Some(i) => i.saturating_sub(2)..(i + 2).min(length - 1),
             None => 0..length - 1,
@@ -740,9 +625,6 @@ impl MeshGradient {
             Vec::with_capacity(if single_row { 0 } else { columns.len() });
         for (offset, row) in rows.enumerate() {
             for (slot, column) in columns.clone().enumerate() {
-                if geometry == MeshGradientGeometry::NonFolding {
-                    validate_cell_corners(width, &values, column, row)?;
-                }
                 let sample = |y| build_control_row(width, height, &values, column, y);
                 let controls = if single_row {
                     build_patch_controls(&core::array::from_fn(|y| sample(row + y)), 0)
@@ -764,9 +646,6 @@ impl MeshGradient {
                         })
                 }) {
                     return Err(MeshGradientError::NonFiniteDerived { column, row });
-                }
-                if geometry == MeshGradientGeometry::NonFolding {
-                    certify_patch(width, height, &controls, column, row)?;
                 }
             }
         }
@@ -790,30 +669,6 @@ fn read_color_components(color: Color) -> [f32; 4] {
         Color::Okhsva(color) => color.to_f32_array(),
         Color::Okhwba(color) => color.to_f32_array(),
     }
-}
-
-fn validate_cell_corners(
-    width: usize,
-    points: &[[f64; 6]],
-    column: usize,
-    row: usize,
-) -> Result<(), MeshGradientError> {
-    let indices = [
-        row * width + column,
-        row * width + column + 1,
-        (row + 1) * width + column + 1,
-        (row + 1) * width + column,
-    ];
-    let corners = indices.map(|index| [points[index][0], points[index][1]]);
-    let area_twice = (0..4).fold(0.0, |area, index| {
-        let next = (index + 1) % 4;
-        area + corners[index][0] * corners[next][1] - corners[index][1] * corners[next][0]
-    });
-    let has_collapsed_edge = (0..4).any(|index| corners[index] == corners[(index + 1) % 4]);
-    if area_twice == 0.0 || has_collapsed_edge {
-        return Err(MeshGradientError::DegenerateGeometry { column, row });
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -951,44 +806,6 @@ fn sample_extended_point(
     result
 }
 
-fn certify_patch(
-    width: usize,
-    height: usize,
-    controls: &[Control; 16],
-    column: usize,
-    row: usize,
-) -> Result<(), MeshGradientError> {
-    let mut xx = f64::INFINITY;
-    let mut yy = f64::INFINITY;
-    let mut xy = 0.0_f64;
-    let mut yx = 0.0_f64;
-
-    for y in 0..4 {
-        for x in 0..3 {
-            let derivative = subtract_controls(controls[y * 4 + x + 1], controls[y * 4 + x]);
-            xx = xx.min(derivative[0].scale(3.0 * (width - 1) as f64).lo);
-            let cross = derivative[1].scale(3.0 * (width - 1) as f64);
-            yx = yx.max(cross.lo.abs().max(cross.hi.abs()));
-        }
-    }
-    for y in 0..3 {
-        for x in 0..4 {
-            let derivative = subtract_controls(controls[(y + 1) * 4 + x], controls[y * 4 + x]);
-            yy = yy.min(derivative[1].scale(3.0 * (height - 1) as f64).lo);
-            let cross = derivative[0].scale(3.0 * (height - 1) as f64);
-            xy = xy.max(cross.lo.abs().max(cross.hi.abs()));
-        }
-    }
-
-    let off_diagonal = ((xy + yx).next_up() * 0.5).next_up();
-    let determinant = ((xx * yy).next_down() - (off_diagonal * off_diagonal).next_up()).next_down();
-    if xx > 0.0 && yy > 0.0 && determinant > 0.0 && determinant.is_finite() {
-        Ok(())
-    } else {
-        Err(MeshGradientError::UncertifiedGeometry { column, row })
-    }
-}
-
 #[cfg(feature = "serialize")]
 #[derive(serde::Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
@@ -1000,8 +817,6 @@ struct SerializedMeshGradient {
     color_space: InterpolationColorSpace,
     #[serde(default)]
     color_interpolation: MeshGradientColorInterpolation,
-    #[serde(default)]
-    geometry: MeshGradientGeometry,
 }
 
 #[cfg(feature = "serialize")]
@@ -1011,15 +826,9 @@ impl<'de> serde::Deserialize<'de> for MeshGradient {
         D: serde::Deserializer<'de>,
     {
         let raw = SerializedMeshGradient::deserialize(deserializer)?;
-        Self::new_with_geometry(
-            raw.width,
-            raw.height,
-            raw.points,
-            raw.color_space,
-            raw.geometry,
-        )
-        .map(|mesh| mesh.with_color_interpolation(raw.color_interpolation))
-        .map_err(serde::de::Error::custom)
+        Self::new_in_color_space(raw.width, raw.height, raw.points, raw.color_space)
+            .map(|mesh| mesh.with_color_interpolation(raw.color_interpolation))
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -1067,12 +876,11 @@ mod tests {
     #[test]
     fn clone_from_reuses_point_storage_across_grid_changes() {
         let large = create_regular_mesh(4, 4);
-        let small = MeshGradient::new_with_geometry(
+        let small = MeshGradient::new_in_color_space(
             2,
             3,
             create_regular_grid(2, 3),
             InterpolationColorSpace::Srgba,
-            MeshGradientGeometry::AllowFolds,
         )
         .unwrap()
         .with_color_interpolation(MeshGradientColorInterpolation::Bicubic);
@@ -1222,40 +1030,23 @@ mod tests {
 
     #[test]
     fn rejects_finite_inputs_that_overflow_gpu_extrapolation() {
-        for geometry in [
-            MeshGradientGeometry::NonFolding,
-            MeshGradientGeometry::AllowFolds,
-        ] {
-            let mut points = create_regular_grid(2, 2);
-            for point in &mut points {
-                point.color = Color::linear_rgba(2.0e38, 0.0, 0.0, 1.0);
-            }
-            assert!(matches!(
-                MeshGradient::new_with_geometry(
-                    2,
-                    2,
-                    points,
-                    InterpolationColorSpace::LinearRgba,
-                    geometry
-                ),
-                Err(MeshGradientError::NonFiniteDerived { column: 0, row: 0 })
-            ));
-
-            let mut points = create_regular_grid(2, 2);
-            for point in &mut points {
-                point.position *= 2.0e38;
-            }
-            assert!(matches!(
-                MeshGradient::new_with_geometry(
-                    2,
-                    2,
-                    points,
-                    InterpolationColorSpace::LinearRgba,
-                    geometry
-                ),
-                Err(MeshGradientError::NonFiniteDerived { column: 0, row: 0 })
-            ));
+        let mut points = create_regular_grid(2, 2);
+        for point in &mut points {
+            point.color = Color::linear_rgba(2.0e38, 0.0, 0.0, 1.0);
         }
+        assert!(matches!(
+            MeshGradient::new(2, 2, points),
+            Err(MeshGradientError::NonFiniteDerived { column: 0, row: 0 })
+        ));
+
+        let mut points = create_regular_grid(2, 2);
+        for point in &mut points {
+            point.position *= 2.0e38;
+        }
+        assert!(matches!(
+            MeshGradient::new(2, 2, points),
+            Err(MeshGradientError::NonFiniteDerived { column: 0, row: 0 })
+        ));
 
         let mut mesh = create_regular_mesh(2, 2);
         for interpolation in [
@@ -1580,14 +1371,7 @@ mod tests {
                     point.position = Vec2::new(sign * magnitude, -sign * magnitude);
                 }
             }
-            let mut mesh = MeshGradient::new_with_geometry(
-                width,
-                height,
-                points,
-                InterpolationColorSpace::LinearRgba,
-                MeshGradientGeometry::AllowFolds,
-            )
-            .unwrap();
+            let mut mesh = MeshGradient::new(width, height, points).unwrap();
             let values: Vec<_> = mesh
                 .points()
                 .iter()
@@ -1643,77 +1427,22 @@ mod tests {
     }
 
     #[test]
-    fn rejects_degenerate_folded_and_curved_folded_surfaces() {
-        let mut degenerate = create_regular_grid(2, 2);
-        degenerate[2].position = degenerate[0].position;
-        degenerate[3].position = degenerate[1].position;
-        assert!(matches!(
-            MeshGradient::new(2, 2, degenerate),
-            Err(MeshGradientError::DegenerateGeometry { .. })
-        ));
-
-        let rotated = create_regular_grid(3, 3)
-            .into_iter()
-            .map(|mut point| {
-                point.position = Vec2::ONE - point.position;
-                point
-            })
-            .collect();
-        assert!(matches!(
-            MeshGradient::new(3, 3, rotated),
-            Err(MeshGradientError::UncertifiedGeometry { .. })
-        ));
-
-        let mut curved_fold = create_regular_grid(3, 3);
-        for point in &mut curved_fold {
-            if point.position.x == 0.5 {
-                point.position.x = 0.01;
-            }
-        }
-        assert!(matches!(
-            MeshGradient::new(3, 3, curved_fold),
-            Err(MeshGradientError::UncertifiedGeometry { .. })
-        ));
-    }
-
-    #[test]
-    fn fold_enabled_geometry_accepts_editor_drag_rejected_by_non_folding_policy() {
-        let mut points = create_regular_grid(5, 4);
-        points[7].position.x = 0.589;
-
-        assert!(matches!(
-            MeshGradient::new(5, 4, points.clone()),
-            Err(MeshGradientError::UncertifiedGeometry { .. })
-        ));
-        let mesh = MeshGradient::new_with_geometry(
-            5,
-            4,
-            points,
-            InterpolationColorSpace::Oklaba,
-            MeshGradientGeometry::AllowFolds,
-        )
-        .unwrap();
-        assert_eq!(mesh.geometry(), MeshGradientGeometry::AllowFolds);
-    }
-
-    #[test]
-    fn fold_enabled_geometry_accepts_collapsed_and_crossing_points() {
+    fn accepts_collapsed_and_crossing_points() {
         let mut points = create_regular_grid(3, 3);
         points[4].position = points[5].position;
         points[7].position = Vec2::new(1.25, -0.25);
+        let mesh = MeshGradient::new(3, 3, points.clone()).unwrap();
+        assert_eq!(mesh.points(), points);
+    }
 
-        let mut mesh = MeshGradient::new_with_geometry(
-            3,
-            3,
-            points,
-            InterpolationColorSpace::Oklaba,
-            MeshGradientGeometry::AllowFolds,
-        )
-        .unwrap();
-        assert!(mesh
-            .try_set_geometry(MeshGradientGeometry::NonFolding)
-            .is_err());
-        assert_eq!(mesh.geometry(), MeshGradientGeometry::AllowFolds);
+    #[test]
+    fn edits_can_move_a_point_across_its_neighbors() {
+        let mut mesh = create_regular_mesh(5, 4);
+        for x in [0.589, 0.75, 0.9] {
+            let position = Vec2::new(x, 1.0 / 3.0);
+            mesh.try_set_position(7, position).unwrap();
+            assert_eq!(mesh.points()[7].position, position);
+        }
     }
 
     #[test]
@@ -1732,56 +1461,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_distant_surface_overlap() {
-        let width = 10;
-        let height = 2;
-        let mut points = create_regular_grid(width, height);
-        for row in 0..height {
-            let radius = 1.0 + row as f32 * 0.25;
-            for column in 0..width {
-                let angle = column as f32 * core::f32::consts::FRAC_PI_4;
-                let (sin, cos) = bevy_math::ops::sin_cos(angle);
-                points[row * width + column].position = Vec2::new(cos, sin) * radius;
-            }
-        }
-
-        let values: Vec<_> = points
-            .iter()
-            .map(|point| {
-                let color = InterpolationColorSpace::LinearRgba.to_components(point.color);
-                [
-                    point.position.x as f64,
-                    point.position.y as f64,
-                    color[0] as f64,
-                    color[1] as f64,
-                    color[2] as f64,
-                    color[3] as f64,
-                ]
-            })
-            .collect();
-        for column in 0..width - 1 {
-            assert!(validate_cell_corners(width, &values, column, 0).is_ok());
-        }
-
-        assert!(matches!(
-            MeshGradient::new_in_color_space(
-                width,
-                height,
-                points,
-                InterpolationColorSpace::LinearRgba
-            ),
-            Err(MeshGradientError::UncertifiedGeometry { .. })
-        ));
-    }
-
-    #[test]
     fn rejected_edits_preserve_every_stored_bit() {
         let mut mesh = create_regular_mesh(3, 3);
         let dimensions = mesh.dimensions();
         let color_space = mesh.color_space();
         let before = read_point_bits(&mesh);
 
-        assert!(mesh.try_set_position(4, Vec2::new(1.2, 0.5)).is_err());
+        assert!(mesh.try_set_position(4, Vec2::new(f32::NAN, 0.5)).is_err());
         assert_eq!(mesh.dimensions(), dimensions);
         assert_eq!(mesh.color_space(), color_space);
         assert_eq!(read_point_bits(&mesh), before);
@@ -1789,7 +1475,7 @@ mod tests {
         assert!(mesh
             .try_edit_points(|points| {
                 points[1].position.x = 0.9;
-                points[4].position.x = -0.5;
+                points[4].position.x = f32::INFINITY;
                 Ok(())
             })
             .is_err());
@@ -1828,18 +1514,18 @@ mod tests {
     }
 
     #[test]
-    fn batch_edits_validate_only_the_complete_candidate() {
+    fn batch_edits_reuse_storage_and_commit_all_changes() {
         let mut mesh = create_regular_mesh(3, 3);
         let storage = mesh.points().as_ptr();
         mesh.try_edit_points(|points| {
-            points.swap(3, 4);
-            points.swap(4, 3);
+            points[3].position.y = 0.25;
             points[4].position = Vec2::new(0.55, 0.45);
             Ok(())
         })
         .unwrap();
         assert_eq!(mesh.points().as_ptr(), storage);
-        assert_eq!(mesh.point(4).unwrap().position, Vec2::new(0.55, 0.45));
+        assert_eq!(mesh.points()[3].position.y, 0.25);
+        assert_eq!(mesh.points()[4].position, Vec2::new(0.55, 0.45));
     }
 
     #[test]
@@ -2012,15 +1698,7 @@ mod tests {
     fn serialization_round_trips_and_revalidates() {
         let mut points = create_regular_grid(3, 3);
         points[4].position = points[5].position;
-        let mesh = MeshGradient::new_with_geometry(
-            3,
-            3,
-            points,
-            InterpolationColorSpace::LinearRgba,
-            MeshGradientGeometry::AllowFolds,
-        )
-        .unwrap();
-        let mut mesh = mesh;
+        let mut mesh = MeshGradient::new(3, 3, points).unwrap();
         mesh.set_color_interpolation(MeshGradientColorInterpolation::Bicubic);
         let serialized = ron::to_string(&mesh).unwrap();
         assert_eq!(ron::from_str::<MeshGradient>(&serialized).unwrap(), mesh);
@@ -2036,7 +1714,6 @@ mod tests {
             points: create_regular_grid(2, 2),
             color_space: InterpolationColorSpace::LinearRgba,
             color_interpolation: MeshGradientColorInterpolation::Vertex,
-            geometry: MeshGradientGeometry::NonFolding,
         };
         let serialized = ron::to_string(&malformed).unwrap();
         assert!(ron::from_str::<MeshGradient>(&serialized).is_err());
@@ -2053,10 +1730,8 @@ mod tests {
             y_step in 1u16..16,
             color in (-128i16..128, -128i16..128, -128i16..128, 0u8..=16),
             point_seed in any::<usize>(),
-            mutation in 0u8..9,
+            mutation in 0u8..8,
         ) {
-            // Positive axis steps make this an independently known non-folding
-            // affine surface. Binary fractions keep the grid exactly uniform.
             let mut points: Vec<_> = (0..width * height).map(|index| {
                 let x = (x_origin as f32 + (index % width) as f32 * x_step as f32) / 16.0;
                 let y = (y_origin as f32 + (index / width) as f32 * y_step as f32) / 16.0;
@@ -2094,14 +1769,10 @@ mod tests {
                 4 => (1, height),
                 5 => (MAX_MESH_GRADIENT_DIMENSION + 1, height),
                 6 => (usize::MAX, 2),
-                7 => {
+                _ => {
                     for point in &mut points {
                         point.color = Color::linear_rgba(2.0e38, 0.0, 0.0, 1.0);
                     }
-                    (width, height)
-                }
-                _ => {
-                    points[1].position = points[0].position;
                     (width, height)
                 }
             };
@@ -2114,8 +1785,7 @@ mod tests {
                 (4, Err(MeshGradientError::DimensionsTooSmall { .. }))
                 | (5, Err(MeshGradientError::CapacityExceeded { .. }))
                 | (6, Err(MeshGradientError::DimensionsOverflow { .. }))
-                | (7, Err(MeshGradientError::NonFiniteDerived { .. }))
-                | (8, Err(MeshGradientError::DegenerateGeometry { column: 0, row: 0 })) => true,
+                | (7, Err(MeshGradientError::NonFiniteDerived { .. })) => true,
                 _ => false,
             };
             prop_assert!(expected_error, "mutation {} did not produce its expected error class", mutation);
@@ -2123,19 +1793,23 @@ mod tests {
 
         #[test]
         fn arbitrary_edit_sequences_preserve_the_invariant(
-            edits in collection::vec((0usize..16, -8i16..8, -8i16..8), 0..64),
+            edits in collection::vec((0usize..16, -8i16..8, -8i16..8, any::<bool>()), 0..64),
         ) {
             let mut mesh = create_regular_mesh(4, 4);
-            for (index, x_offset, y_offset) in edits {
+            for (index, x_offset, y_offset, invalid) in edits {
                 let before = read_point_bits(&mesh);
                 let result = mesh.try_edit_points(|points| {
                     points[index].position += Vec2::new(
                         x_offset as f32 / 100.0,
                         y_offset as f32 / 100.0,
                     );
+                    if invalid {
+                        points[index].position.x = f32::NAN;
+                    }
                     Ok(())
                 });
-                if result.is_err() {
+                prop_assert_eq!(result.is_err(), invalid);
+                if invalid {
                     prop_assert_eq!(read_point_bits(&mesh), before);
                 } else {
                     prop_assert!(MeshGradient::validate(
@@ -2143,7 +1817,6 @@ mod tests {
                         mesh.height,
                         &mesh.points,
                         mesh.color_space,
-                        mesh.geometry,
                     ).is_ok());
                 }
             }

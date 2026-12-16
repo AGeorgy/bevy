@@ -1,8 +1,8 @@
 //! Edit a checked mesh gradient while previewing it as a UI background and border.
 //!
 //! Drag a colored point in the left preview or select it and edit its RGBA channels.
-//! Every change is submitted through [`MeshGradient`]'s checked API. If a candidate
-//! surface is rejected, both previews retain the last valid mesh.
+//! Drag points past each other to fold the surface and create sharp transitions.
+//! If [`MeshGradient`] rejects an edit, both previews retain the last valid mesh.
 //!
 //! **Debug UI** toggles the dashed control grid and draggable point circles.
 //! **Vertex** is the mobile default. It evaluates colors at tessellation
@@ -19,7 +19,7 @@ use bevy::{
     prelude::*,
     ui::{
         InterpolationColorSpace, MeshGradient, MeshGradientColorInterpolation, MeshGradientError,
-        MeshGradientGeometry, MeshGradientPoint, Pressed,
+        MeshGradientPoint, Pressed,
     },
     ui_widgets::{Activate, Button, Slider, SliderRange, SliderThumb, SliderValue, ValueChange},
     window::PrimaryWindow,
@@ -52,14 +52,8 @@ struct EditorState {
 impl EditorState {
     fn new() -> Self {
         let points = create_preset_points(DEFAULT_WIDTH, DEFAULT_HEIGHT);
-        let mesh = MeshGradient::new_with_geometry(
-            DEFAULT_WIDTH,
-            DEFAULT_HEIGHT,
-            points,
-            InterpolationColorSpace::LinearRgba,
-            MeshGradientGeometry::AllowFolds,
-        )
-        .expect("preset must be valid");
+        let mesh =
+            MeshGradient::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, points).expect("preset must be valid");
         Self {
             mesh,
             rest: Vec::new(),

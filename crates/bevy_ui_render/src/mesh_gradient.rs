@@ -1270,7 +1270,7 @@ mod tests {
     use super::*;
     use bevy_color::Color;
     use bevy_math::Vec2;
-    use bevy_ui::{InterpolationColorSpace, MeshGradientGeometry, MeshGradientPoint};
+    use bevy_ui::{InterpolationColorSpace, MeshGradientPoint};
 
     fn create_surface_bounds(mesh: &MeshGradient) -> Arc<SurfaceBounds> {
         Arc::new(SurfaceBounds::new(mesh))
@@ -1343,15 +1343,9 @@ mod tests {
         .map(|(position, red)| {
             MeshGradientPoint::new(position, Color::linear_rgba(red, 0.0, 0.0, 1.0))
         });
-        MeshGradient::new_with_geometry(
-            2,
-            2,
-            points.into(),
-            space,
-            MeshGradientGeometry::NonFolding,
-        )
-        .map(|mesh| mesh.with_color_interpolation(interpolation))
-        .unwrap()
+        MeshGradient::new_in_color_space(2, 2, points.into(), space)
+            .map(|mesh| mesh.with_color_interpolation(interpolation))
+            .unwrap()
     }
 
     fn create_screen_axes(size: f64) -> [DVec2; 2] {
@@ -2343,14 +2337,8 @@ mod tests {
         points[7].position = Vec2::new(0.57, 0.405);
         points[8].position = Vec2::new(0.64, 0.233);
         points[12].position = Vec2::new(0.393, 0.49);
-        let mesh = MeshGradient::new_with_geometry(
-            5,
-            4,
-            points,
-            InterpolationColorSpace::Oklaba,
-            MeshGradientGeometry::AllowFolds,
-        )
-        .unwrap();
+        let mesh = MeshGradient::new_in_color_space(5, 4, points, InterpolationColorSpace::Oklaba)
+            .unwrap();
         let mut selection_state = QualityState::default();
         let selection = selection_state.update(
             &create_surface_bounds(&mesh),
