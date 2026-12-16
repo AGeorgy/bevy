@@ -243,8 +243,7 @@ fn mesh_preview() -> impl Scene {
 }
 
 fn create_compact_mesh_gradient() -> MeshGradient {
-    MeshGradient::from_colors_in_color_space([[RED, LIME], [INDIGO, BLUE]], COLOR_SPACES[0])
-        .expect("the example mesh must be valid")
+    MeshGradient::from_colors([[RED, LIME], [INDIGO, BLUE]]).in_color_space(COLOR_SPACES[0])
 }
 
 /// Scene of the current color space, the previous button, and the next button.
@@ -341,13 +340,13 @@ fn on_activate_change_space(
                 Gradient::Linear(linear_gradient) => linear_gradient.color_space = next_space,
                 Gradient::Radial(radial_gradient) => radial_gradient.color_space = next_space,
                 Gradient::Conic(conic_gradient) => conic_gradient.color_space = next_space,
-                Gradient::Mesh(mesh) => update_mesh_color_space(mesh, next_space),
+                Gradient::Mesh(mesh) => mesh.set_color_space(next_space),
             }
         }
         if let Some(mut border) = border {
             for gradient in &mut border.0 {
                 if let Gradient::Mesh(mesh) = gradient {
-                    update_mesh_color_space(mesh, next_space);
+                    mesh.set_color_space(next_space);
                 }
             }
         }
@@ -359,11 +358,6 @@ fn on_activate_change_space(
             label.0 = format!("Mesh: {next_space:?}");
         }
     }
-}
-
-fn update_mesh_color_space(mesh: &mut MeshGradient, selected: InterpolationColorSpace) {
-    mesh.try_set_color_space(selected)
-        .expect("the example colors must be valid in every UI color space");
 }
 
 #[derive(Component)]

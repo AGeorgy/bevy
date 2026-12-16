@@ -426,6 +426,94 @@ fn have_matching_surface_bounds_inputs(left: &MeshGradient, right: &MeshGradient
         })
 }
 
+fn read_color_components(color: bevy_color::Color) -> [f32; 4] {
+    use bevy_color::{Color, ColorToComponents};
+    match color {
+        Color::Srgba(color) => color.to_f32_array(),
+        Color::LinearRgba(color) => color.to_f32_array(),
+        Color::Hsla(color) => color.to_f32_array(),
+        Color::Hsva(color) => color.to_f32_array(),
+        Color::Hwba(color) => color.to_f32_array(),
+        Color::Laba(color) => color.to_f32_array(),
+        Color::Lcha(color) => color.to_f32_array(),
+        Color::Oklaba(color) => color.to_f32_array(),
+        Color::Oklcha(color) => color.to_f32_array(),
+        Color::Xyza(color) => color.to_f32_array(),
+        Color::Okhsla(color) => color.to_f32_array(),
+        Color::Okhsva(color) => color.to_f32_array(),
+        Color::Okhwba(color) => color.to_f32_array(),
+    }
+}
+
+// Check only changed layers, before computing bounds or uploading uniforms.
+// Boundary extrapolation can amplify coordinates by 3 per axis, and the
+// absolute Catmull-Rom weights sum to less than 2 per axis. Reserve extra
+// room for snapping edges, centering the node and rounding.
+fn can_render_mesh(mesh: &MeshGradient, size: Vec2, transform: Affine2) -> bool {
+    use InterpolationColorSpace::*;
+    const LIMIT: f32 = f32::MAX / 128.;
+    if !size.is_finite()
+        || !transform.is_finite()
+        || transform.translation.abs().max_element() > LIMIT
+    {
+        return false;
+    }
+    let [x, y] = compute_physical_axes(size, transform.matrix2);
+    let scale = (x.abs() + y.abs())
+        .max_element()
+        .max(size.max_element() as f64)
+        .max(1.);
+    let position_limit = (LIMIT as f64 / scale) as f32;
+    if position_limit < 1. {
+        return false;
+    }
+    // Bound the inputs to the cubic Oklab and power-law sRGB conversions.
+    // HSL and HSV multiply two channels before decoding sRGB. Hue is
+    // reduced modulo one before interpolation.
+    let space = mesh.color_space();
+    let limits = match space {
+        LinearRgba => [LIMIT; 3],
+        Srgba => [1e14; 3],
+        Oklaba => [1e11; 3],
+        Oklcha | OklchaLong => [1e11, 1e11, f32::MAX],
+        Hsla | HslaLong | Hsva | HsvaLong => [f32::MAX, 1e6, 1e6],
+        Okhsla | OkhslaLong => [f32::MAX, LIMIT, LIMIT],
+    };
+    mesh.points().iter().all(|point| {
+        if !point
+            .position
+            .abs()
+            .cmple(Vec2::splat(position_limit))
+            .all()
+        {
+            return false;
+        }
+        // Conversion can hide non-finite inputs, such as a NaN hue at black.
+        if !read_color_components(point.color)
+            .into_iter()
+            .all(f32::is_finite)
+        {
+            return false;
+        }
+        let [a, b, c, alpha] = space.to_components(point.color);
+        if !(a.abs() <= limits[0]
+            && b.abs() <= limits[1]
+            && c.abs() <= limits[2]
+            && (0.0..=1.0).contains(&alpha))
+        {
+            return false;
+        }
+        if matches!(space, Okhsla | OkhslaLong) {
+            // The shader also samples a lightness/chroma fallback for saturated blues.
+            let lab = bevy_color::Oklaba::from(point.color);
+            return [lab.lightness, lab.a, lab.b]
+                .iter()
+                .all(|v| v.abs() <= 1e11 / 16.);
+        }
+        true
+    })
+}
+
 impl ResolvedGradient {
     fn is_mesh(&self) -> bool {
         matches!(self, Self::Mesh(_))
@@ -605,6 +693,7 @@ pub fn extract_gradients(
     ),
     camera_map: Extract<UiCameraMap>,
     mut nodes_processed_this_frame: Local<MainEntityHashSet>,
+    mut warned_invalid_mesh: Local<bool>,
 ) {
     nodes_processed_this_frame.clear();
     let mut camera_mapper = camera_map.get_mapper();
@@ -748,6 +837,13 @@ pub fn extract_gradients(
                             )
                         }
                         Gradient::Mesh(mesh) => {
+                            if !can_render_mesh(mesh, uinode.size, transform.into()) {
+                                if !*warned_invalid_mesh {
+                                    warn!("Skipping mesh gradient with invalid numeric values on {main_entity:?}, layer {layer}. Further warnings are suppressed.");
+                                    *warned_invalid_mesh = true;
+                                }
+                                continue;
+                            }
                             let id = MeshGradientId {
                                 main_entity,
                                 layer: layer as u32,
@@ -1754,8 +1850,38 @@ mod tests {
     use bevy_color::{Color, ColorToComponents, Hsla, Hsva, Okhsla, Oklcha};
     use bevy_math::{Mat2, Vec4Swizzles};
     use bevy_shader::{ShaderCache, ShaderCacheSource};
-    use bevy_ui::{CalculatedClipRect, MeshGradientPoint};
+    use bevy_ui::{CalculatedClipRect, InColorSpace, MeshGradientPoint};
     use smallvec::SmallVec;
+
+    #[test]
+    fn mesh_rendering_skips_invalid_values_and_recovers_after_edits() {
+        let mut mesh = MeshGradient::from_colors([[Color::WHITE; 2]; 2]);
+        let valid = |m: &MeshGradient| can_render_mesh(m, Vec2::splat(512.), Affine2::IDENTITY);
+        for x in [f32::NAN, f32::INFINITY, 1e36] {
+            mesh.points_mut()[0].position.x = x;
+            assert!(!valid(&mesh));
+        }
+        mesh.points_mut()[0].position = Vec2::new(1.25, -0.5);
+        for color in [
+            Color::okhsla(f32::NAN, 1., 0., 1.),
+            Color::linear_rgba(0., 0., 0., 1.1),
+            Color::linear_rgb(f32::MAX, 0., 0.),
+        ] {
+            mesh.points_mut()[0].color = color;
+            assert!(!valid(&mesh));
+        }
+        mesh.points_mut()[0].color = Color::linear_rgba(8., 4., 2., 0.5);
+        assert!(valid(&mesh));
+        assert!(!can_render_mesh(
+            &mesh,
+            Vec2::splat(512.),
+            Affine2::from_scale(Vec2::splat(1e36))
+        ));
+        mesh.set_color_space(InterpolationColorSpace::Oklaba);
+        assert!(valid(&mesh));
+        mesh.points_mut()[0].color = Color::from(Oklaba::new(1e20, 0., 0., 1.));
+        assert!(!valid(&mesh));
+    }
 
     fn create_full_capacity_mesh() -> MeshGradient {
         let mut points = Vec::with_capacity(MAX_MESH_GRADIENT_POINTS);
@@ -1957,8 +2083,7 @@ mod tests {
         cache.resolve(id, &mesh);
         let bounds = Arc::clone(&cache.entries[&id].1);
 
-        mesh.try_set_color(0, Color::linear_rgba(0.5, 0.1, 0.2, 0.3))
-            .unwrap();
+        mesh.points_mut()[0].color = Color::linear_rgba(0.5, 0.1, 0.2, 0.3);
         cache.resolve(id, &mesh);
         let (cached, current) = &cache.entries[&id];
         assert_eq!(cached, &mesh);
@@ -1973,9 +2098,7 @@ mod tests {
     fn surface_bounds_cache_uses_only_inputs_that_affect_bounds() {
         let mut left = create_full_capacity_mesh();
         let mut right = left.clone();
-        right
-            .try_set_color(0, Color::linear_rgba(8.0, -2.0, 1.0, 0.5))
-            .unwrap();
+        right.points_mut()[0].color = Color::linear_rgba(8.0, -2.0, 1.0, 0.5);
         assert!(!have_matching_surface_bounds_inputs(&left, &right));
 
         left.set_color_interpolation(MeshGradientColorInterpolation::Bicubic);
@@ -1983,15 +2106,12 @@ mod tests {
         assert!(have_matching_surface_bounds_inputs(&left, &right));
 
         left.set_color_interpolation(MeshGradientColorInterpolation::Vertex);
-        left.try_set_color_space(InterpolationColorSpace::Hsva)
-            .unwrap();
+        left.set_color_space(InterpolationColorSpace::Hsva);
         assert!(have_matching_surface_bounds_inputs(&left, &right));
 
         right.set_color_interpolation(MeshGradientColorInterpolation::Vertex);
         assert!(!have_matching_surface_bounds_inputs(&left, &right));
-        right
-            .try_set_color_space(InterpolationColorSpace::HsvaLong)
-            .unwrap();
+        right.set_color_space(InterpolationColorSpace::HsvaLong);
         assert!(have_matching_surface_bounds_inputs(&left, &right));
     }
 
@@ -2057,7 +2177,7 @@ mod tests {
                 .clone()
         };
         let key = make_key(&create_full_capacity_mesh());
-        let small_mesh = MeshGradient::from_colors([[Color::WHITE; 2]; 2]).unwrap();
+        let small_mesh = MeshGradient::from_colors([[Color::WHITE; 2]; 2]);
         let unused_key = make_key(&small_mesh);
         let mut cache =
             HashMap::from_iter([(key.clone(), Arc::new(())), (unused_key, Arc::new(()))]);
@@ -2178,8 +2298,8 @@ mod tests {
 
                 let make_mesh = |space: InterpolationColorSpace| {
                     let row = [350.0, 10.0].map(|hue| Color::hsla(hue, 0.8, 0.5, 1.0));
-                    MeshGradient::from_colors_in_color_space([row; 2], space)
-                        .unwrap()
+                    MeshGradient::from_colors([row; 2])
+                        .in_color_space(space)
                         .with_color_interpolation(interpolation)
                 };
                 let short_points = build_mesh_gradient_points_uniform(&make_mesh(short));
@@ -2216,15 +2336,14 @@ mod tests {
         };
         assert_eq!(upload(&mesh), 0);
         let point = |p| MeshGradientPoint::new(p, Color::WHITE);
-        mesh.try_replace_grid([
+        mesh.replace_grid([
             [point(Vec2::ZERO), point(Vec2::X)],
             [point(Vec2::Y), point(Vec2::ONE)],
-        ])
-        .unwrap();
+        ]);
         upload(&mesh);
-        mesh.try_set_position(0, Vec2::splat(0.01)).unwrap();
+        mesh.points_mut()[0].position = Vec2::splat(0.01);
         assert_eq!(upload(&mesh), 64);
-        mesh.try_set_color(1, Color::BLACK).unwrap();
+        mesh.points_mut()[1].color = Color::BLACK;
         assert_eq!(upload(&mesh), 64);
         upload(&create_full_capacity_mesh());
     }
@@ -2271,7 +2390,7 @@ mod tests {
         ] {
             let colors = [[350.0, 10.0], [240.0, 280.0]]
                 .map(|row| row.map(|hue| Color::hsva(hue, 1.0, 1.0, 1.0)));
-            let mesh = MeshGradient::from_colors_in_color_space(colors, space).unwrap();
+            let mesh = MeshGradient::from_colors(colors).in_color_space(space);
             let points = build_mesh_gradient_points_uniform(&mesh);
             assert!((points.colors[1].x - points.colors[0].x - expected_top_delta).abs() < 1e-5);
             for (index, hue) in [350.0, 10.0, 240.0, 280.0].into_iter().enumerate() {
@@ -2313,14 +2432,11 @@ mod tests {
             InterpolationColorSpace::Okhsla,
             InterpolationColorSpace::OkhslaLong,
         ] {
-            let mesh = MeshGradient::from_colors_in_color_space(
-                [
-                    [Color::srgb(1.0, 0.0, 0.0), Color::srgb(0.0, 1.0, 0.0)],
-                    [Color::srgb(0.294, 0.0, 0.51), Color::srgb(0.0, 0.0, 1.0)],
-                ],
-                space,
-            )
-            .unwrap();
+            let mesh = MeshGradient::from_colors([
+                [Color::srgb(1.0, 0.0, 0.0), Color::srgb(0.0, 1.0, 0.0)],
+                [Color::srgb(0.294, 0.0, 0.51), Color::srgb(0.0, 0.0, 1.0)],
+            ])
+            .in_color_space(space);
             let points = build_mesh_gradient_points_uniform(&mesh);
             let sample = |u: f32, v: f32| {
                 let value = points.colors[0]
