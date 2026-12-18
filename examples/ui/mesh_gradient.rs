@@ -13,6 +13,7 @@
 
 use bevy::{
     color::ColorToComponents,
+    input_focus::InputFocus,
     math::ops,
     picking::hover::Hovered,
     prelude::*,
@@ -628,6 +629,7 @@ fn channel_thumb_left(value: f32) -> Val {
 }
 
 fn channel_slider(index: usize, value: f32) -> impl Scene {
+    let value = value.clamp(0., 1.);
     let label = ["R", "G", "B", "A"][index];
     bsn! {
         Node { height: px(19), align_items: AlignItems::Center, column_gap: px(7) }
@@ -771,7 +773,12 @@ fn edit_channel(
     );
 }
 
-fn handle_keyboard_input(keys: Res<ButtonInput<KeyCode>>, mut state: ResMut<EditorState>) {
+fn handle_keyboard_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    focus: Res<InputFocus>,
+    buttons: Query<(), With<Button>>,
+    mut state: ResMut<EditorState>,
+) {
     for (key, size) in [
         (KeyCode::Digit2, 2),
         (KeyCode::Digit3, 3),
@@ -792,7 +799,9 @@ fn handle_keyboard_input(keys: Res<ButtonInput<KeyCode>>, mut state: ResMut<Edit
         state.mesh.set_color_interpolation(interpolation);
         state.status = format!("Color interpolation: {interpolation:?}");
     }
-    if keys.just_pressed(KeyCode::Space) {
+    if keys.just_pressed(KeyCode::Space)
+        && !focus.get().is_some_and(|entity| buttons.contains(entity))
+    {
         state.toggle_animation();
     }
 }
@@ -1017,7 +1026,7 @@ fn sync_editor(
         color.set_if_neq(BackgroundColor(selected.color));
     }
     for (entity, channel, value, children) in &sliders {
-        let desired = rgba[channel.0];
+        let desired = rgba[channel.0].clamp(0., 1.);
         if value.0 != desired {
             commands.entity(entity).insert(SliderValue(desired));
         }
@@ -1254,15 +1263,65 @@ mod tests {
     }
 
     #[test]
+    fn space_shortcut_yields_to_focused_buttons() {
+        use bevy::{
+            input::{
+                keyboard::{Key, KeyboardInput},
+                ButtonState,
+            },
+            input_focus::{FocusCause, FocusedInput},
+            ui_widgets::ButtonPlugin,
+        };
+        let mut app = App::new();
+        app.add_plugins(ButtonPlugin)
+            .insert_resource(EditorState::new())
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<InputFocus>()
+            .add_observer(handle_action)
+            .add_systems(Update, handle_keyboard_input);
+        let button = app
+            .world_mut()
+            .spawn((Button, EditorAction::ToggleAnimation))
+            .id();
+        let window = app.world_mut().spawn_empty().id();
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(button, FocusCause::Navigated);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Space);
+        app.world_mut().trigger(FocusedInput::new(
+            button,
+            KeyboardInput {
+                key_code: KeyCode::Space,
+                logical_key: Key::Space,
+                state: ButtonState::Pressed,
+                text: None,
+                repeat: false,
+                window,
+            },
+            window,
+        ));
+        app.update();
+        assert!(app.world().resource::<EditorState>().animate);
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset(KeyCode::Space);
+        keys.press(KeyCode::Space);
+        app.update();
+        assert!(!app.world().resource::<EditorState>().animate);
+    }
+
+    #[test]
     fn channel_thumb_stays_inside_the_track_on_spawn_and_update() {
         let mut app = scene_app();
         app.insert_resource(EditorState::new())
             .add_systems(Update, sync_editor);
-        app.world_mut().spawn_scene(channel_slider(3, 1.0)).unwrap();
+        app.world_mut().spawn_scene(channel_slider(3, 1.1)).unwrap();
         let mut thumbs = app.world_mut().query_filtered::<&Node, With<SliderThumb>>();
         assert_eq!(thumbs.single(app.world()).unwrap().left, px(178));
 
-        for (alpha, left) in [(0.0, 0), (0.5, 89), (1.0, 178)] {
+        for (alpha, left) in [(-0.02, 0), (0.0, 0), (0.5, 89), (1.0, 178), (1.2, 178)] {
             let mut state = app.world_mut().resource_mut::<EditorState>();
             let index = state.selected;
             state.mesh.points_mut()[index].color = Color::WHITE.with_alpha(alpha);

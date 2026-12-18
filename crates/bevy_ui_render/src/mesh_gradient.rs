@@ -106,7 +106,7 @@ struct Refinement {
     factor: U8Vec2,
 }
 
-// An edge where this patch follows the straight chords of a coarser neighbor.
+// One side of a patch and the corresponding subdivision count on its neighbor.
 struct SharedEdge {
     neighbor: usize,
     // Axis along the edge (0 for U, 1 for V).
@@ -120,20 +120,18 @@ impl TopologyKey {
     // Visit left, right, top, bottom in refinement tie-break order. Vertical
     // edges share V subdivisions and horizontal edges share U subdivisions.
     #[inline]
-    fn for_each_coarser_edge(&self, column: usize, row: usize, mut visit: impl FnMut(SharedEdge)) {
+    fn for_each_neighbor(&self, column: usize, row: usize, mut visit: impl FnMut(SharedEdge)) {
         let stride = self.width - 1;
         let index = self.compute_patch_index(column, row);
-        let local = self.factors[index];
+
         let mut check = |neighbor: usize, axis: usize, side: usize| {
             let count = self.factors[neighbor][axis];
-            if count < local[axis] {
-                visit(SharedEdge {
-                    neighbor,
-                    axis,
-                    side,
-                    subdivisions: usize::from(count),
-                });
-            }
+            visit(SharedEdge {
+                neighbor,
+                axis,
+                side,
+                subdivisions: usize::from(count),
+            });
         };
         if column > 0 {
             check(index - 1, 1, 0);
@@ -147,6 +145,16 @@ impl TopologyKey {
         if row + 1 < self.height - 1 {
             check(index + stride, 0, 1);
         }
+    }
+
+    #[inline]
+    fn for_each_coarser_edge(&self, column: usize, row: usize, mut visit: impl FnMut(SharedEdge)) {
+        let local = self.factors[self.compute_patch_index(column, row)];
+        self.for_each_neighbor(column, row, |edge| {
+            if edge.subdivisions < usize::from(local[edge.axis]) {
+                visit(edge);
+            }
+        });
     }
 
     #[cfg(test)]
@@ -203,7 +211,25 @@ impl TopologyKey {
             .unwrap_or(1) as usize
     }
 
+    // Every extra edge sample splits one coarse triangle into two.
+    fn stitch_count(factors: &[U8Vec2], stride: usize) -> usize {
+        let mut count = 0;
+        for row in factors.chunks_exact(stride) {
+            for pair in row.windows(2) {
+                count += usize::from(pair[0].y.abs_diff(pair[1].y));
+            }
+        }
+        for (a, b) in factors.iter().zip(&factors[stride..]) {
+            count += usize::from(a.x.abs_diff(b.x));
+        }
+        count
+    }
+
     pub fn count_triangles(&self) -> usize {
+        self.grid_triangles() + Self::stitch_count(&self.factors, self.width - 1)
+    }
+
+    fn grid_triangles(&self) -> usize {
         self.factors
             .iter()
             .map(|factor| 2 * usize::from(factor.x) * usize::from(factor.y))
@@ -279,6 +305,7 @@ pub(crate) struct ParameterTopology {
 
 impl ParameterTopology {
     pub fn new(key: &TopologyKey) -> Self {
+        let stitches = TopologyKey::stitch_count(&key.factors, key.width - 1);
         let vertex_count: usize = key
             .factors
             .iter()
@@ -287,9 +314,10 @@ impl ParameterTopology {
                 let rows = usize::from(factor.y);
                 (columns + 1) * (rows + 1)
             })
-            .sum();
+            .sum::<usize>()
+            + stitches;
         let mut vertices = Vec::with_capacity(vertex_count);
-        let index_count = key.count_triangles() * 3;
+        let index_count = (key.grid_triangles() + stitches) * 3;
         // Indices::extend reserves u16::MAX for primitive restart.
         let mut indices = if vertex_count <= u16::MAX as usize {
             Indices::U16(Vec::with_capacity(index_count))
@@ -300,7 +328,7 @@ impl ParameterTopology {
             for column in 0..key.width - 1 {
                 let [columns, rows] = key.subdivisions(column, row);
                 let mut edges = [[columns; 2], [rows; 2]];
-                key.for_each_coarser_edge(column, row, |edge| {
+                key.for_each_neighbor(column, row, |edge| {
                     edges[edge.axis][edge.side] = edge.subdivisions;
                 });
                 let base = vertices.len() as u32;
@@ -317,12 +345,12 @@ impl ParameterTopology {
                     let [left, right] = if y == 0 || y == rows {
                         [rows; 2]
                     } else {
-                        edges[1]
+                        edges[1].map(|n| n.min(rows))
                     };
                     let horizontal = if y == 0 {
-                        edges[0][0]
+                        edges[0][0].min(columns)
                     } else if y == rows {
-                        edges[0][1]
+                        edges[0][1].min(columns)
                     } else {
                         columns
                     };
@@ -332,13 +360,78 @@ impl ParameterTopology {
                     }
                     push(columns, [columns, right]);
                 }
+                let patch = [column, row];
+                let [top, bottom] = edges[0].map(|n| (n / columns).max(1));
+                let [left, right] = edges[1].map(|n| (n / rows).max(1));
+                let mut split = |[a, b, c]: [u32; 3],
+                                 [x, y]: [usize; 2],
+                                 [u, v]: [usize; 2],
+                                 reverse: bool,
+                                 indices: &mut Indices| {
+                    // Walk the two outside edges in winding order. Keep the original
+                    // diagonal and split only the last triangle if both edges need it.
+                    let mut last = a;
+                    for i in 1..u {
+                        let next = vertices.len() as u32;
+                        let offset = if reverse { u - i } else { i };
+                        vertices.push(ParameterVertex::new(
+                            patch,
+                            [x * u + offset, y + usize::from(reverse)],
+                            [columns * u, rows],
+                            [columns, rows],
+                        ));
+                        indices.extend([last, next, c]);
+                        last = next;
+                    }
+                    let mut prev = b;
+                    for j in 1..v {
+                        let next = vertices.len() as u32;
+                        let offset = if reverse { v - j } else { j };
+                        vertices.push(ParameterVertex::new(
+                            patch,
+                            [x + usize::from(!reverse), y * v + offset],
+                            [columns, rows * v],
+                            [columns, rows],
+                        ));
+                        indices.extend([last, prev, next]);
+                        prev = next;
+                    }
+                    indices.extend([last, prev, c]);
+                };
                 for y in 0..rows {
                     for x in 0..columns {
                         let a = base + (y * (columns + 1) + x) as u32;
                         let b = a + 1;
                         let c = a + (columns + 1) as u32;
                         let d = c + 1;
-                        indices.extend([a, b, d, a, d, c]);
+                        if !(y == 0 && top > 1
+                            || y + 1 == rows && bottom > 1
+                            || x == 0 && left > 1
+                            || x + 1 == columns && right > 1)
+                        {
+                            indices.extend([a, b, d, a, d, c]);
+                            continue;
+                        }
+                        split(
+                            [a, b, d],
+                            [x, y],
+                            [
+                                if y == 0 { top } else { 1 },
+                                if x + 1 == columns { right } else { 1 },
+                            ],
+                            false,
+                            &mut indices,
+                        );
+                        split(
+                            [d, c, a],
+                            [x, y],
+                            [
+                                if y + 1 == rows { bottom } else { 1 },
+                                if x == 0 { left } else { 1 },
+                            ],
+                            true,
+                            &mut indices,
+                        );
                     }
                 }
             }
@@ -962,8 +1055,8 @@ impl ScreenPatchBounds {
         let uu = multiply_round_up(self.uu, 0.125 / (columns * columns));
         let uv = multiply_round_up(self.uv, 0.25 / (columns * rows));
         let vv = multiply_round_up(self.vv, 0.125 / (rows * rows));
-        // A subpixel cell axis makes further color refinement unresolvable.
-        let color = if self.extent.x / columns <= 1.0 || self.extent.y / rows <= 1.0 {
+        // The long axis of a thin cell can still show interpolation error.
+        let color = if self.extent.x / columns <= 1.0 && self.extent.y / rows <= 1.0 {
             0.0
         } else {
             multiply_round_up(self.color_uv, 0.25 / (columns * rows))
@@ -1080,10 +1173,11 @@ impl ScreenBounds {
             self.estimate_error_bound(previous)
         };
 
-        // A single doubling adds at most half a fully subdivided patch.
+        // Doubling one axis adds at most 64² triangles and 64 edge splits.
         // Only a tight triangle budget can strand factors on formerly busy patches.
         if error.meets_tolerance(1.0)
-            || previous.count_triangles() + MAX_SUBDIVISIONS * MAX_SUBDIVISIONS <= MAX_TRIANGLES
+            || previous.count_triangles() + MAX_SUBDIVISIONS * (MAX_SUBDIVISIONS + 1)
+                <= MAX_TRIANGLES
         {
             return error;
         }
@@ -1108,6 +1202,7 @@ impl ScreenBounds {
         fraction: f64,
         cap: Option<&TopologyKey>,
     ) -> TopologyKey {
+        debug_assert!(cap.is_none_or(|limit| topology.fits_within(limit)));
         let mut topology = self.refine_base(topology, fraction, cap);
         loop {
             let current = self.compute_error_score(&topology);
@@ -1122,7 +1217,7 @@ impl ScreenBounds {
 
             // A capped patch still contributes to the reported error. It must
             // not prevent other patches from using the remaining budget.
-            if topology.count_triangles() + 2 > MAX_TRIANGLES {
+            if topology.grid_triangles() + 2 > MAX_TRIANGLES {
                 return topology;
             }
             let mut next = None;
@@ -1215,6 +1310,13 @@ impl ScreenBounds {
             }
             factors[index] = U8Vec2::new(u as u8, v as u8);
         }
+        // Each patch has at most two previously visited neighbors.
+        if triangles + 2 * self.patches.len() * MAX_SUBDIVISIONS > MAX_TRIANGLES {
+            triangles += TopologyKey::stitch_count(&factors[..self.patches.len()], self.width - 1);
+            if triangles > MAX_TRIANGLES {
+                return self.refine_base_globally(topology, fraction, cap);
+            }
+        }
         topology
             .factors
             .copy_from_slice(&factors[..self.patches.len()]);
@@ -1263,9 +1365,13 @@ impl ScreenBounds {
         for candidate in candidates {
             // Score each change against the same grid without copying all patch factors.
             let Refinement { index, factor } = candidate;
+            // The input topology already fits the cap. Only this patch changed.
+            if cap.is_some_and(|limit| !factor.cmple(limit.factors[index]).all()) {
+                continue;
+            }
             let old = core::mem::replace(&mut topology.factors[index], factor);
             let count = topology.count_triangles();
-            if count <= MAX_TRIANGLES && cap.is_none_or(|cap| topology.fits_within(cap)) {
+            if count <= MAX_TRIANGLES {
                 let score = compute_score(self, topology);
                 if best.as_ref().is_none_or(|(_, best_score, best_count)| {
                     score
@@ -2443,7 +2549,7 @@ mod tests {
         assert_eq!(selection.key.subdivisions(0, 0)[0], 8);
         assert_eq!(selection.key.subdivisions(1, 0)[0], 1);
         assert_eq!(selection.key.subdivisions(0, 0)[1], BASE_SUBDIVISIONS);
-        assert_eq!(selection.key.count_triangles(), 34);
+        assert_eq!(selection.key.count_triangles(), 35);
         assert_eq!(TopologyKey::new_uniform(3, 2, 8).count_triangles(), 256);
         assert!(selection.error.meets_tolerance(1.0));
     }
@@ -2494,6 +2600,57 @@ mod tests {
                 }
                 assert_eq!(snapped, usize::from(fine) - 1);
             }
+        }
+    }
+
+    #[test]
+    fn thin_checkerboards_refine_along_the_visible_axis() {
+        let bounds = create_surface_bounds(&create_checkerboard_mesh(
+            1.,
+            InterpolationColorSpace::LinearRgba,
+            MeshGradientColorInterpolation::Vertex,
+        ));
+        for (w, h) in [(202., 1.5), (1.5, 202.)] {
+            let mut quality = QualityState::default();
+            let selection = quality.update(&bounds, [DVec2::X * w, DVec2::Y * h]);
+            let [u, v] = selection.key.subdivisions(0, 0);
+            assert!(0.5 / (u * v) as f64 <= COLOR_LIMIT);
+            assert_eq!(u > v, w > h);
+        }
+    }
+
+    #[test]
+    fn stitched_edges_have_identical_segments_on_both_sides() {
+        // A coarse center with finer neighbors exercises both split edges
+        // of each triangle, including the two edges meeting at a corner.
+        for (fine, coarse) in [(2, 1), (8, 2), (32, 4), (64, 1)] {
+            let mut key = TopologyKey::new_uniform(4, 4, fine);
+            key.factors[4] = U8Vec2::splat(coarse);
+            let mesh = ParameterTopology::new(&key);
+            assert_eq!(mesh.indices.len(), key.count_triangles() * 3);
+            let mut segments = bevy_platform::collections::HashMap::<_, i32>::default();
+            let mut indices = mesh.indices.iter();
+            while let Some(a) = indices.next() {
+                let [a, b, c] = [a, indices.next().unwrap(), indices.next().unwrap()].map(|i| {
+                    let (patch, uv, _, _) = mesh.vertices[i].unpack();
+                    [
+                        (patch[0] as f32 + uv[0]) * fine as f32,
+                        (patch[1] as f32 + uv[1]) * fine as f32,
+                    ]
+                    .map(|v| v as i32)
+                });
+                assert!((b[0] - a[0]) * (c[1] - a[1]) > (b[1] - a[1]) * (c[0] - a[0]));
+                for (p, q) in [(a, b), (b, c), (c, a)] {
+                    if (0..2).any(|axis| {
+                        p[axis] == q[axis] && (p[axis] == 0 || p[axis] == 3 * fine as i32)
+                    }) {
+                        continue;
+                    }
+                    *segments.entry((p.min(q), p.max(q))).or_insert(0) +=
+                        if p < q { 1 } else { -1 };
+                }
+            }
+            assert!(segments.values().all(|&balance| balance == 0));
         }
     }
 
@@ -2551,7 +2708,7 @@ mod tests {
             })
             .all(|vertex| {
                 let (_, _, subdivisions, position_subdivisions) = vertex.unpack();
-                position_subdivisions == subdivisions
+                position_subdivisions == [1, 1] && subdivisions.contains(&1)
             }));
     }
 
