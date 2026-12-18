@@ -1,9 +1,9 @@
-//! Simple example demonstrating linear gradients.
+//! Demonstrates UI gradients and their supported interpolation color spaces.
 
 use bevy::{
     color::palettes::css::{BLUE, GREEN, INDIGO, LIME, ORANGE, RED, VIOLET, YELLOW},
     prelude::*,
-    ui::ColorStop,
+    ui::{ColorStop, MeshGradient},
     ui_widgets::{Activate, Button},
 };
 use std::f32::consts::TAU;
@@ -33,6 +33,10 @@ struct NextButton;
 /// Marker component for the current color space label
 #[derive(Component, Clone, Default)]
 struct CurrentColorSpaceLabel;
+
+/// Shows the mesh preview's interpolation space.
+#[derive(Component, Clone, Default)]
+struct MeshColorSpaceLabel;
 
 /// Resource that holds the current settings for the app
 #[derive(Resource, Default)]
@@ -214,6 +218,32 @@ fn setup(mut commands: Commands) {
         .add_child(buttons_id);
 }
 
+fn mesh_preview() -> impl Scene {
+    let mesh = create_compact_mesh_gradient();
+    let caption = format!("Mesh: {:?}", mesh.color_space());
+    bsn! {
+        Node { align_items: AlignItems::Center, column_gap: px(10) }
+        Children [
+            MeshColorSpaceLabel
+            Text::new(caption)
+            TextFont { font_size: px(16) }
+            --
+            Node {
+                width: px(104),
+                height: px(48),
+                border: UiRect::all(px(10)),
+                border_radius: BorderRadius::all(px(20)),
+            }
+            BackgroundGradient::from(mesh.clone())
+            BorderGradient::from(mesh)
+        ]
+    }
+}
+
+fn create_compact_mesh_gradient() -> MeshGradient {
+    MeshGradient::from_colors([[RED, LIME], [INDIGO, BLUE]]).in_color_space(COLOR_SPACES[0])
+}
+
 /// Scene of the current color space, the previous button, and the next button.
 /// The user can cycle through the color spaces by clicking the buttons.
 fn buttons_scene() -> impl Scene {
@@ -242,6 +272,8 @@ fn buttons_scene() -> impl Scene {
             --
             NextButton
             @button_node_scene("Next")
+            --
+            @mesh_preview()
         ]
     }
 }
@@ -278,8 +310,11 @@ fn on_activate_change_space(
     event: On<Activate>,
     mut app_settings: ResMut<AppSettings>,
     button_type_q: Query<(Has<PreviousButton>, Has<NextButton>), With<Button>>,
-    mut gradients_query: Query<&mut BackgroundGradient>,
-    mut label_q: Query<&mut Text, With<CurrentColorSpaceLabel>>,
+    mut gradients_query: Query<(&mut BackgroundGradient, Option<&mut BorderGradient>)>,
+    mut label_q: Query<
+        (&mut Text, Has<CurrentColorSpaceLabel>),
+        Or<(With<CurrentColorSpaceLabel>, With<MeshColorSpaceLabel>)>,
+    >,
 ) {
     let Ok((has_previous, has_next)) = button_type_q.get(event.entity) else {
         return;
@@ -299,17 +334,28 @@ fn on_activate_change_space(
 
     // Set the current space label and update the visuals.
     let next_space = COLOR_SPACES[app_settings.color_space_current_index];
-    for mut label in label_q.iter_mut() {
-        label.0 = format!("Current Space\n{next_space:?}");
-    }
-    for mut gradients in gradients_query.iter_mut() {
+    for (mut gradients, border) in gradients_query.iter_mut() {
         for gradient in gradients.0.iter_mut() {
-            let space = match gradient {
-                Gradient::Linear(linear_gradient) => &mut linear_gradient.color_space,
-                Gradient::Radial(radial_gradient) => &mut radial_gradient.color_space,
-                Gradient::Conic(conic_gradient) => &mut conic_gradient.color_space,
-            };
-            *space = next_space;
+            match gradient {
+                Gradient::Linear(linear_gradient) => linear_gradient.color_space = next_space,
+                Gradient::Radial(radial_gradient) => radial_gradient.color_space = next_space,
+                Gradient::Conic(conic_gradient) => conic_gradient.color_space = next_space,
+                Gradient::Mesh(mesh) => mesh.set_color_space(next_space),
+            }
+        }
+        if let Some(mut border) = border {
+            for gradient in &mut border.0 {
+                if let Gradient::Mesh(mesh) = gradient {
+                    mesh.set_color_space(next_space);
+                }
+            }
+        }
+    }
+    for (mut label, current) in &mut label_q {
+        if current {
+            label.0 = format!("Current Space\n{next_space:?}");
+        } else {
+            label.0 = format!("Mesh: {next_space:?}");
         }
     }
 }
@@ -322,6 +368,70 @@ fn update(time: Res<Time>, mut query: Query<&mut BackgroundGradient, With<Animat
         for gradient in gradients.0.iter_mut() {
             if let Gradient::Linear(LinearGradient { angle, .. }) = gradient {
                 *angle += 0.5 * time.delta_secs();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_space_buttons_update_mesh_background_and_border() {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+        ))
+        .init_resource::<AppSettings>()
+        .add_systems(Startup, setup)
+        .add_observer(on_activate_change_space);
+        app.update();
+
+        let world = app.world_mut();
+        let button = world
+            .query_filtered::<Entity, With<NextButton>>()
+            .single(world)
+            .unwrap();
+        let previous = world
+            .query_filtered::<Entity, With<PreviousButton>>()
+            .single(world)
+            .unwrap();
+        let label = world
+            .query_filtered::<Entity, With<MeshColorSpaceLabel>>()
+            .single(world)
+            .unwrap();
+        let preview = world.query::<(Entity, &BackgroundGradient)>().iter(world)
+            .find_map(|(entity, background)| matches!(background.0.as_slice(), [Gradient::Mesh(mesh)] if mesh.color_space() == COLOR_SPACES[0]).then_some(entity))
+            .unwrap();
+        // Exercise both directions, including wraparound, for every UI space.
+        for (button, direction) in [(button, 1isize), (previous, -1)] {
+            for _ in 0..COLOR_SPACES.len() {
+                let old_index = app
+                    .world()
+                    .resource::<AppSettings>()
+                    .color_space_current_index;
+                let expected_index = (old_index as isize + direction)
+                    .rem_euclid(COLOR_SPACES.len() as isize)
+                    as usize;
+                app.world_mut().trigger(Activate { entity: button });
+                let selected = COLOR_SPACES[expected_index];
+                let entity = app.world().entity(preview);
+                for gradient in [
+                    &entity.get::<BackgroundGradient>().unwrap().0[0],
+                    &entity.get::<BorderGradient>().unwrap().0[0],
+                ] {
+                    let Gradient::Mesh(mesh) = gradient else {
+                        panic!("the preview must remain a mesh gradient");
+                    };
+                    assert_eq!(mesh.color_space(), selected);
+                }
+                assert_eq!(
+                    app.world().get::<Text>(label).unwrap().0,
+                    format!("Mesh: {selected:?}")
+                );
             }
         }
     }

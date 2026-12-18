@@ -6,9 +6,13 @@ use core::{
 
 use super::shader_flags::BORDER_ALL;
 use crate::clipping::clip_polygon;
+use crate::mesh_gradient::{
+    compute_physical_axes, CachedSurface, MeshColorEvaluation, ParameterTopology, ParameterVertex,
+    QualityState, TopologyKey,
+};
 use crate::*;
 use bevy_asset::*;
-use bevy_color::{ColorToComponents, Hsla, Hsva, LinearRgba, Okhsla, Oklaba, Oklcha, Srgba};
+use bevy_color::{LinearRgba, Oklaba};
 use bevy_ecs::{
     prelude::Component,
     system::{
@@ -16,12 +20,17 @@ use bevy_ecs::{
         *,
     },
 };
-use bevy_math::Vec2Swizzles;
 use bevy_math::{
-    ops::{cos, sin},
+    ops::{cos, hypot, sin},
     FloatOrd, Rect, Vec2,
 };
-use bevy_mesh::VertexBufferLayout;
+use bevy_math::{Affine2, Mat3, UVec4, Vec2Swizzles, Vec4};
+use bevy_mesh::{Indices, VertexBufferLayout};
+use bevy_platform::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+use bevy_render::sync_world::MainEntity;
 use bevy_render::{
     render_phase::*,
     render_resource::{binding_types::uniform_buffer, *},
@@ -30,27 +39,38 @@ use bevy_render::{
     Extract, ExtractSchedule, Render, RenderSystems,
 };
 use bevy_render::{GpuResourceAppExt, RenderStartup};
-use bevy_shader::Shader;
+use bevy_shader::{load_shader_library, Shader, ShaderDefVal};
 use bevy_ui::{
-    BackgroundGradient, BorderGradient, ColorStop, ComputedUiRenderTargetInfo, ConicGradient,
-    Gradient, InterpolationColorSpace, LinearGradient, RadialGradient, Val, ValContext,
+    BackgroundGradient, BorderGradient, CalculatedClipRect, ColorStop, ComputedUiRenderTargetInfo,
+    ConicGradient, Gradient, InterpolationColorSpace, LinearGradient, MeshGradient, RadialGradient,
+    Val, ValContext, MAX_MESH_GRADIENT_DIMENSION,
 };
 use bevy_utils::default;
-use bytemuck::{Pod, Zeroable};
+use bytemuck::{cast_slice, Pod, Zeroable};
+use tracing::warn;
 
 pub struct GradientPlugin;
 
 impl Plugin for GradientPlugin {
     fn build(&self, app: &mut App) {
+        load_shader_library!(app, "gradient_color.wesl");
         embedded_asset!(app, "gradient.wesl");
+        embedded_asset!(app, "mesh_gradient.wesl");
 
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
                 .add_render_command::<TransparentUi, DrawGradientFns>()
+                .add_render_command::<TransparentUi, DrawMeshGradientFns>()
                 .init_resource::<ExtractedGradients>()
+                .init_resource::<MeshGradientSurfaceCache>()
+                .init_gpu_resource::<MeshGradientBindingCache>()
+                .init_gpu_resource::<GpuMeshTopologyCache>()
                 .init_gpu_resource::<GradientMeta>()
                 .init_gpu_resource::<SpecializedRenderPipelines<GradientPipeline>>()
-                .add_systems(RenderStartup, init_gradient_pipeline)
+                .add_systems(
+                    RenderStartup,
+                    (init_gradient_pipeline, reset_mesh_gradient_gpu),
+                )
                 .add_systems(
                     ExtractSchedule,
                     extract_gradients
@@ -61,7 +81,8 @@ impl Plugin for GradientPlugin {
                     Render,
                     (
                         queue_gradient.in_set(RenderSystems::Queue),
-                        prepare_gradient.in_set(RenderSystems::PrepareBindGroups),
+                        (prepare_gradient, prepare_mesh_gradients)
+                            .in_set(RenderSystems::PrepareBindGroups),
                     ),
                 );
         }
@@ -93,7 +114,10 @@ impl Default for GradientMeta {
 #[derive(Resource)]
 pub struct GradientPipeline {
     pub view_layout: BindGroupLayoutDescriptor,
+    pub mesh_layout: BindGroupLayoutDescriptor,
+    pub mesh_clipped_layout: BindGroupLayoutDescriptor,
     pub shader: Handle<Shader>,
+    pub mesh_shader: Handle<Shader>,
 }
 
 pub fn init_gradient_pipeline(mut commands: Commands, asset_server: Res<AssetServer>) {
@@ -104,10 +128,34 @@ pub fn init_gradient_pipeline(mut commands: Commands, asset_server: Res<AssetSer
             uniform_buffer::<ViewUniform>(true),
         ),
     );
+    let mesh_layout = BindGroupLayoutDescriptor::new(
+        "ui_mesh_gradient_layout",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::VERTEX_FRAGMENT,
+            (
+                uniform_buffer::<MeshGradientPointsUniform>(false),
+                uniform_buffer::<MeshGradientStyleUniform>(false),
+            ),
+        ),
+    );
+    let mesh_clipped_layout = BindGroupLayoutDescriptor::new(
+        "ui_mesh_gradient_clipped_layout",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::VERTEX_FRAGMENT,
+            (
+                uniform_buffer::<MeshGradientPointsUniform>(false),
+                uniform_buffer::<MeshGradientStyleUniform>(false),
+                uniform_buffer::<MeshGradientClipUniform>(false),
+            ),
+        ),
+    );
 
     commands.insert_resource(GradientPipeline {
         view_layout,
+        mesh_layout,
+        mesh_clipped_layout,
         shader: load_embedded_asset!(asset_server.as_ref(), "gradient.wesl"),
+        mesh_shader: load_embedded_asset!(asset_server.as_ref(), "mesh_gradient.wesl"),
     });
 }
 
@@ -131,81 +179,152 @@ pub fn compute_gradient_line_length(angle: f32, size: Vec2) -> f32 {
     (t_pos - t_neg).abs()
 }
 
-#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub struct UiGradientPipelineKey {
     anti_alias: bool,
     color_space: InterpolationColorSpace,
+    mesh: Option<MeshColorEvaluation>,
+    mesh_border: bool,
+    mesh_clipped: bool,
+    mesh_flipped: bool,
     pub target_format: TextureFormat,
+}
+
+impl UiGradientPipelineKey {
+    fn canonicalize(mut self) -> Self {
+        if self.mesh.is_some() {
+            // Mesh hue paths are selected when uploading the control grid.
+            // Their GPU conversion and interpolation code is identical.
+            self.color_space = match self.color_space {
+                InterpolationColorSpace::OklchaLong => InterpolationColorSpace::Oklcha,
+                InterpolationColorSpace::HslaLong => InterpolationColorSpace::Hsla,
+                InterpolationColorSpace::HsvaLong => InterpolationColorSpace::Hsva,
+                InterpolationColorSpace::OkhslaLong => InterpolationColorSpace::Okhsla,
+                space => space,
+            };
+        }
+        self
+    }
+}
+
+fn build_mesh_gradient_primitive_state(is_mesh: bool, flipped: bool) -> PrimitiveState {
+    PrimitiveState {
+        // Parameter triangles are clockwise after the UI coordinate system's
+        // downward Y axis is projected to the render target. A mirrored node
+        // reverses that winding without changing which surface side is valid.
+        front_face: if flipped {
+            FrontFace::Ccw
+        } else {
+            FrontFace::Cw
+        },
+        cull_mode: is_mesh.then_some(Face::Back),
+        ..default()
+    }
+}
+
+fn build_gradient_shader_defs(key: UiGradientPipelineKey) -> Vec<ShaderDefVal> {
+    let color_space = match key.color_space {
+        InterpolationColorSpace::Oklaba => "IN_OKLAB",
+        InterpolationColorSpace::Oklcha => "IN_OKLCH",
+        InterpolationColorSpace::OklchaLong => "IN_OKLCH_LONG",
+        InterpolationColorSpace::Okhsla => "IN_OKHSL",
+        InterpolationColorSpace::OkhslaLong => "IN_OKHSL_LONG",
+        InterpolationColorSpace::Srgba => "IN_SRGB",
+        InterpolationColorSpace::LinearRgba => "IN_LINEAR_RGB",
+        InterpolationColorSpace::Hsla => "IN_HSL",
+        InterpolationColorSpace::HslaLong => "IN_HSL_LONG",
+        InterpolationColorSpace::Hsva => "IN_HSV",
+        InterpolationColorSpace::HsvaLong => "IN_HSV_LONG",
+    };
+
+    let mut shader_defs = vec![color_space.into()];
+    if key.anti_alias {
+        shader_defs.push("ANTI_ALIAS".into());
+    }
+    let Some(evaluation) = key.mesh else {
+        return shader_defs;
+    };
+
+    if key.color_space.is_hue_based() {
+        shader_defs.push("HUE_COLOR".into());
+    }
+    let interpolation = match evaluation {
+        MeshColorEvaluation::Bilinear => "BILINEAR_COLOR",
+        MeshColorEvaluation::Vertex => "VERTEX_COLOR",
+        MeshColorEvaluation::Bicubic => "BICUBIC_COLOR",
+    };
+    shader_defs.push(interpolation.into());
+    if key.mesh_border {
+        shader_defs.push("MESH_BORDER".into());
+    }
+    if key.mesh_clipped {
+        shader_defs.push("MESH_CLIPPED".into());
+    }
+    shader_defs
 }
 
 impl SpecializedRenderPipeline for GradientPipeline {
     type Key = UiGradientPipelineKey;
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        let vertex_layout = VertexBufferLayout::from_vertex_formats(
-            VertexStepMode::Vertex,
-            vec![
-                // position
-                VertexFormat::Float32x3,
-                // uv
-                VertexFormat::Float32x2,
-                // flags
-                VertexFormat::Uint32,
-                // border radius x values (top left, top right, bottom right, bottom left)
-                VertexFormat::Float32x4,
-                // border radius y values (top left, top right, bottom right, bottom left)
-                VertexFormat::Float32x4,
-                // border
-                VertexFormat::Float32x4,
-                // size
-                VertexFormat::Float32x2,
-                // point
-                VertexFormat::Float32x2,
-                // start_point
-                VertexFormat::Float32x2,
-                // dir
-                VertexFormat::Float32x2,
-                // start_color
-                VertexFormat::Float32x4,
-                // start_len
-                VertexFormat::Float32,
-                // end_len
-                VertexFormat::Float32,
-                // end color
-                VertexFormat::Float32x4,
-                // hint
-                VertexFormat::Float32,
-            ],
-        );
-        let color_space = match key.color_space {
-            InterpolationColorSpace::Oklaba => "IN_OKLAB",
-            InterpolationColorSpace::Oklcha => "IN_OKLCH",
-            InterpolationColorSpace::OklchaLong => "IN_OKLCH_LONG",
-            InterpolationColorSpace::Okhsla => "IN_OKHSL",
-            InterpolationColorSpace::OkhslaLong => "IN_OKHSL_LONG",
-            InterpolationColorSpace::Srgba => "IN_SRGB",
-            InterpolationColorSpace::LinearRgba => "IN_LINEAR_RGB",
-            InterpolationColorSpace::Hsla => "IN_HSL",
-            InterpolationColorSpace::HslaLong => "IN_HSL_LONG",
-            InterpolationColorSpace::Hsva => "IN_HSV",
-            InterpolationColorSpace::HsvaLong => "IN_HSV_LONG",
-        };
-
-        let shader_defs = if key.anti_alias {
-            vec![color_space.into(), "ANTI_ALIAS".into()]
+        let vertex_layout = if key.mesh.is_some() {
+            VertexBufferLayout::from_vertex_formats(
+                VertexStepMode::Vertex,
+                vec![VertexFormat::Uint32x2],
+            )
         } else {
-            vec![color_space.into()]
+            VertexBufferLayout::from_vertex_formats(
+                VertexStepMode::Vertex,
+                vec![
+                    // position
+                    VertexFormat::Float32x3,
+                    // uv
+                    VertexFormat::Float32x2,
+                    // flags
+                    VertexFormat::Uint32,
+                    // border radius x values (top left, top right, bottom right, bottom left)
+                    VertexFormat::Float32x4,
+                    // border radius y values (top left, top right, bottom right, bottom left)
+                    VertexFormat::Float32x4,
+                    // border
+                    VertexFormat::Float32x4,
+                    // size
+                    VertexFormat::Float32x2,
+                    // point
+                    VertexFormat::Float32x2,
+                    // start_point
+                    VertexFormat::Float32x2,
+                    // dir
+                    VertexFormat::Float32x2,
+                    // start_color
+                    VertexFormat::Float32x4,
+                    // start_len
+                    VertexFormat::Float32,
+                    // end_len
+                    VertexFormat::Float32,
+                    // end color
+                    VertexFormat::Float32x4,
+                    // hint
+                    VertexFormat::Float32,
+                ],
+            )
         };
+        let shader_defs = build_gradient_shader_defs(key);
 
+        let shader = if key.mesh.is_some() {
+            self.mesh_shader.clone()
+        } else {
+            self.shader.clone()
+        };
         RenderPipelineDescriptor {
             vertex: VertexState {
-                shader: self.shader.clone(),
+                shader: shader.clone(),
                 shader_defs: shader_defs.clone(),
                 buffers: vec![vertex_layout],
                 ..default()
             },
             fragment: Some(FragmentState {
-                shader: self.shader.clone(),
+                shader,
                 shader_defs,
                 targets: vec![Some(ColorTargetState {
                     format: key.target_format,
@@ -214,8 +333,24 @@ impl SpecializedRenderPipeline for GradientPipeline {
                 })],
                 ..default()
             }),
-            layout: vec![self.view_layout.clone()],
-            label: Some("ui_gradient_pipeline".into()),
+            layout: if key.mesh.is_some() {
+                vec![
+                    self.view_layout.clone(),
+                    if key.mesh_clipped {
+                        self.mesh_clipped_layout.clone()
+                    } else {
+                        self.mesh_layout.clone()
+                    },
+                ]
+            } else {
+                vec![self.view_layout.clone()]
+            },
+            label: Some(if key.mesh.is_some() {
+                "ui_mesh_gradient_pipeline".into()
+            } else {
+                "ui_gradient_pipeline".into()
+            }),
+            primitive: build_mesh_gradient_primitive_state(key.mesh.is_some(), key.mesh_flipped),
             ..default()
         }
     }
@@ -227,8 +362,143 @@ pub enum ResolvedGradient {
     Radial { center: Vec2, size: Vec2 },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MeshGradientId {
+    main_entity: MainEntity,
+    layer: u32,
+    border: bool,
+}
+
+enum ExtractedPaint {
+    Stops(Gradient),
+    Mesh(ResolvedMeshGradient),
+}
+
+struct ResolvedMeshGradient {
+    color_space: InterpolationColorSpace,
+    max_position: f32,
+    id: MeshGradientId,
+    evaluation: MeshColorEvaluation,
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct MeshGradientSurfaceCache {
+    entries: HashMap<MeshGradientId, CachedSurface>,
+}
+
+impl MeshGradientSurfaceCache {
+    fn resolve(&mut self, id: MeshGradientId, mesh: &MeshGradient) -> Option<ResolvedMeshGradient> {
+        let max_position = validate_mesh_points(mesh)?;
+        let surface = self
+            .entries
+            .entry(id)
+            .and_modify(|surface| surface.update(mesh))
+            .or_insert_with(|| CachedSurface::new(mesh));
+        Some(ResolvedMeshGradient {
+            id,
+            max_position,
+            color_space: mesh.color_space(),
+            evaluation: surface.evaluation(),
+        })
+    }
+
+    fn retain(&mut self, active: &HashSet<MeshGradientId>) {
+        self.entries.retain(|id, _| active.contains(id));
+    }
+}
+
+fn read_color_components(color: bevy_color::Color) -> [f32; 4] {
+    use bevy_color::{Color, ColorToComponents};
+    match color {
+        Color::Srgba(color) => color.to_f32_array(),
+        Color::LinearRgba(color) => color.to_f32_array(),
+        Color::Hsla(color) => color.to_f32_array(),
+        Color::Hsva(color) => color.to_f32_array(),
+        Color::Hwba(color) => color.to_f32_array(),
+        Color::Laba(color) => color.to_f32_array(),
+        Color::Lcha(color) => color.to_f32_array(),
+        Color::Oklaba(color) => color.to_f32_array(),
+        Color::Oklcha(color) => color.to_f32_array(),
+        Color::Xyza(color) => color.to_f32_array(),
+        Color::Okhsla(color) => color.to_f32_array(),
+        Color::Okhsva(color) => color.to_f32_array(),
+        Color::Okhwba(color) => color.to_f32_array(),
+    }
+}
+
+// A retained gradient can move or resize without any changes to its points.
+// Boundary extrapolation can amplify coordinates by 3 per axis, and the
+// absolute Catmull-Rom weights sum to less than 2 per axis. Reserve extra
+// room for snapping edges, centering the node and rounding.
+fn can_render_mesh(max_position: f32, size: Vec2, transform: Affine2) -> bool {
+    const LIMIT: f32 = f32::MAX / 128.;
+    if !size.is_finite()
+        || !transform.is_finite()
+        || transform.translation.abs().max_element() > LIMIT
+    {
+        return false;
+    }
+    let [x, y] = compute_physical_axes(size, transform.matrix2);
+    let scale = (x.abs() + y.abs())
+        .max_element()
+        .max(size.max_element() as f64)
+        .max(1.);
+    f64::from(max_position.max(1.)) * scale <= f64::from(LIMIT)
+}
+
+// Validate colors once per edit. Only the position limit depends on layout.
+fn validate_mesh_points(mesh: &MeshGradient) -> Option<f32> {
+    use InterpolationColorSpace::*;
+    const LIMIT: f32 = f32::MAX / 128.;
+    let mut max_position = 0.0_f32;
+    // Bound the inputs to the cubic Oklab and power-law sRGB conversions.
+    // HSL and HSV multiply two channels before decoding sRGB. Hue is
+    // reduced modulo one before interpolation.
+    let space = mesh.color_space();
+    let limits = match space {
+        LinearRgba => [LIMIT; 3],
+        Srgba => [1e14; 3],
+        Oklaba => [1e11; 3],
+        Oklcha | OklchaLong => [1e11, 1e11, f32::MAX],
+        Hsla | HslaLong | Hsva | HsvaLong => [f32::MAX, 1e6, 1e6],
+        Okhsla | OkhslaLong => [f32::MAX, LIMIT, LIMIT],
+    };
+    for point in mesh.points() {
+        if !point.position.is_finite() {
+            return None;
+        }
+        max_position = max_position.max(point.position.abs().max_element());
+        // Conversion can hide non-finite inputs, such as a NaN hue at black.
+        if !read_color_components(point.color)
+            .into_iter()
+            .all(f32::is_finite)
+        {
+            return None;
+        }
+        let [a, b, c, alpha] = space.to_components(point.color);
+        if !(a.abs() <= limits[0]
+            && b.abs() <= limits[1]
+            && c.abs() <= limits[2]
+            && (0.0..=1.0).contains(&alpha))
+        {
+            return None;
+        }
+        if matches!(space, Okhsla | OkhslaLong) {
+            // The shader also samples a lightness/chroma fallback for saturated blues.
+            let lab = bevy_color::Oklaba::from(point.color);
+            if ![lab.lightness, lab.a, lab.b]
+                .iter()
+                .all(|v| v.abs() <= 1e11 / 16.)
+            {
+                return None;
+            }
+        }
+    }
+    (max_position <= LIMIT).then_some(max_position)
+}
+
 pub struct ExtractedGradient {
-    pub gradient: Gradient,
+    paint: ExtractedPaint,
     pub node_type: NodeType,
     pub target: ComputedUiRenderTargetInfo,
 }
@@ -242,6 +512,19 @@ pub struct ExtractedGradients {
     /// gradients associated with a main-world entity when it changes.
     pub items: MainEntityHashMap<EntityIndexMap<ExtractedGradient>>,
     pub changed_this_frame: MainEntityHashSet,
+}
+
+impl ExtractedGradients {
+    // Fully clipped meshes stay cached even when omitted from the render phase.
+    fn mesh_ids(&self) -> impl Iterator<Item = MeshGradientId> + '_ {
+        self.items
+            .values()
+            .flat_map(|gradients| gradients.values())
+            .filter_map(|gradient| match &gradient.paint {
+                ExtractedPaint::Mesh(mesh) => Some(mesh.id),
+                _ => None,
+            })
+    }
 }
 
 // Interpolate implicit stops (where position is `f32::NAN`)
@@ -327,6 +610,8 @@ fn compute_color_stops(
 pub fn extract_gradients(
     mut commands: Commands,
     mut extracted_gradients: ResMut<ExtractedGradients>,
+    mut surface_cache: ResMut<MeshGradientSurfaceCache>,
+    mut warned_invalid_mesh: Local<bool>,
     changed_gradients_query: Extract<
         Query<
             (
@@ -397,18 +682,40 @@ pub fn extract_gradients(
         .iter()
         .filter_map(|(gradients, node_type)| gradients.map(|gradients| (gradients, *node_type)))
         {
-            for gradient in node_gradients.iter() {
+            for (layer, gradient) in node_gradients.iter().enumerate() {
                 if gradient.is_empty() {
                     continue;
                 }
 
+                let paint = match gradient {
+                    Gradient::Mesh(mesh) => {
+                        let id = MeshGradientId {
+                            main_entity,
+                            layer: layer as u32,
+                            border: matches!(node_type, NodeType::Border(_)),
+                        };
+                        let Some(resolved) = surface_cache.resolve(id, mesh) else {
+                            if !*warned_invalid_mesh {
+                                warn!("Skipping invalid mesh gradient on {main_entity:?}, layer {layer}");
+                                *warned_invalid_mesh = true;
+                            }
+                            continue;
+                        };
+                        ExtractedPaint::Mesh(resolved)
+                    }
+                    _ => ExtractedPaint::Stops(gradient.clone()),
+                };
                 let extracted_gradient = ExtractedGradient {
-                    gradient: gradient.clone(),
+                    paint,
                     node_type,
                     target: *target,
                 };
 
-                if let Some((_, gradient)) = gradients_map.get_index_mut(gradient_count) {
+                if let Some((render_entity, gradient)) = gradients_map.get_index_mut(gradient_count)
+                {
+                    if matches!(gradient.paint, ExtractedPaint::Mesh(_)) {
+                        commands.entity(*render_entity).remove::<MeshGradientGpu>();
+                    }
                     *gradient = extracted_gradient;
                 } else {
                     gradients_map.insert(commands.spawn_empty().id(), extracted_gradient);
@@ -457,6 +764,7 @@ pub fn queue_gradient(
     draw_functions: Res<DrawFunctions<TransparentUi>>,
 ) {
     let draw_function = draw_functions.read().id::<DrawGradientFns>();
+    let mesh_draw_function = draw_functions.read().id::<DrawMeshGradientFns>();
     let mut current_camera_entity = Entity::PLACEHOLDER;
     let mut current_phase = None;
 
@@ -491,18 +799,43 @@ pub fn queue_gradient(
             continue;
         };
         for (render_entity, gradient) in sub_gradients.iter() {
+            let (mesh, mesh_clipped, color_space) = match &gradient.paint {
+                ExtractedPaint::Mesh(mesh) => {
+                    let Ok(rects) = mesh_clip_rects(layout) else {
+                        continue;
+                    };
+                    if layout.uinode.is_empty()
+                        || !can_render_mesh(mesh.max_position, layout.uinode.size, layout.transform)
+                    {
+                        continue;
+                    }
+                    (Some(mesh.evaluation), rects.is_some(), mesh.color_space)
+                }
+                ExtractedPaint::Stops(stops) => (None, false, stops.get_color_space()),
+            };
+            let is_mesh = mesh.is_some();
             let pipeline = pipelines.specialize(
                 &pipeline_cache,
                 &gradients_pipeline,
                 UiGradientPipelineKey {
                     anti_alias: matches!(ui_anti_alias, None | Some(UiAntiAlias::On)),
-                    color_space: gradient.gradient.get_color_space(),
+                    color_space,
+                    mesh,
+                    mesh_border: is_mesh && matches!(gradient.node_type, NodeType::Border(_)),
+                    mesh_clipped,
+                    mesh_flipped: is_mesh
+                        && layout.transform.matrix2.determinant().is_sign_negative(),
                     target_format: *target_format,
-                },
+                }
+                .canonicalize(),
             );
 
             transparent_phase.add_transient(TransparentUi {
-                draw_function,
+                draw_function: if is_mesh {
+                    mesh_draw_function
+                } else {
+                    draw_function
+                },
                 pipeline,
                 entity: (*render_entity, *main_entity),
                 sort_key: FloatOrd(
@@ -537,49 +870,6 @@ struct UiGradientVertex {
     end_len: f32,
     end_color: [f32; 4],
     hint: f32,
-}
-
-fn convert_color_to_space(color: LinearRgba, space: InterpolationColorSpace) -> [f32; 4] {
-    match space {
-        InterpolationColorSpace::Oklaba => {
-            let oklaba: Oklaba = color.into();
-            [oklaba.lightness, oklaba.a, oklaba.b, oklaba.alpha]
-        }
-        InterpolationColorSpace::Oklcha | InterpolationColorSpace::OklchaLong => {
-            let oklcha: Oklcha = color.into();
-            [
-                oklcha.lightness,
-                oklcha.chroma,
-                // The shader expects normalized hues
-                oklcha.hue / 360.,
-                oklcha.alpha,
-            ]
-        }
-        InterpolationColorSpace::Okhsla | InterpolationColorSpace::OkhslaLong => {
-            let okhsla: Okhsla = color.into();
-            [
-                okhsla.hue / 360.,
-                okhsla.saturation,
-                okhsla.lightness,
-                okhsla.alpha,
-            ]
-        }
-        InterpolationColorSpace::Srgba => {
-            let srgba: Srgba = color.into();
-            [srgba.red, srgba.green, srgba.blue, srgba.alpha]
-        }
-        InterpolationColorSpace::LinearRgba => color.to_f32_array(),
-        InterpolationColorSpace::Hsla | InterpolationColorSpace::HslaLong => {
-            let hsla: Hsla = color.into();
-            // The shader expects normalized hues
-            [hsla.hue / 360., hsla.saturation, hsla.lightness, hsla.alpha]
-        }
-        InterpolationColorSpace::Hsva | InterpolationColorSpace::HsvaLong => {
-            let hsva: Hsva = color.into();
-            // The shader expects normalized hues
-            [hsva.hue / 360., hsva.saturation, hsva.value, hsva.alpha]
-        }
-    }
 }
 
 pub fn prepare_gradient(
@@ -631,16 +921,18 @@ pub fn prepare_gradient(
                         continue;
                     }
 
+                    let ExtractedPaint::Stops(stops) = &gradient.paint else {
+                        *item.batch_range_mut() = item_index as u32..item_index as u32 + 1;
+                        continue;
+                    };
                     let context = ValContext::new(
                         gradient.target.scale_factor(),
                         gradient.target.physical_size().as_vec2(),
                         uinode.em_size,
                         uinode.rem_size,
                     );
-                    let color_space = gradient.gradient.get_color_space();
-                    let (stops, resolved_gradient) = if let Some(color) =
-                        gradient.gradient.get_single()
-                    {
+                    let color_space = stops.get_color_space();
+                    let (stops, resolved_gradient) = if let Some(color) = stops.get_single() {
                         // With a single color stop there's no gradient, fill the node with the color
                         let length = compute_gradient_line_length(0.0, uinode.size);
                         (
@@ -656,7 +948,8 @@ pub fn prepare_gradient(
                             ResolvedGradient::Linear { angle: 0.0 },
                         )
                     } else {
-                        match &gradient.gradient {
+                        match stops {
+                            Gradient::Mesh(_) => unreachable!(),
                             Gradient::Linear(LinearGradient { angle, stops, .. }) => {
                                 let length = compute_gradient_line_length(*angle, uinode.size);
                                 (
@@ -790,8 +1083,8 @@ pub fn prepare_gradient(
                                 continue;
                             }
                         }
-                        let start_color = convert_color_to_space(start_stop.0, color_space);
-                        let end_color = convert_color_to_space(end_stop.0, color_space);
+                        let start_color = color_space.to_components(start_stop.0);
+                        let end_color = color_space.to_components(end_stop.0);
                         let mut stop_flags = flags;
                         if 0. < start_stop.1 && (stop_index == 0 || segment_count == 0) {
                             stop_flags |= shader_flags::FILL_START;
@@ -856,7 +1149,567 @@ pub fn prepare_gradient(
     }
 }
 
+const MAX_MESH_GRADIENT_POINTS: usize = MAX_MESH_GRADIENT_DIMENSION * MAX_MESH_GRADIENT_DIMENSION;
+// A clip entry occupies three vec4 values. The fixed bound keeps the style
+// block finite while supporting deeply nested UI clipping on WebGL2.
+const MAX_MESH_GRADIENT_CLIPS: usize = 128;
+
+#[derive(Clone, PartialEq, ShaderType)]
+struct MeshGradientPointsUniform {
+    positions: [Vec4; MAX_MESH_GRADIENT_POINTS],
+    colors: [Vec4; MAX_MESH_GRADIENT_POINTS],
+}
+
+#[derive(Clone, PartialEq, ShaderType)]
+struct MeshGradientStyleUniform {
+    transform_x: Vec4,
+    transform_y: Vec4,
+    radius_x: Vec4,
+    radius_y: Vec4,
+    border: Vec4,
+    size: Vec4,
+    metadata: UVec4,
+}
+
+impl MeshGradientStyleUniform {
+    fn point_count(&self) -> usize {
+        (self.metadata.x * self.metadata.y) as usize
+    }
+}
+
+impl MeshGradientPointsUniform {
+    // Both uniform arrays are tightly packed vec4s. Include the old extent on
+    // shrink so inactive slots stay zero even if a later grid grows again.
+    fn write_changes(
+        &self,
+        old: &Self,
+        old_len: usize,
+        new_len: usize,
+        mut write: impl FnMut(u64, &[u8]),
+    ) {
+        let len = old_len.max(new_len);
+        if old.positions[..len] != self.positions[..len] {
+            write(0, cast_slice(&self.positions[..len]));
+        }
+        if old.colors[..len] != self.colors[..len] {
+            write(
+                size_of_val(&self.positions) as u64,
+                cast_slice(&self.colors[..len]),
+            );
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, ShaderType)]
+struct MeshGradientClipUniform {
+    metadata: UVec4,
+    clip_rects: [Vec4; MAX_MESH_GRADIENT_CLIPS],
+    clip_transform_x: [Vec4; MAX_MESH_GRADIENT_CLIPS],
+    clip_transform_y: [Vec4; MAX_MESH_GRADIENT_CLIPS],
+}
+
+const _: () = assert!(MeshGradientPointsUniform::SHADER_SIZE.get() <= 16 * 1024);
+const _: () = assert!(MeshGradientStyleUniform::SHADER_SIZE.get() <= 16 * 1024);
+const _: () = assert!(MeshGradientClipUniform::SHADER_SIZE.get() <= 16 * 1024);
+
+struct GpuParameterTopology {
+    key: TopologyKey,
+    vertices: Buffer,
+    indices: Buffer,
+    index_format: IndexFormat,
+    index_count: u32,
+}
+
+#[derive(Component)]
+pub(crate) struct MeshGradientGpu {
+    bind_group: BindGroup,
+    topology: Arc<GpuParameterTopology>,
+}
+
+// Retained entities can outlive the device. Force preparation to acquire
+// fresh bindings and topology even when the mesh itself has not changed.
+fn reset_mesh_gradient_gpu(mut commands: Commands, prepared: Query<Entity, With<MeshGradientGpu>>) {
+    for entity in &prepared {
+        commands.entity(entity).remove::<MeshGradientGpu>();
+    }
+}
+
+struct CachedMeshGradientBindings {
+    points: UniformBuffer<MeshGradientPointsUniform>,
+    style: UniformBuffer<MeshGradientStyleUniform>,
+    clip: Option<UniformBuffer<MeshGradientClipUniform>>,
+    bind_group: BindGroup,
+}
+
+#[derive(Resource, Default)]
+struct MeshGradientBindingCache {
+    entries: HashMap<MeshGradientId, CachedMeshGradientBindings>,
+}
+
+impl MeshGradientBindingCache {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the cache owns and updates all mesh-gradient bindings"
+    )]
+    fn get(
+        &mut self,
+        id: MeshGradientId,
+        points_value: MeshGradientPointsUniform,
+        style_value: MeshGradientStyleUniform,
+        clip_value: Option<MeshGradientClipUniform>,
+        layout: &BindGroupLayoutDescriptor,
+        pipeline_cache: &PipelineCache,
+        render_device: &RenderDevice,
+        render_queue: &RenderQueue,
+    ) -> BindGroup {
+        if let Some(entry) = self.entries.get_mut(&id)
+            && entry.clip.is_some() == clip_value.is_some()
+        {
+            let buffer = entry
+                .points
+                .buffer()
+                .expect("cached point buffer was initialized");
+            points_value.write_changes(
+                entry.points.get(),
+                entry.style.get().point_count(),
+                style_value.point_count(),
+                |offset, bytes| {
+                    render_queue.write_buffer(buffer, offset, bytes);
+                },
+            );
+            entry.points.set(points_value);
+            if entry.style.get() != &style_value {
+                entry.style.set(style_value);
+                entry.style.write_buffer(render_device, render_queue);
+            }
+            if let (Some(clip), Some(clip_value)) = (&mut entry.clip, clip_value)
+                && clip.get() != &clip_value
+            {
+                clip.set(clip_value);
+                clip.write_buffer(render_device, render_queue);
+            }
+            return entry.bind_group.clone();
+        }
+
+        let mut points = UniformBuffer::from(points_value);
+        points.set_label(Some("ui_mesh_gradient_points"));
+        points.write_buffer(render_device, render_queue);
+        let mut style = UniformBuffer::from(style_value);
+        style.set_label(Some("ui_mesh_gradient_style"));
+        style.write_buffer(render_device, render_queue);
+        let clip = clip_value.map(|value| {
+            let mut uniform = UniformBuffer::from(value);
+            uniform.set_label(Some("ui_mesh_gradient_clips"));
+            uniform.write_buffer(render_device, render_queue);
+            uniform
+        });
+        let bind_group = match clip.as_ref() {
+            Some(clip) => render_device.create_bind_group(
+                "ui_mesh_gradient_clipped_bind_group",
+                &pipeline_cache.get_bind_group_layout(layout),
+                &BindGroupEntries::sequential((
+                    points.binding().unwrap(),
+                    style.binding().unwrap(),
+                    clip.binding().unwrap(),
+                )),
+            ),
+            None => render_device.create_bind_group(
+                "ui_mesh_gradient_bind_group",
+                &pipeline_cache.get_bind_group_layout(layout),
+                &BindGroupEntries::sequential((
+                    points.binding().unwrap(),
+                    style.binding().unwrap(),
+                )),
+            ),
+        };
+        self.entries.insert(
+            id,
+            CachedMeshGradientBindings {
+                points,
+                style,
+                clip,
+                bind_group: bind_group.clone(),
+            },
+        );
+        bind_group
+    }
+
+    fn retain(&mut self, seen: &HashSet<MeshGradientId>) {
+        self.entries.retain(|id, _| seen.contains(id));
+    }
+}
+
+#[derive(Resource, Default)]
+struct GpuMeshTopologyCache {
+    entries: HashMap<TopologyKey, Arc<GpuParameterTopology>>,
+}
+
+impl GpuMeshTopologyCache {
+    fn get(
+        &mut self,
+        key: &TopologyKey,
+        render_device: &RenderDevice,
+    ) -> Arc<GpuParameterTopology> {
+        if let Some(topology) = self.entries.get(key) {
+            return topology.clone();
+        }
+        let topology = ParameterTopology::new(key);
+        let indices = render_device.create_buffer_with_data(&BufferInitDescriptor {
+            label: Some("ui_mesh_gradient_parameter_indices"),
+            contents: match &topology.indices {
+                Indices::U16(indices) => cast_slice(indices),
+                Indices::U32(indices) => cast_slice(indices),
+            },
+            usage: BufferUsages::INDEX,
+        });
+        let gpu = Arc::new(GpuParameterTopology {
+            key: key.clone(),
+            vertices: render_device.create_buffer_with_data(&BufferInitDescriptor {
+                label: Some("ui_mesh_gradient_parameter_vertices"),
+                contents: cast_slice::<ParameterVertex, u8>(&topology.vertices),
+                usage: BufferUsages::VERTEX,
+            }),
+            indices,
+            index_format: IndexFormat::from(&topology.indices),
+            index_count: topology.indices.len() as u32,
+        });
+        self.entries.insert(key.clone(), gpu.clone());
+        gpu
+    }
+}
+
+fn prune_unused_mesh_topologies<T>(entries: &mut HashMap<TopologyKey, Arc<T>>) {
+    entries.retain(|_, topology| Arc::strong_count(topology) > 1);
+}
+
+#[derive(Debug)]
+enum MeshUniformError {
+    FullyClipped,
+    TooManyClips(usize),
+    Invalid,
+}
+
+// A fully clipped mesh stays extracted for cache retention but never enters the phase.
+fn mesh_clip_rects(
+    layout: &ExtractedUiNodeLayout,
+) -> Result<Option<&[CalculatedClipRect]>, MeshUniformError> {
+    match &layout.clip {
+        Some(CalculatedClip::FullyClipped) => Err(MeshUniformError::FullyClipped),
+        Some(CalculatedClip::Rects(rects)) if !rects.is_empty() => Ok(Some(rects)),
+        _ => Ok(None),
+    }
+}
+
+fn build_mesh_gradient_points_uniform(mesh: &MeshGradient) -> MeshGradientPointsUniform {
+    let mut positions = [Vec4::ZERO; MAX_MESH_GRADIENT_POINTS];
+    let mut colors = [Vec4::ZERO; MAX_MESH_GRADIENT_POINTS];
+    let uses_okhsl = matches!(
+        mesh.color_space(),
+        InterpolationColorSpace::Okhsla | InterpolationColorSpace::OkhslaLong
+    );
+    for (index, point) in mesh.points().iter().enumerate() {
+        positions[index] = point.position.extend(0.0).extend(0.0);
+        colors[index] = Vec4::from_array(mesh.color_space().to_components(point.color));
+        if uses_okhsl {
+            let lab = Oklaba::from(point.color);
+            positions[index].z = lab.lightness;
+            positions[index].w = hypot(lab.a, lab.b);
+        }
+    }
+    if mesh.color_space().is_hue_based() {
+        unwrap_mesh_hues(
+            &mut colors[..mesh.points().len()],
+            mesh.width(),
+            mesh.color_space(),
+        );
+    }
+    MeshGradientPointsUniform { positions, colors }
+}
+
+/// Choose one continuous hue field before uploading the control points. A grid
+/// can contain hue cycles, so independently choosing paths on all four edges of
+/// a cell is not always possible. Use a fixed spanning tree: the first column,
+/// followed by each row. Every patch then reads the same lifted control hues.
+fn unwrap_mesh_hues(colors: &mut [Vec4], width: usize, space: InterpolationColorSpace) {
+    let hue_channel = if matches!(
+        space,
+        InterpolationColorSpace::Oklcha | InterpolationColorSpace::OklchaLong
+    ) {
+        2
+    } else {
+        0
+    };
+    // Match the shared shader's saturation/chroma guard. Resolve undefined hues
+    // from the nearest chromatic grid point before choosing winding, so gray
+    // points do not introduce arbitrary hue excursions.
+    let chromatic_count = colors.iter().filter(|color| color.y >= 0.0001).count();
+    let mut chromatic = Vec::new();
+    if chromatic_count < colors.len() {
+        chromatic.reserve_exact(chromatic_count);
+        chromatic.extend(
+            colors
+                .iter()
+                .enumerate()
+                .filter(|(_, color)| color.y >= 0.0001)
+                .map(|(index, color)| (index, color[hue_channel].rem_euclid(1.0))),
+        );
+    }
+    for (index, color) in colors.iter_mut().enumerate() {
+        color[hue_channel] = if color.y < 0.0001 {
+            chromatic
+                .iter()
+                .min_by_key(|(other, _)| {
+                    let dx = (index % width).abs_diff(other % width);
+                    let dy = (index / width).abs_diff(other / width);
+                    dx * dx + dy * dy
+                })
+                .map_or(0.0, |(_, hue)| *hue)
+        } else {
+            color[hue_channel].rem_euclid(1.0)
+        };
+    }
+    let parent = |index: usize| {
+        if index.is_multiple_of(width) {
+            index - width
+        } else {
+            index - 1
+        }
+    };
+    // Visit children first so each edge uses both original hues. Wrapping a
+    // lifted hue can round it enough to reverse the long path for equal hues.
+    for index in (1..colors.len()).rev() {
+        let difference = colors[index][hue_channel] - colors[parent(index)][hue_channel];
+        colors[index][hue_channel] = match space {
+            InterpolationColorSpace::Hsla | InterpolationColorSpace::Okhsla => {
+                (difference + 0.5).rem_euclid(1.0) - 0.5
+            }
+            InterpolationColorSpace::HslaLong | InterpolationColorSpace::OkhslaLong => {
+                let short = (difference + 0.5).rem_euclid(1.0) - 0.5;
+                short + if short > 0.0 { -1.0 } else { 1.0 }
+            }
+            InterpolationColorSpace::HsvaLong | InterpolationColorSpace::OklchaLong => {
+                if difference.abs() < 0.5 {
+                    difference + if difference >= 0.0 { -1.0 } else { 1.0 }
+                } else {
+                    difference
+                }
+            }
+            _ => {
+                if difference.abs() > 0.5 {
+                    difference - difference.signum()
+                } else {
+                    difference
+                }
+            }
+        };
+    }
+    for index in 1..colors.len() {
+        let start = colors[parent(index)][hue_channel];
+        colors[index][hue_channel] += start;
+    }
+}
+
+fn build_mesh_gradient_clip_uniform(
+    clip_rects: &[CalculatedClipRect],
+) -> Result<MeshGradientClipUniform, MeshUniformError> {
+    if clip_rects.len() > MAX_MESH_GRADIENT_CLIPS {
+        return Err(MeshUniformError::TooManyClips(clip_rects.len()));
+    }
+    if clip_rects.iter().any(|clip| {
+        let valid_axis = |min: f32, max: f32| {
+            (min.is_finite() && max.is_finite())
+                || (min == f32::NEG_INFINITY && max == f32::INFINITY)
+        };
+        !valid_axis(clip.rect.min.x, clip.rect.max.x)
+            || !valid_axis(clip.rect.min.y, clip.rect.max.y)
+            || !clip.world_to_clip_local.is_finite()
+    }) {
+        return Err(MeshUniformError::Invalid);
+    }
+
+    let mut uniform_clip_rects = [Vec4::ZERO; MAX_MESH_GRADIENT_CLIPS];
+    let mut clip_transform_x = [Vec4::ZERO; MAX_MESH_GRADIENT_CLIPS];
+    let mut clip_transform_y = [Vec4::ZERO; MAX_MESH_GRADIENT_CLIPS];
+    for (index, clip) in clip_rects.iter().enumerate() {
+        // Visible axes use infinite bounds in layout. Keep the shader inputs finite.
+        uniform_clip_rects[index] =
+            Vec4::from((clip.rect.min, clip.rect.max)).clamp(Vec4::MIN, Vec4::MAX);
+        let transform = Mat3::from(clip.world_to_clip_local);
+        clip_transform_x[index] = transform.row(0).extend(0.0);
+        clip_transform_y[index] = transform.row(1).extend(0.0);
+    }
+    Ok(MeshGradientClipUniform {
+        metadata: UVec4::new(clip_rects.len() as u32, 0, 0, 0),
+        clip_rects: uniform_clip_rects,
+        clip_transform_x,
+        clip_transform_y,
+    })
+}
+
+fn build_mesh_gradient_style_uniform(
+    layout: &ExtractedUiNodeLayout,
+    node_type: NodeType,
+    mesh: &MeshGradient,
+) -> Result<(MeshGradientStyleUniform, Option<MeshGradientClipUniform>), MeshUniformError> {
+    let size = layout.uinode.size;
+    if !size.is_finite() || size.x <= 0.0 || size.y <= 0.0 || !layout.transform.is_finite() {
+        return Err(MeshUniformError::Invalid);
+    }
+
+    let clip_uniform = mesh_clip_rects(layout)?
+        .map(build_mesh_gradient_clip_uniform)
+        .transpose()?;
+
+    let radius: [[f32; 4]; 2] = layout.uinode.border_radius.into();
+    let flags = match node_type {
+        NodeType::Border(flags) => flags,
+        NodeType::Rect | NodeType::Inverted => 0,
+    };
+    let transform = Mat3::from(layout.transform);
+    let style = MeshGradientStyleUniform {
+        transform_x: transform.row(0).extend(0.0),
+        transform_y: transform.row(1).extend(0.0),
+        radius_x: Vec4::from_array(radius[0]),
+        radius_y: Vec4::from_array(radius[1]),
+        border: Vec4::from((
+            layout.uinode.border.min_inset,
+            layout.uinode.border.max_inset,
+        )),
+        size: size.extend(0.0).extend(0.0),
+        metadata: UVec4::new(mesh.width() as u32, mesh.height() as u32, 0, flags),
+    };
+    Ok((style, clip_uniform))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "it's a render preparation system"
+)]
+fn prepare_mesh_gradients(
+    mut commands: Commands,
+    render_device: Res<RenderDevice>,
+    render_queue: Res<RenderQueue>,
+    pipeline_cache: Res<PipelineCache>,
+    gradients_pipeline: Res<GradientPipeline>,
+    extracted_gradients: Res<ExtractedGradients>,
+    extracted_layout: Res<ExtractedUiLayout>,
+    phases: Res<ViewSortedRenderPhases<TransparentUi>>,
+    mut quality_states: Local<HashMap<MeshGradientId, QualityState>>,
+    mut surface_cache: ResMut<MeshGradientSurfaceCache>,
+    mut binding_cache: ResMut<MeshGradientBindingCache>,
+    mut topology_cache: ResMut<GpuMeshTopologyCache>,
+    mut invalid: Local<HashSet<MeshGradientId>>,
+    mut active: Local<HashSet<MeshGradientId>>,
+    mut prepared: Query<&mut MeshGradientGpu>,
+) {
+    active.clear();
+    active.extend(extracted_gradients.mesh_ids());
+
+    for phase in phases.values() {
+        for (_, item) in &phase.items {
+            let Some(gradient) = extracted_gradients
+                .items
+                .get(&item.main_entity())
+                .and_then(|gradients| gradients.get(&item.entity()))
+            else {
+                continue;
+            };
+            let ExtractedPaint::Mesh(mesh) = &gradient.paint else {
+                continue;
+            };
+            let geometry = &extracted_layout.layout[&item.main_entity()];
+            let surface = &surface_cache.entries[&mesh.id];
+            let grid = surface.grid();
+            let axes = compute_physical_axes(geometry.uinode.size, geometry.transform.matrix2);
+            let selection = quality_states
+                .entry(mesh.id)
+                .or_default()
+                .update(surface.bounds(), axes);
+            if selection.report_cap {
+                warn!(
+                    "mesh gradient reached its adaptive tessellation cap: {} triangles, maximum axis subdivision {}, geometry error {:.3}px, color error {:.4}",
+                    selection.key.count_triangles(),
+                    selection.key.find_maximum_subdivisions(),
+                    selection.error.geometry,
+                    selection.error.color,
+                );
+            }
+
+            if !extracted_layout.changed.contains(&item.main_entity())
+                && let Ok(mut gpu) = prepared.get_mut(item.entity())
+            {
+                if gpu.topology.key != *selection.key {
+                    gpu.topology = topology_cache.get(selection.key, &render_device);
+                }
+                invalid.remove(&mesh.id);
+                continue;
+            }
+
+            let (style_value, clip_value) = match build_mesh_gradient_style_uniform(
+                geometry,
+                gradient.node_type,
+                grid,
+            ) {
+                Ok(uniform) => uniform,
+                Err(MeshUniformError::FullyClipped) => continue,
+                Err(error) => {
+                    commands.entity(item.entity()).remove::<MeshGradientGpu>();
+                    if invalid.insert(mesh.id) {
+                        match error {
+                            MeshUniformError::TooManyClips(count) => warn!(
+                                "skipping mesh gradient with {count} inherited clip rectangles; the WebGL2-safe maximum is {MAX_MESH_GRADIENT_CLIPS}"
+                            ),
+                            MeshUniformError::Invalid => warn!(
+                                "skipping malformed mesh gradient render data"
+                            ),
+                            MeshUniformError::FullyClipped => unreachable!(),
+                        }
+                    }
+                    continue;
+                }
+            };
+
+            let layout = if clip_value.is_some() {
+                &gradients_pipeline.mesh_clipped_layout
+            } else {
+                &gradients_pipeline.mesh_layout
+            };
+            let bind_group = binding_cache.get(
+                mesh.id,
+                build_mesh_gradient_points_uniform(grid),
+                style_value,
+                clip_value,
+                layout,
+                &pipeline_cache,
+                &render_device,
+                &render_queue,
+            );
+            let topology = topology_cache.get(selection.key, &render_device);
+            commands.entity(item.entity()).insert(MeshGradientGpu {
+                bind_group,
+                topology,
+            });
+            invalid.remove(&mesh.id);
+        }
+    }
+
+    // Extraction may have replaced every entity using a topology. Reacquire
+    // current-frame owners before releasing entries with no remaining users.
+    // Deferred component insertions already hold their topology references.
+    prune_unused_mesh_topologies(&mut topology_cache.entries);
+    quality_states.retain(|id, _| active.contains(id));
+    surface_cache.retain(&active);
+    binding_cache.retain(&active);
+    invalid.retain(|id| active.contains(id));
+}
+
 pub type DrawGradientFns = (SetItemPipeline, SetGradientViewBindGroup<0>, DrawGradient);
+pub(crate) type DrawMeshGradientFns = (
+    SetItemPipeline,
+    SetGradientViewBindGroup<0>,
+    SetMeshGradientBindGroup<1>,
+    DrawMeshGradient,
+);
 
 pub struct SetGradientViewBindGroup<const I: usize>;
 impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetGradientViewBindGroup<I> {
@@ -875,6 +1728,27 @@ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetGradientViewBindGroup
             return RenderCommandResult::Failure("view_bind_group not available");
         };
         pass.set_bind_group(I, view_bind_group, &[view_uniform.offset]);
+        RenderCommandResult::Success
+    }
+}
+
+pub(crate) struct SetMeshGradientBindGroup<const I: usize>;
+impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetMeshGradientBindGroup<I> {
+    type Param = ();
+    type ViewQuery = ();
+    type ItemQuery = Read<MeshGradientGpu>;
+
+    fn render<'w>(
+        _item: &P,
+        _view: (),
+        mesh: Option<&'w MeshGradientGpu>,
+        _param: SystemParamItem<'w, '_, Self::Param>,
+        pass: &mut TrackedRenderPass<'w>,
+    ) -> RenderCommandResult {
+        let Some(mesh) = mesh else {
+            return RenderCommandResult::Skip;
+        };
+        pass.set_bind_group(I, &mesh.bind_group, &[]);
         RenderCommandResult::Success
     }
 }
@@ -911,5 +1785,848 @@ impl<P: PhaseItem> RenderCommand<P> for DrawGradient {
         // Draw the vertices
         pass.draw_indexed(batch.range.clone(), 0, 0..1);
         RenderCommandResult::Success
+    }
+}
+
+pub(crate) struct DrawMeshGradient;
+impl<P: PhaseItem> RenderCommand<P> for DrawMeshGradient {
+    type Param = ();
+    type ViewQuery = ();
+    type ItemQuery = Read<MeshGradientGpu>;
+
+    #[inline]
+    fn render<'w>(
+        _item: &P,
+        _view: (),
+        mesh: Option<&'w MeshGradientGpu>,
+        _param: SystemParamItem<'w, '_, Self::Param>,
+        pass: &mut TrackedRenderPass<'w>,
+    ) -> RenderCommandResult {
+        let Some(mesh) = mesh else {
+            return RenderCommandResult::Skip;
+        };
+        pass.set_vertex_buffer(0, mesh.topology.vertices.slice(..));
+        pass.set_index_buffer(mesh.topology.indices.slice(..), mesh.topology.index_format);
+        pass.draw_indexed(0..mesh.topology.index_count, 0, 0..1);
+        RenderCommandResult::Success
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh_gradient::SurfaceBounds;
+    use bevy_asset::{uuid::Uuid, AssetId};
+    use bevy_color::{Color, ColorToComponents, Hsla, Hsva, Okhsla, Oklcha};
+    use bevy_math::{Mat2, Vec4Swizzles};
+    use bevy_shader::{ShaderCache, ShaderCacheSource};
+    use bevy_sprite::BorderRect;
+    use bevy_ui::{ComputedNode, InColorSpace, MeshGradientColorInterpolation, MeshGradientPoint};
+    use smallvec::SmallVec;
+
+    #[test]
+    fn mesh_rendering_skips_invalid_values_and_recovers_after_edits() {
+        let mut mesh = MeshGradient::from_colors([[Color::WHITE; 2]; 2]);
+        let valid = |m: &MeshGradient| {
+            validate_mesh_points(m)
+                .is_some_and(|max| can_render_mesh(max, Vec2::splat(512.), Affine2::IDENTITY))
+        };
+        for x in [f32::NAN, f32::INFINITY, 1e36] {
+            mesh.points_mut()[0].position.x = x;
+            assert!(!valid(&mesh));
+        }
+        mesh.points_mut()[0].position = Vec2::new(1.25, -0.5);
+        for color in [
+            Color::okhsla(f32::NAN, 1., 0., 1.),
+            Color::linear_rgba(0., 0., 0., 1.1),
+            Color::linear_rgb(f32::MAX, 0., 0.),
+        ] {
+            mesh.points_mut()[0].color = color;
+            assert!(!valid(&mesh));
+        }
+        mesh.points_mut()[0].color = Color::linear_rgba(8., 4., 2., 0.5);
+        assert!(valid(&mesh));
+        assert!(!can_render_mesh(
+            validate_mesh_points(&mesh).unwrap(),
+            Vec2::splat(512.),
+            Affine2::from_scale(Vec2::splat(1e36))
+        ));
+        mesh.set_color_space(InterpolationColorSpace::Oklaba);
+        assert!(valid(&mesh));
+        mesh.points_mut()[0].color = Color::from(Oklaba::new(1e20, 0., 0., 1.));
+        assert!(!valid(&mesh));
+    }
+
+    fn create_full_capacity_mesh() -> MeshGradient {
+        let mut points = Vec::with_capacity(MAX_MESH_GRADIENT_POINTS);
+        for y in 0..16 {
+            for x in 0..16 {
+                let position = Vec2::new(x as f32, y as f32) / 15.0;
+                points.push(MeshGradientPoint::new(
+                    position,
+                    Color::linear_rgba(position.x * 4.0, position.y * 2.0, -0.5, 0.75),
+                ));
+            }
+        }
+        MeshGradient::try_from_vec(16, 16, points).unwrap()
+    }
+
+    fn create_shader_id(value: u128) -> AssetId<Shader> {
+        AssetId::Uuid {
+            uuid: Uuid::from_u128(value),
+        }
+    }
+
+    fn create_gradient_shader_cache() -> ShaderCache<String, ()> {
+        let mut cache = ShaderCache::new((), |_, source, _| match source {
+            ShaderCacheSource::Wgsl(source) => {
+                let module = naga::front::wgsl::parse_str(&source)
+                    .unwrap_or_else(|error| panic!("generated WGSL did not parse: {error}"));
+                naga::valid::Validator::new(
+                    naga::valid::ValidationFlags::all(),
+                    naga::valid::Capabilities::empty(),
+                )
+                .validate(&module)
+                .unwrap_or_else(|error| panic!("generated WGSL did not validate: {error}"));
+                Ok(source)
+            }
+            ShaderCacheSource::SpirV(_) => panic!("mesh gradients use WESL"),
+        });
+        let shaders = [
+            (
+                create_shader_id(1),
+                "embedded://bevy_ui_render/mesh_gradient.wesl",
+                include_str!("mesh_gradient.wesl"),
+            ),
+            (
+                create_shader_id(2),
+                "embedded://bevy_ui_render/ui.wesl",
+                include_str!("ui.wesl"),
+            ),
+            (
+                create_shader_id(3),
+                "embedded://bevy_render/view.wesl",
+                include_str!("../../bevy_render/src/view.wesl"),
+            ),
+            (
+                create_shader_id(4),
+                "embedded://bevy_render/color_operations.wesl",
+                include_str!("../../bevy_render/src/color_operations.wesl"),
+            ),
+            (
+                create_shader_id(5),
+                "embedded://bevy_render/maths.wesl",
+                include_str!("../../bevy_render/src/maths.wesl"),
+            ),
+            (
+                create_shader_id(6),
+                "embedded://bevy_ui_render/gradient_color.wesl",
+                include_str!("gradient_color.wesl"),
+            ),
+            (
+                create_shader_id(7),
+                "embedded://bevy_ui_render/gradient.wesl",
+                include_str!("gradient.wesl"),
+            ),
+        ];
+        for (id, path, source) in shaders {
+            cache.set_shader(id, Shader::from_wesl(source, path));
+        }
+        cache
+    }
+
+    #[test]
+    fn every_mesh_shader_permutation_compiles() {
+        let mut cache = create_gradient_shader_cache();
+        let mesh_shader_id = create_shader_id(1);
+        let mut permutation = 0;
+
+        for anti_alias in [false, true] {
+            for color_space in [
+                InterpolationColorSpace::LinearRgba,
+                InterpolationColorSpace::Srgba,
+                InterpolationColorSpace::Oklaba,
+                InterpolationColorSpace::Oklcha,
+                InterpolationColorSpace::OklchaLong,
+                InterpolationColorSpace::Hsla,
+                InterpolationColorSpace::HslaLong,
+                InterpolationColorSpace::Hsva,
+                InterpolationColorSpace::HsvaLong,
+                InterpolationColorSpace::Okhsla,
+                InterpolationColorSpace::OkhslaLong,
+            ] {
+                for mesh_color_interpolation in [
+                    MeshGradientColorInterpolation::Vertex,
+                    MeshGradientColorInterpolation::Bicubic,
+                ] {
+                    for mesh_border in [false, true] {
+                        for mesh_clipped in [false, true] {
+                            let key = UiGradientPipelineKey {
+                                anti_alias,
+                                color_space,
+                                mesh: Some(MeshColorEvaluation::resolve(
+                                    mesh_color_interpolation,
+                                    color_space,
+                                )),
+                                mesh_border,
+                                mesh_clipped,
+                                mesh_flipped: false,
+                                target_format: TextureFormat::Rgba8UnormSrgb,
+                            };
+                            let compiled = cache
+                                .get(
+                                    permutation,
+                                    mesh_shader_id,
+                                    &build_gradient_shader_defs(key),
+                                )
+                                .unwrap_or_else(|error| {
+                                    panic!("mesh-gradient permutation {key:?} failed: {error}")
+                                });
+
+                            assert!(compiled.contains("fn vertex"));
+                            assert!(compiled.contains("fn fragment"));
+                            assert_eq!(compiled.contains("world_point: vec2<f32>"), mesh_clipped);
+                            assert_eq!(
+                                compiled.contains("fn blend_okhsl_blue_cusp"),
+                                matches!(
+                                    color_space,
+                                    InterpolationColorSpace::Okhsla
+                                        | InterpolationColorSpace::OkhslaLong
+                                )
+                            );
+                            assert_eq!(
+                                compiled.contains("interpolation_color: vec4<f32>"),
+                                mesh_color_interpolation == MeshGradientColorInterpolation::Vertex
+                                    && !color_space.is_hue_based()
+                            );
+                            permutation += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        assert_eq!(permutation, 176);
+    }
+
+    #[test]
+    fn every_regular_gradient_color_space_compiles() {
+        let mut cache = create_gradient_shader_cache();
+        for (index, color_space) in [
+            InterpolationColorSpace::Oklaba,
+            InterpolationColorSpace::Oklcha,
+            InterpolationColorSpace::OklchaLong,
+            InterpolationColorSpace::Okhsla,
+            InterpolationColorSpace::OkhslaLong,
+            InterpolationColorSpace::Srgba,
+            InterpolationColorSpace::LinearRgba,
+            InterpolationColorSpace::Hsla,
+            InterpolationColorSpace::HslaLong,
+            InterpolationColorSpace::Hsva,
+            InterpolationColorSpace::HsvaLong,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let key = UiGradientPipelineKey {
+                anti_alias: true,
+                color_space,
+                mesh: None,
+                mesh_border: false,
+                mesh_clipped: false,
+                mesh_flipped: false,
+                target_format: TextureFormat::Rgba8UnormSrgb,
+            };
+            cache
+                .get(index, create_shader_id(7), &build_gradient_shader_defs(key))
+                .unwrap_or_else(|error| {
+                    panic!("regular gradient color space {color_space:?} failed: {error}")
+                });
+        }
+    }
+
+    #[test]
+    fn cached_mesh_refreshes_colors_even_when_bounds_are_reused() {
+        let mut cache = MeshGradientSurfaceCache::default();
+        let id = MeshGradientId {
+            main_entity: Entity::PLACEHOLDER.into(),
+            layer: 0,
+            border: false,
+        };
+        let mut mesh = create_full_capacity_mesh()
+            .with_color_interpolation(MeshGradientColorInterpolation::Bicubic);
+        cache.resolve(id, &mesh).unwrap();
+        let bounds = Arc::clone(cache.entries[&id].bounds());
+
+        mesh.points_mut()[0].color = Color::linear_rgba(0.5, 0.1, 0.2, 0.3);
+        cache.resolve(id, &mesh).unwrap();
+        let cached = cache.entries[&id].grid();
+        let current = cache.entries[&id].bounds();
+        assert_eq!(cached, &mesh);
+        assert!(Arc::ptr_eq(current, &bounds));
+
+        mesh.set_color_interpolation(MeshGradientColorInterpolation::Vertex);
+        cache.resolve(id, &mesh).unwrap();
+        assert!(!Arc::ptr_eq(cache.entries[&id].bounds(), &bounds));
+    }
+
+    #[test]
+    fn folded_meshes_cull_only_the_locally_reversed_surface() {
+        let ordinary = build_mesh_gradient_primitive_state(false, false);
+        assert_eq!(ordinary.cull_mode, None);
+
+        let forward = build_mesh_gradient_primitive_state(true, false);
+        assert_eq!(forward.cull_mode, Some(Face::Back));
+        assert_eq!(forward.front_face, FrontFace::Cw);
+
+        let mirrored = build_mesh_gradient_primitive_state(true, true);
+        assert_eq!(mirrored.cull_mode, Some(Face::Back));
+        assert_eq!(mirrored.front_face, FrontFace::Ccw);
+    }
+
+    fn create_layout(clip: Option<CalculatedClip>) -> ExtractedUiNodeLayout {
+        ExtractedUiNodeLayout {
+            extracted_camera: Entity::PLACEHOLDER,
+            stack_index: 0,
+            transform: Affine2::IDENTITY,
+            uinode: ComputedNode {
+                size: Vec2::new(320., 180.),
+                ..default()
+            },
+            clip,
+            visible: true,
+        }
+    }
+
+    #[test]
+    fn mesh_clip_transitions_keep_the_surface_and_match_the_uniform() {
+        let mesh = create_full_capacity_mesh();
+        let id = MeshGradientId {
+            main_entity: Entity::PLACEHOLDER.into(),
+            layer: 0,
+            border: false,
+        };
+        let mut cache = MeshGradientSurfaceCache::default();
+        cache.resolve(id, &mesh).unwrap();
+        let bounds = Arc::clone(cache.entries[&id].bounds());
+        let rect = CalculatedClipRect {
+            rect: Rect::from_corners(Vec2::ZERO, Vec2::ONE),
+            world_to_clip_local: Affine2::IDENTITY,
+        };
+        let mut extracted = ExtractedGradients::default();
+        for (clip, expected) in [
+            (None, Some(false)),
+            (Some(CalculatedClip::default()), Some(false)),
+            (
+                Some(CalculatedClip::Rects(SmallVec::from_iter([rect]))),
+                Some(true),
+            ),
+            (Some(CalculatedClip::FullyClipped), None),
+            (None, Some(false)),
+        ] {
+            let gradient = create_layout(clip);
+            let queued = mesh_clip_rects(&gradient);
+            let prepared = build_mesh_gradient_style_uniform(&gradient, NodeType::Rect, &mesh);
+            assert_eq!(queued.map(|rects| rects.is_some()).ok(), expected);
+            assert_eq!(
+                prepared.map(|(_, uniform)| uniform.is_some()).ok(),
+                expected
+            );
+            extracted.items.entry(id.main_entity).or_default().insert(
+                Entity::PLACEHOLDER,
+                ExtractedGradient {
+                    paint: ExtractedPaint::Mesh(cache.resolve(id, &mesh).unwrap()),
+                    node_type: NodeType::Rect,
+                    target: default(),
+                },
+            );
+            cache.retain(&extracted.mesh_ids().collect());
+            assert!(Arc::ptr_eq(cache.entries[&id].bounds(), &bounds));
+        }
+    }
+
+    #[test]
+    fn topology_survives_render_entity_replacement_and_deferred_insertion() {
+        use bevy_ecs::world::{CommandQueue, World};
+
+        #[derive(Component)]
+        struct TopologyOwner(Arc<()>);
+
+        let make_key = |mesh: &MeshGradient| {
+            QualityState::default()
+                .update(
+                    &Arc::new(SurfaceBounds::new(mesh)),
+                    compute_physical_axes(Vec2::splat(64.0), Mat2::IDENTITY),
+                )
+                .key
+                .clone()
+        };
+        let key = make_key(&create_full_capacity_mesh());
+        let small_mesh = MeshGradient::from_colors([[Color::WHITE; 2]; 2]);
+        let unused_key = make_key(&small_mesh);
+        let mut cache =
+            HashMap::from_iter([(key.clone(), Arc::new(())), (unused_key, Arc::new(()))]);
+        let mut world = World::new();
+        let previous = world.spawn(TopologyOwner(Arc::clone(&cache[&key]))).id();
+        let mut queue = CommandQueue::default();
+        Commands::new(&mut queue, &world).entity(previous).despawn();
+        queue.apply(&mut world);
+        assert_eq!(Arc::strong_count(&cache[&key]), 1);
+
+        // Preparation reacquires the cached buffer before it sweeps unused
+        // entries. The pending insertion owns it before commands are applied.
+        let current = Commands::new(&mut queue, &world)
+            .spawn(TopologyOwner(Arc::clone(&cache[&key])))
+            .id();
+        prune_unused_mesh_topologies(&mut cache);
+        assert_eq!(cache.len(), 1);
+        queue.apply(&mut world);
+        assert!(Arc::ptr_eq(
+            &cache[&key],
+            &world.get::<TopologyOwner>(current).unwrap().0,
+        ));
+
+        world.despawn(current);
+        prune_unused_mesh_topologies(&mut cache);
+        assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn mesh_pipeline_keys_share_hue_paths_without_changing_uploaded_colors() {
+        let pairs = [
+            (
+                InterpolationColorSpace::Oklcha,
+                InterpolationColorSpace::OklchaLong,
+            ),
+            (
+                InterpolationColorSpace::Hsla,
+                InterpolationColorSpace::HslaLong,
+            ),
+            (
+                InterpolationColorSpace::Hsva,
+                InterpolationColorSpace::HsvaLong,
+            ),
+            (
+                InterpolationColorSpace::Okhsla,
+                InterpolationColorSpace::OkhslaLong,
+            ),
+        ];
+        let mut shader_cache = create_gradient_shader_cache();
+        let mut permutation = 0;
+        for (short, long) in pairs {
+            for interpolation in [
+                MeshGradientColorInterpolation::Vertex,
+                MeshGradientColorInterpolation::Bicubic,
+            ] {
+                let short_key = UiGradientPipelineKey {
+                    anti_alias: true,
+                    color_space: short,
+                    mesh: Some(MeshColorEvaluation::resolve(interpolation, short)),
+                    mesh_border: false,
+                    mesh_clipped: false,
+                    mesh_flipped: false,
+                    target_format: TextureFormat::Rgba8UnormSrgb,
+                };
+                let long_key = UiGradientPipelineKey {
+                    color_space: long,
+                    ..short_key
+                };
+                assert_eq!(short_key.canonicalize(), long_key.canonicalize());
+                let regular_key = UiGradientPipelineKey {
+                    mesh: None,
+                    ..long_key
+                };
+                assert_eq!(regular_key.canonicalize().color_space, long);
+
+                let compiled_short = shader_cache
+                    .get(
+                        permutation,
+                        create_shader_id(1),
+                        &build_gradient_shader_defs(short_key),
+                    )
+                    .unwrap()
+                    .to_string();
+                permutation += 1;
+                let compiled_long = shader_cache
+                    .get(
+                        permutation,
+                        create_shader_id(1),
+                        &build_gradient_shader_defs(long_key),
+                    )
+                    .unwrap()
+                    .to_string();
+                permutation += 1;
+                // WESL may emit independent declarations in a different
+                // order. Compare complete declarations, preserving every
+                // function's statement order and expression text.
+                let declarations = |source: &str| {
+                    let mut result = Vec::new();
+                    let mut depth = 0usize;
+                    let mut start = 0;
+                    for (index, character) in source.char_indices() {
+                        match character {
+                            '{' => depth += 1,
+                            '}' => depth -= 1,
+                            _ => {}
+                        }
+                        if depth == 0 && matches!(character, '}' | ';') {
+                            result.push(source[start..=index].trim().to_string());
+                            start = index + 1;
+                        }
+                    }
+                    assert!(source[start..].trim().is_empty());
+                    result.sort_unstable();
+                    result
+                };
+                assert_eq!(declarations(&compiled_short), declarations(&compiled_long));
+
+                let make_mesh = |space: InterpolationColorSpace| {
+                    let row = [350.0, 10.0].map(|hue| Color::hsla(hue, 0.8, 0.5, 1.0));
+                    MeshGradient::from_colors([row; 2])
+                        .in_color_space(space)
+                        .with_color_interpolation(interpolation)
+                };
+                let short_points = build_mesh_gradient_points_uniform(&make_mesh(short));
+                let long_points = build_mesh_gradient_points_uniform(&make_mesh(long));
+                assert_ne!(short_points.colors[..4], long_points.colors[..4]);
+            }
+        }
+    }
+
+    #[test]
+    fn partial_uploads_match_full_uniform_encoding_across_edits_and_resizes() {
+        let encode = |points: &MeshGradientPointsUniform| {
+            let mut encoded = encase::UniformBuffer::new(Vec::new());
+            encoded.write(points).unwrap();
+            encoded.into_inner()
+        };
+        let mut mesh = create_full_capacity_mesh();
+        let mut old = build_mesh_gradient_points_uniform(&mesh);
+        let mut bytes = encode(&old);
+        let mut old_len = mesh.points().len();
+        let mut upload = |mesh: &MeshGradient| {
+            let new = build_mesh_gradient_points_uniform(mesh);
+            let mut written = 0;
+            let len = mesh.points().len();
+            new.write_changes(&old, old_len, len, |offset, data| {
+                let start = offset as usize;
+                bytes[start..start + data.len()].copy_from_slice(data);
+                written += data.len();
+            });
+            assert_eq!(bytes, encode(&new));
+            old = new;
+            old_len = len;
+            written
+        };
+        assert_eq!(upload(&mesh), 0);
+        let point = |p| MeshGradientPoint::new(p, Color::WHITE);
+        mesh.replace_grid([
+            [point(Vec2::ZERO), point(Vec2::X)],
+            [point(Vec2::Y), point(Vec2::ONE)],
+        ]);
+        upload(&mesh);
+        mesh.points_mut()[0].position = Vec2::splat(0.01);
+        assert_eq!(upload(&mesh), 64);
+        mesh.points_mut()[1].color = Color::BLACK;
+        assert_eq!(upload(&mesh), 64);
+        let full = create_full_capacity_mesh();
+        upload(&full);
+        assert_eq!(upload(&full), 0);
+    }
+
+    #[test]
+    fn full_capacity_uniform_is_webgl2_safe_and_preserves_control_data() {
+        assert!(MeshGradientPointsUniform::SHADER_SIZE.get() <= 16 * 1024);
+        assert!(MeshGradientStyleUniform::SHADER_SIZE.get() <= 16 * 1024);
+        assert!(MeshGradientClipUniform::SHADER_SIZE.get() <= 16 * 1024);
+        let mesh = create_full_capacity_mesh();
+        let points = build_mesh_gradient_points_uniform(&mesh);
+        let (style, clip) =
+            build_mesh_gradient_style_uniform(&create_layout(None), NodeType::Rect, &mesh).unwrap();
+        assert!(clip.is_none());
+        assert_eq!(style.metadata, UVec4::new(16, 16, 0, 0));
+        assert_eq!(
+            Vec2::new(points.positions[0].x, points.positions[0].y),
+            Vec2::ZERO
+        );
+        assert_eq!(
+            Vec2::new(points.positions[255].x, points.positions[255].y),
+            Vec2::ONE
+        );
+        assert_eq!(points.colors[255], Vec4::new(4.0, 2.0, -0.5, 0.75));
+    }
+
+    #[test]
+    fn gray_points_borrow_the_nearest_chromatic_hue() {
+        let mut colors = [
+            Vec4::new(0.25, 1.0, 1.0, 1.0),
+            Vec4::new(0.0, 0.0, 0.5, 1.0),
+            Vec4::new(0.0, 0.0, 0.5, 1.0),
+            Vec4::new(0.625, 1.0, 1.0, 1.0),
+        ];
+        unwrap_mesh_hues(&mut colors, 2, InterpolationColorSpace::Hsva);
+        assert_eq!(colors.map(|color| color.x), [0.25, 0.25, 0.25, 0.625]);
+    }
+
+    #[test]
+    fn mesh_hues_keep_one_winding_across_the_control_grid() {
+        for (space, expected_top_delta) in [
+            (InterpolationColorSpace::Hsva, 20.0 / 360.0),
+            (InterpolationColorSpace::HsvaLong, -340.0 / 360.0),
+        ] {
+            let colors = [[350.0, 10.0], [240.0, 280.0]]
+                .map(|row| row.map(|hue| Color::hsva(hue, 1.0, 1.0, 1.0)));
+            let mesh = MeshGradient::from_colors(colors).in_color_space(space);
+            let points = build_mesh_gradient_points_uniform(&mesh);
+            assert!((points.colors[1].x - points.colors[0].x - expected_top_delta).abs() < 1e-5);
+            for (index, hue) in [350.0, 10.0, 240.0, 280.0].into_iter().enumerate() {
+                assert!((points.colors[index].x.rem_euclid(1.0) - hue / 360.0).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn equal_mesh_hues_keep_the_shader_long_path_direction() {
+        for (space, channel, turn) in [
+            (InterpolationColorSpace::HsvaLong, 0, -1.0),
+            (InterpolationColorSpace::OklchaLong, 2, -1.0),
+            (InterpolationColorSpace::HslaLong, 0, 1.0),
+            (InterpolationColorSpace::OkhslaLong, 0, 1.0),
+        ] {
+            let mut colors = [Vec4::new(0.1, 1.0, 0.1, 1.0); 16];
+            unwrap_mesh_hues(&mut colors, 4, space);
+            for (index, color) in colors.iter().enumerate() {
+                let steps = index / 4 + index % 4;
+                let expected = 0.1 + turn * steps as f32;
+                assert!(
+                    (color[channel] - expected).abs() < 1e-5,
+                    "{space:?} at {index}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn continuous_hue_field_avoids_large_center_seams() {
+        for space in [
+            InterpolationColorSpace::Oklcha,
+            InterpolationColorSpace::OklchaLong,
+            InterpolationColorSpace::Hsla,
+            InterpolationColorSpace::HslaLong,
+            InterpolationColorSpace::Hsva,
+            InterpolationColorSpace::HsvaLong,
+            InterpolationColorSpace::Okhsla,
+            InterpolationColorSpace::OkhslaLong,
+        ] {
+            let mesh = MeshGradient::from_colors([
+                [Color::srgb(1.0, 0.0, 0.0), Color::srgb(0.0, 1.0, 0.0)],
+                [Color::srgb(0.294, 0.0, 0.51), Color::srgb(0.0, 0.0, 1.0)],
+            ])
+            .in_color_space(space);
+            let points = build_mesh_gradient_points_uniform(&mesh);
+            let sample = |u: f32, v: f32| {
+                let value = points.colors[0]
+                    .lerp(points.colors[1], u)
+                    .lerp(points.colors[2].lerp(points.colors[3], u), v);
+                let color = match space {
+                    InterpolationColorSpace::Oklcha | InterpolationColorSpace::OklchaLong => {
+                        Color::from(Oklcha::new(
+                            value.x,
+                            value.y,
+                            value.z.rem_euclid(1.0) * 360.0,
+                            value.w,
+                        ))
+                    }
+                    InterpolationColorSpace::Hsla | InterpolationColorSpace::HslaLong => {
+                        Color::from(Hsla::new(
+                            value.x.rem_euclid(1.0) * 360.0,
+                            value.y,
+                            value.z,
+                            value.w,
+                        ))
+                    }
+                    InterpolationColorSpace::Hsva | InterpolationColorSpace::HsvaLong => {
+                        Color::from(Hsva::new(
+                            value.x.rem_euclid(1.0) * 360.0,
+                            value.y,
+                            value.z,
+                            value.w,
+                        ))
+                    }
+                    _ => Color::from(Okhsla::new(
+                        value.x.rem_euclid(1.0) * 360.0,
+                        value.y,
+                        value.z,
+                        value.w,
+                    )),
+                };
+                let mut rgb = color.to_linear().to_f32_array();
+                if matches!(
+                    space,
+                    InterpolationColorSpace::Okhsla | InterpolationColorSpace::OkhslaLong
+                ) {
+                    let distance = ((value.x - 264.052 / 360.0 + 0.5).rem_euclid(1.0) - 0.5).abs();
+                    if distance < 0.01 {
+                        let t = ((distance - 0.002) / 0.008).clamp(0.0, 1.0);
+                        let weight = 1.0 - t * t * (3.0 - 2.0 * t);
+                        let lc = points.positions[0]
+                            .zw()
+                            .lerp(points.positions[1].zw(), u)
+                            .lerp(
+                                points.positions[2].zw().lerp(points.positions[3].zw(), u),
+                                v,
+                            );
+                        let angle = value.x * TAU;
+                        let smooth = Color::from(Oklaba::new(
+                            lc.x,
+                            lc.y.max(0.0) * cos(angle),
+                            lc.y.max(0.0) * sin(angle),
+                            value.w,
+                        ))
+                        .to_linear()
+                        .to_f32_array();
+                        for (original, fallback) in rgb[..3].iter_mut().zip(smooth) {
+                            *original += (fallback - *original) * weight;
+                        }
+                    }
+                }
+                rgb
+            };
+            if matches!(
+                space,
+                InterpolationColorSpace::Okhsla | InterpolationColorSpace::OkhslaLong
+            ) {
+                for (index, (u, v)) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let expected = mesh.points()[index].color.to_linear().to_f32_array();
+                    for (actual, expected) in sample(u, v).into_iter().zip(expected) {
+                        assert!(
+                            (actual - expected).abs() < 0.003,
+                            "{space:?} changes control point {index}"
+                        );
+                    }
+                }
+            }
+            // A subpixel move must not switch hue paths or produce a visible
+            // color jump, including at the saturated-blue gamut cusp.
+            for row in 0..=128 {
+                for column in 1..128 {
+                    let u = column as f32 / 128.0;
+                    let v = row as f32 / 128.0;
+                    let field = |u: f32| {
+                        points.colors[0]
+                            .lerp(points.colors[1], u)
+                            .lerp(points.colors[2].lerp(points.colors[3], u), v)
+                    };
+                    let hue_channel = if matches!(
+                        space,
+                        InterpolationColorSpace::Oklcha | InterpolationColorSpace::OklchaLong
+                    ) {
+                        2
+                    } else {
+                        0
+                    };
+                    assert!(
+                        (field(u - 0.000001)[hue_channel] - field(u + 0.000001)[hue_channel]).abs()
+                            < 0.0001
+                    );
+                    let before = sample(u - 0.000001, v);
+                    let after = sample(u + 0.000001, v);
+                    for (a, b) in before.into_iter().zip(after) {
+                        assert!(a.is_finite() && b.is_finite());
+                        assert!(
+                            (a - b).abs() < 0.001,
+                            "{space:?} jumps at ({u}, {v}): {a} -> {b}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn single_axis_clips_preserve_the_visible_axis() {
+        use bevy_ui::Overflow;
+        let mesh = create_full_capacity_mesh();
+        let node = ComputedNode {
+            size: Vec2::new(80., 60.),
+            inverse_scale_factor: 1.,
+            ..default()
+        };
+        for (overflow, expected) in [
+            (Overflow::clip_x(), Vec4::new(-40., f32::MIN, 40., f32::MAX)),
+            (
+                Overflow::scroll_y(),
+                Vec4::new(f32::MIN, -30., f32::MAX, 30.),
+            ),
+        ] {
+            let rect = node.resolve_clip_rect(overflow, default());
+            let mut clip = CalculatedClip::default();
+            clip.push_rect(rect, Affine2::IDENTITY);
+            let gradient = create_layout(Some(clip));
+            for kind in [NodeType::Rect, NodeType::Border(BORDER_ALL)] {
+                let (_, clip) = build_mesh_gradient_style_uniform(&gradient, kind, &mesh).unwrap();
+                assert_eq!(clip.unwrap().clip_rects[0], expected);
+            }
+        }
+    }
+
+    #[test]
+    fn clipping_uses_its_own_optional_uniform() {
+        let clip_rect = CalculatedClipRect {
+            rect: Rect::from_corners(Vec2::new(2.0, 3.0), Vec2::new(17.0, 19.0)),
+            world_to_clip_local: Affine2::from_mat2_translation(
+                Mat2::from_cols(Vec2::new(2.0, 3.0), Vec2::new(5.0, 7.0)),
+                Vec2::new(11.0, 13.0),
+            ),
+        };
+        let mut gradient = create_layout(Some(CalculatedClip::Rects(SmallVec::from_iter([
+            clip_rect,
+        ]))));
+        gradient.transform = Affine2::from_mat2_translation(
+            Mat2::from_cols(Vec2::new(-2.0, 3.0), Vec2::new(5.0, 7.0)),
+            Vec2::new(11.0, 13.0),
+        );
+        gradient.uinode.border = BorderRect {
+            min_inset: Vec2::new(2.0, 3.0),
+            max_inset: Vec2::new(5.0, 7.0),
+        };
+        let (style, clip) = build_mesh_gradient_style_uniform(
+            &gradient,
+            NodeType::Rect,
+            &create_full_capacity_mesh(),
+        )
+        .unwrap();
+        let clip = clip.unwrap();
+
+        assert_eq!(style.metadata.z, 0);
+        assert_eq!(style.border, Vec4::new(2.0, 3.0, 5.0, 7.0));
+        assert_eq!(clip.metadata.x, 1);
+        assert_eq!(clip.clip_rects[0], Vec4::new(2.0, 3.0, 17.0, 19.0));
+        // A non-axis-aligned transform must preserve row/column ordering in
+        // both uniforms, including a mirrored node and each translation.
+        let point = Vec4::new(17.0, 19.0, 1.0, 0.0);
+        assert_eq!(clip.clip_transform_x[0].dot(point), 140.0);
+        assert_eq!(clip.clip_transform_y[0].dot(point), 197.0);
+        assert_eq!(style.transform_x.dot(point), 72.0);
+        assert_eq!(style.transform_y.dot(point), 197.0);
+    }
+
+    #[test]
+    fn uniform_rejects_clip_data_that_would_exceed_webgl2_limits() {
+        let clips: SmallVec<[CalculatedClipRect; 2]> =
+            SmallVec::from_iter((0..=MAX_MESH_GRADIENT_CLIPS).map(|_| CalculatedClipRect {
+                rect: Rect::from_corners(Vec2::ZERO, Vec2::ONE),
+                world_to_clip_local: Affine2::IDENTITY,
+            }));
+        assert!(matches!(
+            build_mesh_gradient_style_uniform(
+                &create_layout(Some(CalculatedClip::Rects(clips))),NodeType::Rect,
+                &create_full_capacity_mesh(),
+            ),
+            Err(MeshUniformError::TooManyClips(count)) if count == MAX_MESH_GRADIENT_CLIPS + 1
+        ));
     }
 }
