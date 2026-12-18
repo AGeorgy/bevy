@@ -106,7 +106,49 @@ struct Refinement {
     factor: U8Vec2,
 }
 
+// An edge where this patch follows the straight chords of a coarser neighbor.
+struct SharedEdge {
+    neighbor: usize,
+    // Axis along the edge (0 for U, 1 for V).
+    axis: usize,
+    // Low or high side of the current patch on the perpendicular axis.
+    side: usize,
+    subdivisions: usize,
+}
+
 impl TopologyKey {
+    // Visit left, right, top, bottom in refinement tie-break order. Vertical
+    // edges share V subdivisions and horizontal edges share U subdivisions.
+    #[inline]
+    fn for_each_coarser_edge(&self, column: usize, row: usize, mut visit: impl FnMut(SharedEdge)) {
+        let stride = self.width - 1;
+        let index = self.compute_patch_index(column, row);
+        let local = self.factors[index];
+        let mut check = |neighbor: usize, axis: usize, side: usize| {
+            let count = self.factors[neighbor][axis];
+            if count < local[axis] {
+                visit(SharedEdge {
+                    neighbor,
+                    axis,
+                    side,
+                    subdivisions: usize::from(count),
+                });
+            }
+        };
+        if column > 0 {
+            check(index - 1, 1, 0);
+        }
+        if column + 1 < stride {
+            check(index + 1, 1, 1);
+        }
+        if row > 0 {
+            check(index - stride, 0, 0);
+        }
+        if row + 1 < self.height - 1 {
+            check(index + stride, 0, 1);
+        }
+    }
+
     #[cfg(test)]
     fn new_uniform(width: usize, height: usize, subdivisions: usize) -> Self {
         let factors = core::iter::repeat_n(
@@ -135,13 +177,7 @@ impl TopologyKey {
         self.width == other.width && self.height == other.height
     }
 
-    fn try_double_subdivisions(
-        &self,
-        column: usize,
-        row: usize,
-        axis: usize,
-    ) -> Option<Refinement> {
-        let index = self.compute_patch_index(column, row);
+    fn try_double_subdivisions(&self, index: usize, axis: usize) -> Option<Refinement> {
         let mut factor = self.factors[index];
         if usize::from(factor[axis]) >= MAX_SUBDIVISIONS {
             return None;
@@ -263,38 +299,38 @@ impl ParameterTopology {
         for row in 0..key.height - 1 {
             for column in 0..key.width - 1 {
                 let [columns, rows] = key.subdivisions(column, row);
+                let mut edges = [[columns; 2], [rows; 2]];
+                key.for_each_coarser_edge(column, row, |edge| {
+                    edges[edge.axis][edge.side] = edge.subdivisions;
+                });
                 let base = vertices.len() as u32;
                 for y in 0..=rows {
-                    for x in 0..=columns {
-                        let mut position_columns = columns;
-                        let mut position_rows = rows;
-                        if y > 0 && y < rows {
-                            if x == 0 && column > 0 {
-                                position_rows =
-                                    position_rows.min(key.subdivisions(column - 1, row)[1]);
-                            }
-                            if x == columns && column + 1 < key.width - 1 {
-                                position_rows =
-                                    position_rows.min(key.subdivisions(column + 1, row)[1]);
-                            }
-                        }
-                        if x > 0 && x < columns {
-                            if y == 0 && row > 0 {
-                                position_columns =
-                                    position_columns.min(key.subdivisions(column, row - 1)[0]);
-                            }
-                            if y == rows && row + 1 < key.height - 1 {
-                                position_columns =
-                                    position_columns.min(key.subdivisions(column, row + 1)[0]);
-                            }
-                        }
+                    let mut push = |x, position_subdivisions| {
                         vertices.push(ParameterVertex::new(
                             [column, row],
                             [x, y],
                             [columns, rows],
-                            [position_columns, position_rows],
+                            position_subdivisions,
                         ));
+                    };
+                    // Only the interior of a shared edge follows its coarser neighbor.
+                    let [left, right] = if y == 0 || y == rows {
+                        [rows; 2]
+                    } else {
+                        edges[1]
+                    };
+                    let horizontal = if y == 0 {
+                        edges[0][0]
+                    } else if y == rows {
+                        edges[0][1]
+                    } else {
+                        columns
+                    };
+                    push(0, [columns, left]);
+                    for x in 1..columns {
+                        push(x, [horizontal, rows]);
                     }
+                    push(columns, [columns, right]);
                 }
                 for y in 0..rows {
                     for x in 0..columns {
@@ -335,16 +371,56 @@ pub(crate) struct QualitySelection<'a> {
     pub report_cap: bool,
 }
 
+// Only consecutive qualifying updates for the same topology count. Reuse
+// the estimate on unchanged inputs, even when the candidate did not qualify.
+struct PendingDemotion {
+    topology: TopologyKey,
+    error: ErrorBound,
+    consecutive_frames: u8,
+}
+
+impl PendingDemotion {
+    fn evaluate(
+        pending: Option<Self>,
+        bounds: &ScreenBounds,
+        current: &TopologyKey,
+        unchanged: bool,
+    ) -> Self {
+        let mut candidate = match pending {
+            Some(cached) if unchanged => cached,
+            previous => {
+                let topology = bounds.refine(bounds.minimum_topology(), 0.5, Some(current));
+                let error = bounds.estimate_error_bound(&topology);
+                let consecutive_frames = previous
+                    .filter(|old| old.topology == topology)
+                    .map_or(0, |old| old.consecutive_frames);
+                Self {
+                    topology,
+                    error,
+                    consecutive_frames,
+                }
+            }
+        };
+        if candidate.topology.count_triangles() < current.count_triangles()
+            && candidate.error.meets_tolerance(0.5)
+        {
+            candidate.consecutive_frames += 1;
+        } else {
+            candidate.consecutive_frames = 0;
+        }
+        candidate
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct QualityState {
     key: Option<TopologyKey>,
-    below_half: u8,
     capped: bool,
     report_cooldown: u8,
     screen_bounds: ScreenBounds,
     cached_input: Option<(Arc<SurfaceBounds>, [DVec2; 2])>,
     cached_error: Option<ErrorBound>,
-    cached_demotion: Option<(TopologyKey, ErrorBound)>,
+    pending_demotion: Option<PendingDemotion>,
 }
 
 impl QualityState {
@@ -400,9 +476,8 @@ impl QualityState {
                 } else {
                     bounds.promote(previous, previous_error)
                 };
-                self.below_half = 0;
-                self.cached_demotion = None;
-            } else if (unchanged && self.cached_demotion.is_none())
+                self.pending_demotion = None;
+            } else if (unchanged && self.pending_demotion.is_none())
                 || (!unchanged
                     && previous
                         .factors
@@ -411,37 +486,21 @@ impl QualityState {
                         .all(|(&factor, patch)| factor == patch.minimum_factor()))
             {
                 // No coarser candidate exists. Promotion above still checks every new input.
-                self.below_half = 0;
-                self.cached_demotion = None;
+                self.pending_demotion = None;
                 error = previous_error;
             } else {
-                let (candidate, candidate_error) = match self.cached_demotion.take() {
-                    Some(cached) if unchanged => cached,
-                    cached => {
-                        let minimum = bounds.minimum_topology();
-                        let candidate = bounds.refine(minimum, 0.5, Some(previous));
-                        let error = bounds.estimate_error_bound(&candidate);
-                        if cached.as_ref().map(|(previous, _)| previous) != Some(&candidate) {
-                            self.below_half = 0;
-                        }
-                        (candidate, error)
-                    }
-                };
-                if candidate.count_triangles() < previous.count_triangles()
-                    && candidate_error.meets_tolerance(0.5)
-                {
-                    self.below_half += 1;
+                let candidate = PendingDemotion::evaluate(
+                    self.pending_demotion.take(),
+                    bounds,
+                    previous,
+                    unchanged,
+                );
+                if candidate.consecutive_frames == DEMOTION_FRAMES {
+                    *previous = candidate.topology;
+                    error = candidate.error;
                 } else {
-                    self.below_half = 0;
-                }
-                if self.below_half < DEMOTION_FRAMES {
+                    self.pending_demotion = Some(candidate);
                     error = previous_error;
-                    self.cached_demotion = Some((candidate, candidate_error));
-                } else {
-                    *previous = candidate;
-                    error = candidate_error;
-                    self.below_half = 0;
-                    self.cached_demotion = None;
                 }
             }
         } else {
@@ -449,8 +508,7 @@ impl QualityState {
             let chosen = bounds.refine(minimum, 1.0, None);
             error = bounds.estimate_error_bound(&chosen);
             self.key = Some(chosen);
-            self.below_half = 0;
-            self.cached_demotion = None;
+            self.pending_demotion = None;
         }
         let capped = !error.meets_tolerance(1.0);
         let report_cap = capped && !self.capped && self.report_cooldown == 0;
@@ -948,39 +1006,19 @@ impl ScreenBounds {
     ) -> ErrorBound {
         let base = self.estimate_base_patch_error(column, row, topology);
         let mut snap = 0.0_f64;
-        let [columns, rows] = topology.subdivisions(column, row);
-        if column > 0 && rows > topology.subdivisions(column - 1, row)[1] {
-            let neighbor = self.patches[row * (self.width - 1) + column - 1];
-            let subdivisions = topology.subdivisions(column - 1, row)[1] as f64;
+        topology.for_each_coarser_edge(column, row, |edge| {
+            let neighbor = &self.patches[edge.neighbor];
+            let curvature = if edge.axis == 0 {
+                neighbor.edge_uu[1 - edge.side]
+            } else {
+                neighbor.edge_vv[1 - edge.side]
+            };
+            let subdivisions = edge.subdivisions as f64;
             snap = snap.max(multiply_round_up(
-                neighbor.edge_vv[1],
+                curvature,
                 0.125 / (subdivisions * subdivisions),
             ));
-        }
-        if column + 1 < self.width - 1 && rows > topology.subdivisions(column + 1, row)[1] {
-            let neighbor = self.patches[row * (self.width - 1) + column + 1];
-            let subdivisions = topology.subdivisions(column + 1, row)[1] as f64;
-            snap = snap.max(multiply_round_up(
-                neighbor.edge_vv[0],
-                0.125 / (subdivisions * subdivisions),
-            ));
-        }
-        if row > 0 && columns > topology.subdivisions(column, row - 1)[0] {
-            let neighbor = self.patches[(row - 1) * (self.width - 1) + column];
-            let subdivisions = topology.subdivisions(column, row - 1)[0] as f64;
-            snap = snap.max(multiply_round_up(
-                neighbor.edge_uu[1],
-                0.125 / (subdivisions * subdivisions),
-            ));
-        }
-        if row + 1 < self.height - 1 && columns > topology.subdivisions(column, row + 1)[0] {
-            let neighbor = self.patches[(row + 1) * (self.width - 1) + column];
-            let subdivisions = topology.subdivisions(column, row + 1)[0] as f64;
-            snap = snap.max(multiply_round_up(
-                neighbor.edge_uu[0],
-                0.125 / (subdivisions * subdivisions),
-            ));
-        }
+        });
         ErrorBound {
             geometry: add_round_up(base.geometry, snap),
             color: base.color,
@@ -1118,28 +1156,19 @@ impl ScreenBounds {
         row: usize,
         cap: Option<&TopologyKey>,
     ) -> Option<Refinement> {
+        let index = topology.compute_patch_index(column, row);
         let mut candidates = SmallVec::<[Refinement; 6]>::new();
         candidates.extend(
             [
-                topology.try_double_subdivisions(column, row, 0),
-                topology.try_double_subdivisions(column, row, 1),
+                topology.try_double_subdivisions(index, 0),
+                topology.try_double_subdivisions(index, 1),
             ]
             .into_iter()
             .flatten(),
         );
-        let [columns, rows] = topology.subdivisions(column, row);
-        if column > 0 && rows > topology.subdivisions(column - 1, row)[1] {
-            candidates.extend(topology.try_double_subdivisions(column - 1, row, 1));
-        }
-        if column + 1 < self.width - 1 && rows > topology.subdivisions(column + 1, row)[1] {
-            candidates.extend(topology.try_double_subdivisions(column + 1, row, 1));
-        }
-        if row > 0 && columns > topology.subdivisions(column, row - 1)[0] {
-            candidates.extend(topology.try_double_subdivisions(column, row - 1, 0));
-        }
-        if row + 1 < self.height - 1 && columns > topology.subdivisions(column, row + 1)[0] {
-            candidates.extend(topology.try_double_subdivisions(column, row + 1, 0));
-        }
+        topology.for_each_coarser_edge(column, row, |edge| {
+            candidates.extend(topology.try_double_subdivisions(edge.neighbor, edge.axis));
+        });
         self.find_best_refinement(topology, candidates, cap, Self::compute_error_score)
     }
 
@@ -1204,9 +1233,10 @@ impl ScreenBounds {
                 return topology;
             }
             let [column, row] = current.worst_patch;
+            let index = topology.compute_patch_index(column, row);
             let candidates = [
-                topology.try_double_subdivisions(column, row, 0),
-                topology.try_double_subdivisions(column, row, 1),
+                topology.try_double_subdivisions(index, 0),
+                topology.try_double_subdivisions(index, 1),
             ]
             .into_iter()
             .flatten();
@@ -1874,7 +1904,6 @@ mod tests {
             let bounds = create_surface_bounds(&flat);
             let axes = create_screen_axes(256.0 + f64::from(frame));
             assert_eq!(state.update(&bounds, axes).key, &high);
-            assert_eq!(state.below_half, frame);
         }
         assert_eq!(
             state
@@ -1885,7 +1914,6 @@ mod tests {
                 .key,
             &minimum
         );
-        assert_eq!(state.below_half, 0);
     }
 
     #[test]
@@ -2067,7 +2095,7 @@ mod tests {
     }
 
     #[test]
-    fn demotion_can_choose_an_intermediate_safe_tier() {
+    fn changing_the_intermediate_demotion_candidate_restarts_the_delay() {
         let bounds = Arc::new(SurfaceBounds {
             width: 2,
             height: 2,
@@ -2089,6 +2117,29 @@ mod tests {
                 .find_maximum_subdivisions(),
             16
         );
+        let mut first = QualityState::default();
+        first.update(&bounds, create_screen_axes(500.0));
+        for _ in 1..DEMOTION_FRAMES {
+            first.update(&bounds, create_screen_axes(20.0));
+        }
+        assert_eq!(
+            first
+                .update(&bounds, create_screen_axes(20.0))
+                .key
+                .find_maximum_subdivisions(),
+            4
+        );
+        // Seven updates for a different eligible candidate (four subdivisions)
+        // must not count towards accepting the next candidate (eight).
+        for _ in 1..DEMOTION_FRAMES {
+            assert_eq!(
+                state
+                    .update(&bounds, create_screen_axes(20.0))
+                    .key
+                    .find_maximum_subdivisions(),
+                16
+            );
+        }
         // Four subdivisions meet the full limit, but only eight meet half.
         for _ in 0..7 {
             assert_eq!(
@@ -2395,6 +2446,55 @@ mod tests {
         assert_eq!(selection.key.count_triangles(), 34);
         assert_eq!(TopologyKey::new_uniform(3, 2, 8).count_triangles(), 256);
         assert!(selection.error.meets_tolerance(1.0));
+    }
+
+    #[test]
+    fn snapping_error_and_refinement_follow_the_same_coarse_edge() {
+        // Center patch of a 3×3 patch grid. Each tuple identifies a neighbor,
+        // the axis along the shared edge and the side on the center patch.
+        for (neighbor, axis, side) in [(3, 1, 0), (5, 1, 1), (1, 0, 0), (7, 0, 1)] {
+            for (fine, coarse) in [(2u8, 1), (8, 2), (32, 4), (64, 1)] {
+                let mut key = TopologyKey::new_uniform(4, 4, usize::from(fine));
+                for factor in &mut key.factors {
+                    factor[1 - axis] = 1;
+                }
+                key.factors[neighbor][axis] = coarse;
+                let mut bounds = ScreenBounds {
+                    width: 4,
+                    height: 4,
+                    patches: core::iter::repeat_n(ScreenPatchBounds::default(), 9).collect(),
+                };
+                // Give only the neighbor's facing edge a non-zero curvature.
+                let adjacent = &mut bounds.patches[neighbor];
+                if axis == 0 {
+                    adjacent.edge_uu[1 - side] = 8.;
+                } else {
+                    adjacent.edge_vv[1 - side] = 8.;
+                }
+                let error = bounds.estimate_patch_error(1, 1, &key);
+                let expected = 1.0 / f64::from(coarse).powi(2);
+                assert!((error.geometry - expected).abs() < 1e-12);
+                let change = bounds.refine_patch(&mut key, 1, 1, None).unwrap();
+                assert_eq!(change.index, neighbor);
+                assert_eq!(change.factor[axis], 2 * coarse);
+
+                let mut snapped = 0;
+                for vertex in ParameterTopology::new(&key).vertices {
+                    let (patch, uv, grid, position) = vertex.unpack();
+                    if patch != [1, 1] {
+                        continue;
+                    }
+                    if uv[1 - axis] == side as f32 && uv[axis] > 0. && uv[axis] < 1. {
+                        assert_eq!(position[axis], u32::from(coarse));
+                        assert_eq!(position[1 - axis], grid[1 - axis]);
+                        snapped += 1;
+                    } else {
+                        assert_eq!(position, grid);
+                    }
+                }
+                assert_eq!(snapped, usize::from(fine) - 1);
+            }
+        }
     }
 
     #[test]
