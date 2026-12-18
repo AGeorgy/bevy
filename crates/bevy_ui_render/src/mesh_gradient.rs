@@ -13,7 +13,7 @@
 use bevy_math::{DVec2, Mat2, Vec2};
 use bevy_mesh::Indices;
 use bevy_platform::sync::Arc;
-use bevy_ui::{MeshGradient, MeshGradientColorInterpolation};
+use bevy_ui::{InterpolationColorSpace, MeshGradient, MeshGradientColorInterpolation};
 use bytemuck::{Pod, Zeroable};
 use smallvec::SmallVec;
 
@@ -605,135 +605,246 @@ pub(crate) struct SurfaceBounds {
     patches: Box<[PatchBounds]>,
 }
 
-pub(super) fn uses_vertex_colors(mesh: &MeshGradient) -> bool {
-    mesh.color_interpolation() == MeshGradientColorInterpolation::Vertex
-        && !mesh.color_space().is_hue_based()
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(super) enum MeshColorEvaluation {
+    Vertex,
+    Bilinear,
+    Bicubic,
+}
+
+impl MeshColorEvaluation {
+    pub(super) fn resolve(
+        mode: MeshGradientColorInterpolation,
+        space: InterpolationColorSpace,
+    ) -> Self {
+        match mode {
+            MeshGradientColorInterpolation::Vertex if space.is_hue_based() => Self::Bilinear,
+            MeshGradientColorInterpolation::Vertex => Self::Vertex,
+            MeshGradientColorInterpolation::Bicubic => Self::Bicubic,
+        }
+    }
+}
+
+pub(super) struct CachedSurface {
+    grid: MeshGradient,
+    bounds: Arc<SurfaceBounds>,
+    evaluation: MeshColorEvaluation,
+}
+
+impl CachedSurface {
+    pub(super) fn new(grid: &MeshGradient) -> Self {
+        let evaluation =
+            MeshColorEvaluation::resolve(grid.color_interpolation(), grid.color_space());
+        Self {
+            grid: grid.clone(),
+            bounds: Arc::new(SurfaceBounds::build(grid, evaluation, None)),
+            evaluation,
+        }
+    }
+
+    pub(super) fn grid(&self) -> &MeshGradient {
+        &self.grid
+    }
+
+    pub(super) fn bounds(&self) -> &Arc<SurfaceBounds> {
+        &self.bounds
+    }
+
+    pub(super) fn evaluation(&self) -> MeshColorEvaluation {
+        self.evaluation
+    }
+
+    pub(super) fn update(&mut self, grid: &MeshGradient) {
+        if self.grid == *grid {
+            return;
+        }
+        let evaluation =
+            MeshColorEvaluation::resolve(grid.color_interpolation(), grid.color_space());
+        if self.grid.dimensions() != grid.dimensions() {
+            self.bounds = Arc::new(SurfaceBounds::build(grid, evaluation, None));
+        } else {
+            // Only vertex evaluation contributes a color term to tessellation.
+            let vertex_space = |mode, mesh: &MeshGradient| {
+                (mode == MeshColorEvaluation::Vertex).then_some(mesh.color_space())
+            };
+            let mut dirty = DirtyPatches::default();
+            if vertex_space(self.evaluation, &self.grid) != vertex_space(evaluation, grid) {
+                dirty.colors.fill(u32::MAX);
+            }
+            for (i, (old, new)) in self.grid.points().iter().zip(grid.points()).enumerate() {
+                let (x, y) = (i % grid.width(), i / grid.width());
+                if old.position != new.position {
+                    // A bicubic patch reads a 4×4 neighborhood.
+                    for row in
+                        &mut dirty.geometry[y.saturating_sub(2)..(y + 2).min(grid.height() - 1)]
+                    {
+                        *row |= (0b1111 << x) >> 2;
+                    }
+                }
+                if evaluation == MeshColorEvaluation::Vertex && old.color != new.color {
+                    // Bilinear vertex colors use only the four corners.
+                    for row in
+                        &mut dirty.colors[y.saturating_sub(1)..(y + 1).min(grid.height() - 1)]
+                    {
+                        *row |= (0b11 << x) >> 1;
+                    }
+                }
+            }
+            if dirty != DirtyPatches::default() {
+                self.bounds = Arc::new(SurfaceBounds::build(
+                    grid,
+                    evaluation,
+                    Some((&self.bounds, &dirty)),
+                ));
+            }
+        }
+        self.grid.clone_from(grid);
+        self.evaluation = evaluation;
+    }
+}
+
+#[derive(Default, PartialEq)]
+struct DirtyPatches {
+    geometry: [u32; bevy_ui::MAX_MESH_GRADIENT_DIMENSION],
+    colors: [u32; bevy_ui::MAX_MESH_GRADIENT_DIMENSION],
+}
+
+impl PatchBounds {
+    fn geometry(
+        values: &[[f64; 2]],
+        width: usize,
+        height: usize,
+        column: usize,
+        row: usize,
+    ) -> Self {
+        let patch = &build_interval_patch(values, width, height, column, row);
+        let mut position = VectorBounds::new_empty();
+        let mut uu = VectorBounds::new_empty();
+        let mut uv = VectorBounds::new_empty();
+        let mut vv = VectorBounds::new_empty();
+        let mut edge_uu = [VectorBounds::new_empty(); 2];
+        let mut edge_vv = [VectorBounds::new_empty(); 2];
+        for y in 0..4 {
+            for x in 0..2 {
+                let derivative_uu = core::array::from_fn(|channel| {
+                    patch[y * 4 + x + 2][channel]
+                        .sub(patch[y * 4 + x + 1][channel].scale(2.0))
+                        .add(patch[y * 4 + x][channel])
+                        .scale(6.0)
+                });
+                uu.include(derivative_uu);
+                if y == 0 {
+                    edge_uu[0].include(derivative_uu);
+                } else if y == 3 {
+                    edge_uu[1].include(derivative_uu);
+                }
+                let derivative_vv = core::array::from_fn(|channel| {
+                    patch[(x + 2) * 4 + y][channel]
+                        .sub(patch[(x + 1) * 4 + y][channel].scale(2.0))
+                        .add(patch[x * 4 + y][channel])
+                        .scale(6.0)
+                });
+                vv.include(derivative_vv);
+                if y == 0 {
+                    edge_vv[0].include(derivative_vv);
+                } else if y == 3 {
+                    edge_vv[1].include(derivative_vv);
+                }
+            }
+        }
+        for y in 0..3 {
+            for x in 0..3 {
+                uv.include(core::array::from_fn(|channel| {
+                    patch[(y + 1) * 4 + x + 1][channel]
+                        .sub(patch[(y + 1) * 4 + x][channel])
+                        .sub(patch[y * 4 + x + 1][channel])
+                        .add(patch[y * 4 + x][channel])
+                        .scale(9.0)
+                }));
+            }
+        }
+
+        // A later color edit can enable color refinement without moving any points.
+        for point in patch {
+            position.include(*point);
+        }
+        Self {
+            position,
+            uu,
+            uv,
+            vv,
+            edge_uu,
+            edge_vv,
+            color_uv: 0.,
+        }
+    }
+}
+
+fn color_error(colors: &[[f64; 4]], width: usize, column: usize, row: usize) -> f64 {
+    let color = |x: usize, y: usize| colors[y * width + x];
+    let top_left = color(column, row);
+    let top_right = color(column + 1, row);
+    let bottom_left = color(column, row + 1);
+    let bottom_right = color(column + 1, row + 1);
+    (0..4)
+        .map(|channel| {
+            let mixed = Interval::from_exact_value(top_left[channel])
+                .sub(Interval::from_exact_value(top_right[channel]))
+                .sub(Interval::from_exact_value(bottom_left[channel]))
+                .add(Interval::from_exact_value(bottom_right[channel]));
+            mixed.lo.abs().max(mixed.hi.abs())
+        })
+        .fold(0.0, f64::max)
 }
 
 impl SurfaceBounds {
     #[cfg(test)]
     pub fn new(mesh: &MeshGradient) -> Self {
-        Self::from_mesh(mesh, None)
+        Self::build(
+            mesh,
+            MeshColorEvaluation::resolve(mesh.color_interpolation(), mesh.color_space()),
+            None,
+        )
     }
 
-    pub fn from_mesh(mesh: &MeshGradient, cached: Option<(&MeshGradient, &Self)>) -> Self {
+    fn build(
+        mesh: &MeshGradient,
+        evaluation: MeshColorEvaluation,
+        cached: Option<(&Self, &DirtyPatches)>,
+    ) -> Self {
         let (width, height) = mesh.dimensions();
-        let values: SmallVec<[[f64; 2]; 16]> = mesh
-            .points()
-            .iter()
-            .map(|point| point.position.as_dvec2().to_array())
-            .collect();
-        let colors: Option<SmallVec<[[f64; 4]; 16]>> = uses_vertex_colors(mesh).then(|| {
+        let geometry_changed = cached.is_none_or(|(_, d)| d.geometry.iter().any(|&row| row != 0));
+        let color_changed = cached.is_none_or(|(_, d)| d.colors.iter().any(|&row| row != 0));
+        let values: SmallVec<[[f64; 2]; 16]> = if geometry_changed {
             mesh.points()
                 .iter()
-                .map(|point| mesh.color_space().to_components(point.color).map(f64::from))
+                .map(|p| p.position.as_dvec2().to_array())
                 .collect()
-        });
-        // A patch uses the 4x4 stencil around its corners, clamped to the grid.
-        // Mark affected patch columns per row without retaining extra cache state.
-        let mut dirty = [0u32; bevy_ui::MAX_MESH_GRADIENT_DIMENSION];
-        let previous = cached.filter(|(old, _)| {
-            old.dimensions() == mesh.dimensions()
-                && old.color_space() == mesh.color_space()
-                && old.color_interpolation() == mesh.color_interpolation()
-        });
-        if let Some((old, _)) = previous {
-            for (i, (a, b)) in old.points().iter().zip(mesh.points()).enumerate() {
-                if a != b {
-                    let x = i % width;
-                    let y = i / width;
-                    let columns = (0b1111u32 << x) >> 2;
-                    for mask in &mut dirty[y.saturating_sub(2)..(y + 2).min(height - 1)] {
-                        *mask |= columns;
-                    }
-                }
-            }
-        }
+        } else {
+            SmallVec::new()
+        };
+        let colors: Option<SmallVec<[[f64; 4]; 16]>> =
+            (color_changed && evaluation == MeshColorEvaluation::Vertex).then(|| {
+                mesh.points()
+                    .iter()
+                    .map(|p| mesh.color_space().to_components(p.color).map(f64::from))
+                    .collect()
+            });
         let patches = (0..(width - 1) * (height - 1))
-            .map(|patch_index| {
-                let column = patch_index % (width - 1);
-                let row = patch_index / (width - 1);
-                if let Some((_, bounds)) = previous
-                    && dirty[row] & (1 << column) == 0
-                {
-                    return bounds.patches[patch_index];
-                }
-                let patch = &build_interval_patch(&values, width, height, column, row);
-                let mut position = VectorBounds::new_empty();
-                let mut uu = VectorBounds::new_empty();
-                let mut uv = VectorBounds::new_empty();
-                let mut vv = VectorBounds::new_empty();
-                let mut edge_uu = [VectorBounds::new_empty(); 2];
-                let mut edge_vv = [VectorBounds::new_empty(); 2];
-                for y in 0..4 {
-                    for x in 0..2 {
-                        let derivative_uu = core::array::from_fn(|channel| {
-                            patch[y * 4 + x + 2][channel]
-                                .sub(patch[y * 4 + x + 1][channel].scale(2.0))
-                                .add(patch[y * 4 + x][channel])
-                                .scale(6.0)
-                        });
-                        uu.include(derivative_uu);
-                        if y == 0 {
-                            edge_uu[0].include(derivative_uu);
-                        } else if y == 3 {
-                            edge_uu[1].include(derivative_uu);
-                        }
-                        let derivative_vv = core::array::from_fn(|channel| {
-                            patch[(x + 2) * 4 + y][channel]
-                                .sub(patch[(x + 1) * 4 + y][channel].scale(2.0))
-                                .add(patch[x * 4 + y][channel])
-                                .scale(6.0)
-                        });
-                        vv.include(derivative_vv);
-                        if y == 0 {
-                            edge_vv[0].include(derivative_vv);
-                        } else if y == 3 {
-                            edge_vv[1].include(derivative_vv);
-                        }
-                    }
-                }
-                for y in 0..3 {
-                    for x in 0..3 {
-                        uv.include(core::array::from_fn(|channel| {
-                            patch[(y + 1) * 4 + x + 1][channel]
-                                .sub(patch[(y + 1) * 4 + x][channel])
-                                .sub(patch[y * 4 + x + 1][channel])
-                                .add(patch[y * 4 + x][channel])
-                                .scale(9.0)
-                        }));
-                    }
-                }
-                let color_uv = colors.as_ref().map_or(0.0, |colors| {
-                    let color = |x: usize, y: usize| colors[y * width + x];
-                    let top_left = color(column, row);
-                    let top_right = color(column + 1, row);
-                    let bottom_left = color(column, row + 1);
-                    let bottom_right = color(column + 1, row + 1);
-                    (0..4)
-                        .map(|channel| {
-                            let mixed = Interval::from_exact_value(top_left[channel])
-                                .sub(Interval::from_exact_value(top_right[channel]))
-                                .sub(Interval::from_exact_value(bottom_left[channel]))
-                                .add(Interval::from_exact_value(bottom_right[channel]));
-                            mixed.lo.abs().max(mixed.hi.abs())
-                        })
-                        .fold(0.0, f64::max)
-                });
-                if color_uv > 0.0 {
-                    for point in patch {
-                        position.include(*point);
-                    }
-                }
-                PatchBounds {
-                    position,
-                    uu,
-                    uv,
-                    vv,
-                    edge_uu,
-                    edge_vv,
-                    color_uv,
-                }
+            .map(|index| {
+                let (x, y) = (index % (width - 1), index / (width - 1));
+                let bit = 1 << x;
+                let mut patch = match cached {
+                    Some((old, d)) if d.geometry[y] & bit == 0 => old.patches[index],
+                    _ => PatchBounds::geometry(&values, width, height, x, y),
+                };
+                patch.color_uv = match cached {
+                    Some((old, d)) if d.colors[y] & bit == 0 => old.patches[index].color_uv,
+                    _ => colors
+                        .as_ref()
+                        .map_or(0., |colors| color_error(colors, width, x, y)),
+                };
+                patch
             })
             .collect();
         Self {
@@ -1804,23 +1915,73 @@ mod tests {
     }
 
     #[test]
+    fn cached_surface_matches_rebuild_for_mixed_edits_and_mode_changes() {
+        let mut mesh = create_test_mesh(8, 0.0, 0.0, InterpolationColorSpace::LinearRgba);
+        let mut surface = CachedSurface::new(&mesh);
+        for mode in [
+            MeshGradientColorInterpolation::Bicubic,
+            MeshGradientColorInterpolation::Vertex,
+        ] {
+            mesh.set_color_interpolation(mode);
+            for space in [
+                InterpolationColorSpace::LinearRgba,
+                InterpolationColorSpace::Srgba,
+                InterpolationColorSpace::Oklaba,
+                InterpolationColorSpace::Hsla,
+                InterpolationColorSpace::HslaLong,
+                InterpolationColorSpace::Hsva,
+                InterpolationColorSpace::HsvaLong,
+                InterpolationColorSpace::Oklcha,
+                InterpolationColorSpace::OklchaLong,
+                InterpolationColorSpace::Okhsla,
+                InterpolationColorSpace::OkhslaLong,
+            ] {
+                mesh.set_color_space(space);
+                surface.update(&mesh);
+                let before = Arc::clone(surface.bounds());
+                mesh.points_mut()[45].color = Color::WHITE;
+                surface.update(&mesh);
+                let vertex =
+                    mode == MeshGradientColorInterpolation::Vertex && !space.is_hue_based();
+                assert_eq!(Arc::ptr_eq(&before, surface.bounds()), !vertex);
+                assert_eq!(
+                    surface
+                        .bounds()
+                        .patches
+                        .iter()
+                        .any(|patch| patch.color_uv > 0.),
+                    vertex
+                );
+                assert!(surface.bounds().patches == SurfaceBounds::new(&mesh).patches);
+                mesh.points_mut()[45].color = Color::BLACK;
+                mesh.points_mut()[9].position.x += 0.001;
+                surface.update(&mesh);
+                assert_eq!(surface.grid(), &mesh);
+                assert!(surface.bounds().patches == SurfaceBounds::new(&mesh).patches);
+            }
+        }
+        let smaller = create_test_mesh(3, 0., 1., InterpolationColorSpace::Srgba);
+        surface.update(&smaller);
+        assert!(surface.bounds().patches == SurfaceBounds::new(&smaller).patches);
+    }
+
+    #[test]
     fn local_patch_updates_match_fresh_bounds_after_skipped_frames() {
         let mut mesh = create_test_mesh(8, 0.0, 1.0, InterpolationColorSpace::LinearRgba);
-        let mut bounds = create_surface_bounds(&mesh);
+        let mut surface = CachedSurface::new(&mesh);
         let mut state = QualityState::default();
         let axes = create_screen_axes(1024.0);
-        state.update(&bounds, axes);
+        state.update(surface.bounds(), axes);
 
         // The middle surface is extracted but never projected (e.g. fully clipped).
         for index in [0, 27, 63] {
-            let old = mesh.clone();
             mesh.points_mut()[index].position += Vec2::splat(0.005);
             mesh.points_mut()[index].color = Color::WHITE;
-            bounds = Arc::new(SurfaceBounds::from_mesh(&mesh, Some((&old, &bounds))));
+            surface.update(&mesh);
             let full = SurfaceBounds::new(&mesh);
-            assert!(bounds.patches == full.patches);
+            assert!(surface.bounds().patches == full.patches);
             if index != 27 {
-                let actual = state.update(&bounds, axes);
+                let actual = state.update(surface.bounds(), axes);
                 let expected = full.estimate_error_bound(actual.key, axes);
                 assert_eq!(actual.error.geometry, expected.geometry);
                 assert_eq!(actual.error.color, expected.color);

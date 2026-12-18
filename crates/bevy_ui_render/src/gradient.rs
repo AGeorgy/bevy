@@ -7,8 +7,8 @@ use core::{
 use super::shader_flags::BORDER_ALL;
 use crate::clipping::clip_polygon;
 use crate::mesh_gradient::{
-    compute_physical_axes, uses_vertex_colors, ParameterTopology, ParameterVertex, QualityState,
-    SurfaceBounds, TopologyKey,
+    compute_physical_axes, CachedSurface, MeshColorEvaluation, ParameterTopology, ParameterVertex,
+    QualityState, TopologyKey,
 };
 use crate::*;
 use bevy_asset::*;
@@ -43,9 +43,8 @@ use bevy_shader::{load_shader_library, Shader, ShaderDefVal};
 use bevy_sprite::BorderRect;
 use bevy_ui::{
     BackgroundGradient, BorderGradient, ColorStop, ComputedStackIndex, ComputedUiRenderTargetInfo,
-    ConicGradient, Gradient, InterpolationColorSpace, LinearGradient, MeshGradient,
-    MeshGradientColorInterpolation, RadialGradient, ResolvedBorderRadius, Val, ValContext,
-    MAX_MESH_GRADIENT_DIMENSION,
+    ConicGradient, Gradient, InterpolationColorSpace, LinearGradient, MeshGradient, RadialGradient,
+    ResolvedBorderRadius, Val, ValContext, MAX_MESH_GRADIENT_DIMENSION,
 };
 use bevy_utils::default;
 use bytemuck::{cast_slice, Pod, Zeroable};
@@ -185,8 +184,7 @@ pub fn compute_gradient_line_length(angle: f32, size: Vec2) -> f32 {
 pub struct UiGradientPipelineKey {
     anti_alias: bool,
     color_space: InterpolationColorSpace,
-    mesh: bool,
-    mesh_color_interpolation: MeshGradientColorInterpolation,
+    mesh: Option<MeshColorEvaluation>,
     mesh_border: bool,
     mesh_clipped: bool,
     mesh_flipped: bool,
@@ -195,7 +193,7 @@ pub struct UiGradientPipelineKey {
 
 impl UiGradientPipelineKey {
     fn canonicalize(mut self) -> Self {
-        if self.mesh {
+        if self.mesh.is_some() {
             // Mesh hue paths are selected when uploading the control grid.
             // Their GPU conversion and interpolation code is identical.
             self.color_space = match self.color_space {
@@ -244,18 +242,17 @@ fn build_gradient_shader_defs(key: UiGradientPipelineKey) -> Vec<ShaderDefVal> {
     if key.anti_alias {
         shader_defs.push("ANTI_ALIAS".into());
     }
-    if !key.mesh {
+    let Some(evaluation) = key.mesh else {
         return shader_defs;
-    }
+    };
 
-    let hue_based = key.color_space.is_hue_based();
-    if hue_based {
+    if key.color_space.is_hue_based() {
         shader_defs.push("HUE_COLOR".into());
     }
-    let interpolation = match key.mesh_color_interpolation {
-        MeshGradientColorInterpolation::Vertex if hue_based => "BILINEAR_COLOR",
-        MeshGradientColorInterpolation::Vertex => "VERTEX_COLOR",
-        MeshGradientColorInterpolation::Bicubic => "BICUBIC_COLOR",
+    let interpolation = match evaluation {
+        MeshColorEvaluation::Bilinear => "BILINEAR_COLOR",
+        MeshColorEvaluation::Vertex => "VERTEX_COLOR",
+        MeshColorEvaluation::Bicubic => "BICUBIC_COLOR",
     };
     shader_defs.push(interpolation.into());
     if key.mesh_border {
@@ -271,7 +268,7 @@ impl SpecializedRenderPipeline for GradientPipeline {
     type Key = UiGradientPipelineKey;
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        let vertex_layout = if key.mesh {
+        let vertex_layout = if key.mesh.is_some() {
             VertexBufferLayout::from_vertex_formats(
                 VertexStepMode::Vertex,
                 vec![VertexFormat::Uint32x2],
@@ -315,7 +312,7 @@ impl SpecializedRenderPipeline for GradientPipeline {
         };
         let shader_defs = build_gradient_shader_defs(key);
 
-        let shader = if key.mesh {
+        let shader = if key.mesh.is_some() {
             self.mesh_shader.clone()
         } else {
             self.shader.clone()
@@ -337,7 +334,7 @@ impl SpecializedRenderPipeline for GradientPipeline {
                 })],
                 ..default()
             }),
-            layout: if key.mesh {
+            layout: if key.mesh.is_some() {
                 vec![
                     self.view_layout.clone(),
                     if key.mesh_clipped {
@@ -349,12 +346,12 @@ impl SpecializedRenderPipeline for GradientPipeline {
             } else {
                 vec![self.view_layout.clone()]
             },
-            label: Some(if key.mesh {
+            label: Some(if key.mesh.is_some() {
                 "ui_mesh_gradient_pipeline".into()
             } else {
                 "ui_gradient_pipeline".into()
             }),
-            primitive: build_mesh_gradient_primitive_state(key.mesh, key.mesh_flipped),
+            primitive: build_mesh_gradient_primitive_state(key.mesh.is_some(), key.mesh_flipped),
             ..default()
         }
     }
@@ -376,54 +373,30 @@ pub struct MeshGradientId {
 
 pub struct ResolvedMeshGradient {
     id: MeshGradientId,
-    color_interpolation: MeshGradientColorInterpolation,
+    evaluation: MeshColorEvaluation,
 }
 
 #[derive(Resource, Default)]
 pub(crate) struct MeshGradientSurfaceCache {
-    entries: HashMap<MeshGradientId, (MeshGradient, Arc<SurfaceBounds>)>,
+    entries: HashMap<MeshGradientId, CachedSurface>,
 }
 
 impl MeshGradientSurfaceCache {
     fn resolve(&mut self, id: MeshGradientId, mesh: &MeshGradient) -> ResolvedMeshGradient {
-        self.entries
+        let surface = self
+            .entries
             .entry(id)
-            .and_modify(|(cached, bounds)| {
-                if cached != mesh {
-                    if !have_matching_surface_bounds_inputs(cached, mesh) {
-                        *bounds = Arc::new(SurfaceBounds::from_mesh(mesh, Some((cached, bounds))));
-                    }
-                    // Color edits can change the uniforms without affecting tessellation.
-                    cached.clone_from(mesh);
-                }
-            })
-            .or_insert_with(|| (mesh.clone(), Arc::new(SurfaceBounds::from_mesh(mesh, None))));
-
+            .and_modify(|surface| surface.update(mesh))
+            .or_insert_with(|| CachedSurface::new(mesh));
         ResolvedMeshGradient {
             id,
-            color_interpolation: mesh.color_interpolation(),
+            evaluation: surface.evaluation(),
         }
     }
 
     fn retain(&mut self, active: &HashSet<MeshGradientId>) {
         self.entries.retain(|id, _| active.contains(id));
     }
-}
-
-fn have_matching_surface_bounds_inputs(left: &MeshGradient, right: &MeshGradient) -> bool {
-    let compare_colors = uses_vertex_colors(left);
-    if left.dimensions() != right.dimensions()
-        || compare_colors != uses_vertex_colors(right)
-        || (compare_colors && left.color_space() != right.color_space())
-    {
-        return false;
-    }
-    left.points()
-        .iter()
-        .zip(right.points())
-        .all(|(left, right)| {
-            left.position == right.position && (!compare_colors || left.color == right.color)
-        })
 }
 
 fn read_color_components(color: bevy_color::Color) -> [f32; 4] {
@@ -952,18 +925,18 @@ pub fn queue_gradient(
             continue;
         };
         for (render_entity, gradient) in sub_gradients.iter() {
-            let (is_mesh, mesh_color_interpolation) = match &gradient.resolved_gradient {
-                ResolvedGradient::Mesh(mesh) => (true, mesh.color_interpolation),
-                _ => (false, MeshGradientColorInterpolation::Vertex),
+            let mesh = match &gradient.resolved_gradient {
+                ResolvedGradient::Mesh(mesh) => Some(mesh.evaluation),
+                _ => None,
             };
+            let is_mesh = mesh.is_some();
             let pipeline = pipelines.specialize(
                 &pipeline_cache,
                 &gradients_pipeline,
                 UiGradientPipelineKey {
                     anti_alias: matches!(ui_anti_alias, None | Some(UiAntiAlias::On)),
                     color_space: gradient.color_space,
-                    mesh: is_mesh,
-                    mesh_color_interpolation,
+                    mesh,
                     mesh_border: is_mesh && matches!(gradient.node_type, NodeType::Border(_)),
                     mesh_clipped: is_mesh && gradient_has_clip_rects(gradient),
                     mesh_flipped: is_mesh
@@ -1220,7 +1193,14 @@ impl MeshGradientStyleUniform {
 impl MeshGradientPointsUniform {
     // Both uniform arrays are tightly packed vec4s. Include the old extent on
     // shrink so inactive slots stay zero even if a later grid grows again.
-    fn write_changes(&self, old: &Self, len: usize, mut write: impl FnMut(u64, &[u8])) {
+    fn write_changes(
+        &self,
+        old: &Self,
+        old_len: usize,
+        new_len: usize,
+        mut write: impl FnMut(u64, &[u8]),
+    ) {
+        let len = old_len.max(new_len);
         if old.positions[..len] != self.positions[..len] {
             write(0, cast_slice(&self.positions[..len]));
         }
@@ -1298,18 +1278,18 @@ impl MeshGradientBindingCache {
         if let Some(entry) = self.entries.get_mut(&id)
             && entry.clip.is_some() == clip_value.is_some()
         {
-            let len = entry
-                .style
-                .get()
-                .point_count()
-                .max(style_value.point_count());
             let buffer = entry
                 .points
                 .buffer()
                 .expect("cached point buffer was initialized");
-            points_value.write_changes(entry.points.get(), len, |offset, bytes| {
-                render_queue.write_buffer(buffer, offset, bytes);
-            });
+            points_value.write_changes(
+                entry.points.get(),
+                entry.style.get().point_count(),
+                style_value.point_count(),
+                |offset, bytes| {
+                    render_queue.write_buffer(buffer, offset, bytes);
+                },
+            );
             entry.points.set(points_value);
             if entry.style.get() != &style_value {
                 entry.style.set(style_value);
@@ -1656,12 +1636,13 @@ fn prepare_mesh_gradients(
             {
                 continue;
             }
-            let (grid, bounds) = &surface_cache.entries[&mesh.id];
+            let surface = &surface_cache.entries[&mesh.id];
+            let grid = surface.grid();
             let axes = compute_physical_axes(gradient.rect.size(), gradient.transform.matrix2);
             let selection = quality_states
                 .entry(mesh.id)
                 .or_default()
-                .update(bounds, axes);
+                .update(surface.bounds(), axes);
             if selection.report_cap {
                 warn!(
                     "mesh gradient reached its adaptive tessellation cap: {} triangles, maximum axis subdivision {}, geometry error {:.3}px, color error {:.4}",
@@ -1846,11 +1827,14 @@ impl<P: PhaseItem> RenderCommand<P> for DrawMeshGradient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh_gradient::SurfaceBounds;
     use bevy_asset::{uuid::Uuid, AssetId};
     use bevy_color::{Color, ColorToComponents, Hsla, Hsva, Okhsla, Oklcha};
     use bevy_math::{Mat2, Vec4Swizzles};
     use bevy_shader::{ShaderCache, ShaderCacheSource};
-    use bevy_ui::{CalculatedClipRect, InColorSpace, MeshGradientPoint};
+    use bevy_ui::{
+        CalculatedClipRect, InColorSpace, MeshGradientColorInterpolation, MeshGradientPoint,
+    };
     use smallvec::SmallVec;
 
     #[test]
@@ -1990,8 +1974,10 @@ mod tests {
                             let key = UiGradientPipelineKey {
                                 anti_alias,
                                 color_space,
-                                mesh: true,
-                                mesh_color_interpolation,
+                                mesh: Some(MeshColorEvaluation::resolve(
+                                    mesh_color_interpolation,
+                                    color_space,
+                                )),
                                 mesh_border,
                                 mesh_clipped,
                                 mesh_flipped: false,
@@ -2055,8 +2041,7 @@ mod tests {
             let key = UiGradientPipelineKey {
                 anti_alias: true,
                 color_space,
-                mesh: false,
-                mesh_color_interpolation: MeshGradientColorInterpolation::Vertex,
+                mesh: None,
                 mesh_border: false,
                 mesh_clipped: false,
                 mesh_flipped: false,
@@ -2081,38 +2066,18 @@ mod tests {
         let mut mesh = create_full_capacity_mesh()
             .with_color_interpolation(MeshGradientColorInterpolation::Bicubic);
         cache.resolve(id, &mesh);
-        let bounds = Arc::clone(&cache.entries[&id].1);
+        let bounds = Arc::clone(cache.entries[&id].bounds());
 
         mesh.points_mut()[0].color = Color::linear_rgba(0.5, 0.1, 0.2, 0.3);
         cache.resolve(id, &mesh);
-        let (cached, current) = &cache.entries[&id];
+        let cached = cache.entries[&id].grid();
+        let current = cache.entries[&id].bounds();
         assert_eq!(cached, &mesh);
         assert!(Arc::ptr_eq(current, &bounds));
 
         mesh.set_color_interpolation(MeshGradientColorInterpolation::Vertex);
         cache.resolve(id, &mesh);
-        assert!(!Arc::ptr_eq(&cache.entries[&id].1, &bounds));
-    }
-
-    #[test]
-    fn surface_bounds_cache_uses_only_inputs_that_affect_bounds() {
-        let mut left = create_full_capacity_mesh();
-        let mut right = left.clone();
-        right.points_mut()[0].color = Color::linear_rgba(8.0, -2.0, 1.0, 0.5);
-        assert!(!have_matching_surface_bounds_inputs(&left, &right));
-
-        left.set_color_interpolation(MeshGradientColorInterpolation::Bicubic);
-        right.set_color_interpolation(MeshGradientColorInterpolation::Bicubic);
-        assert!(have_matching_surface_bounds_inputs(&left, &right));
-
-        left.set_color_interpolation(MeshGradientColorInterpolation::Vertex);
-        left.set_color_space(InterpolationColorSpace::Hsva);
-        assert!(have_matching_surface_bounds_inputs(&left, &right));
-
-        right.set_color_interpolation(MeshGradientColorInterpolation::Vertex);
-        assert!(!have_matching_surface_bounds_inputs(&left, &right));
-        right.set_color_space(InterpolationColorSpace::HsvaLong);
-        assert!(have_matching_surface_bounds_inputs(&left, &right));
+        assert!(!Arc::ptr_eq(cache.entries[&id].bounds(), &bounds));
     }
 
     #[test]
@@ -2236,8 +2201,7 @@ mod tests {
                 let short_key = UiGradientPipelineKey {
                     anti_alias: true,
                     color_space: short,
-                    mesh: true,
-                    mesh_color_interpolation: interpolation,
+                    mesh: Some(MeshColorEvaluation::resolve(interpolation, short)),
                     mesh_border: false,
                     mesh_clipped: false,
                     mesh_flipped: false,
@@ -2249,7 +2213,7 @@ mod tests {
                 };
                 assert_eq!(short_key.canonicalize(), long_key.canonicalize());
                 let regular_key = UiGradientPipelineKey {
-                    mesh: false,
+                    mesh: None,
                     ..long_key
                 };
                 assert_eq!(regular_key.canonicalize().color_space, long);
@@ -2324,7 +2288,7 @@ mod tests {
             let new = build_mesh_gradient_points_uniform(mesh);
             let mut written = 0;
             let len = mesh.points().len();
-            new.write_changes(&old, old_len.max(len), |offset, data| {
+            new.write_changes(&old, old_len, len, |offset, data| {
                 let start = offset as usize;
                 bytes[start..start + data.len()].copy_from_slice(data);
                 written += data.len();
@@ -2345,7 +2309,9 @@ mod tests {
         assert_eq!(upload(&mesh), 64);
         mesh.points_mut()[1].color = Color::BLACK;
         assert_eq!(upload(&mesh), 64);
-        upload(&create_full_capacity_mesh());
+        let full = create_full_capacity_mesh();
+        upload(&full);
+        assert_eq!(upload(&full), 0);
     }
 
     #[test]
