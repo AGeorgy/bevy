@@ -42,9 +42,10 @@ use bevy_render::{GpuResourceAppExt, RenderStartup};
 use bevy_shader::{load_shader_library, Shader, ShaderDefVal};
 use bevy_sprite::BorderRect;
 use bevy_ui::{
-    BackgroundGradient, BorderGradient, ColorStop, ComputedStackIndex, ComputedUiRenderTargetInfo,
-    ConicGradient, Gradient, InterpolationColorSpace, LinearGradient, MeshGradient, RadialGradient,
-    ResolvedBorderRadius, Val, ValContext, MAX_MESH_GRADIENT_DIMENSION,
+    BackgroundGradient, BorderGradient, CalculatedClipRect, ColorStop, ComputedStackIndex,
+    ComputedUiRenderTargetInfo, ConicGradient, Gradient, InterpolationColorSpace, LinearGradient,
+    MeshGradient, RadialGradient, ResolvedBorderRadius, Val, ValContext,
+    MAX_MESH_GRADIENT_DIMENSION,
 };
 use bevy_utils::default;
 use bytemuck::{cast_slice, Pod, Zeroable};
@@ -520,6 +521,19 @@ pub struct ExtractedGradients {
     pub items: MainEntityHashMap<(Entity, EntityIndexMap<ExtractedGradient>)>,
 }
 
+impl ExtractedGradients {
+    // Fully clipped meshes stay cached even when omitted from the render phase.
+    fn mesh_ids(&self) -> impl Iterator<Item = MeshGradientId> + '_ {
+        self.items
+            .values()
+            .flat_map(|(_, gradients)| gradients.values())
+            .filter_map(|gradient| match &gradient.resolved_gradient {
+                ResolvedGradient::Mesh(mesh) => Some(mesh.id),
+                _ => None,
+            })
+    }
+}
+
 // Interpolate implicit stops (where position is `f32::NAN`)
 // If the first and last stops are implicit set them to the `min` and `max` values
 // so that we always have explicit start and end points to interpolate between.
@@ -925,9 +939,14 @@ pub fn queue_gradient(
             continue;
         };
         for (render_entity, gradient) in sub_gradients.iter() {
-            let mesh = match &gradient.resolved_gradient {
-                ResolvedGradient::Mesh(mesh) => Some(mesh.evaluation),
-                _ => None,
+            let (mesh, mesh_clipped) = match &gradient.resolved_gradient {
+                ResolvedGradient::Mesh(mesh) => {
+                    let Ok(rects) = mesh_clip_rects(gradient) else {
+                        continue;
+                    };
+                    (Some(mesh.evaluation), rects.is_some())
+                }
+                _ => (None, false),
             };
             let is_mesh = mesh.is_some();
             let pipeline = pipelines.specialize(
@@ -938,7 +957,7 @@ pub fn queue_gradient(
                     color_space: gradient.color_space,
                     mesh,
                     mesh_border: is_mesh && matches!(gradient.node_type, NodeType::Border(_)),
-                    mesh_clipped: is_mesh && gradient_has_clip_rects(gradient),
+                    mesh_clipped,
                     mesh_flipped: is_mesh
                         && gradient.transform.matrix2.determinant().is_sign_negative(),
                     target_format: *target_format,
@@ -1402,12 +1421,15 @@ enum MeshUniformError {
     Invalid,
 }
 
-fn gradient_has_clip_rects(gradient: &ExtractedGradient) -> bool {
-    gradient
-        .clip
-        .as_ref()
-        .and_then(CalculatedClip::rects)
-        .is_some_and(|rects| !rects.is_empty())
+// A fully clipped mesh stays extracted for cache retention but never enters the phase.
+fn mesh_clip_rects(
+    gradient: &ExtractedGradient,
+) -> Result<Option<&[CalculatedClipRect]>, MeshUniformError> {
+    match &gradient.clip {
+        Some(CalculatedClip::FullyClipped) => Err(MeshUniformError::FullyClipped),
+        Some(CalculatedClip::Rects(rects)) if !rects.is_empty() => Ok(Some(rects)),
+        _ => Ok(None),
+    }
 }
 
 fn build_mesh_gradient_points_uniform(mesh: &MeshGradient) -> MeshGradientPointsUniform {
@@ -1519,19 +1541,9 @@ fn unwrap_mesh_hues(colors: &mut [Vec4], width: usize, space: InterpolationColor
     }
 }
 
-fn build_mesh_gradient_style_uniform(
-    gradient: &ExtractedGradient,
-    mesh: &MeshGradient,
-) -> Result<(MeshGradientStyleUniform, Option<MeshGradientClipUniform>), MeshUniformError> {
-    let size = gradient.rect.size();
-    if !size.is_finite() || size.x <= 0.0 || size.y <= 0.0 || !gradient.transform.is_finite() {
-        return Err(MeshUniformError::Invalid);
-    }
-
-    let clip_rects = match gradient.clip.as_ref() {
-        Some(clip) => clip.rects().ok_or(MeshUniformError::FullyClipped)?,
-        None => &[],
-    };
+fn build_mesh_gradient_clip_uniform(
+    clip_rects: &[CalculatedClipRect],
+) -> Result<MeshGradientClipUniform, MeshUniformError> {
     if clip_rects.len() > MAX_MESH_GRADIENT_CLIPS {
         return Err(MeshUniformError::TooManyClips(clip_rects.len()));
     }
@@ -1547,25 +1559,37 @@ fn build_mesh_gradient_style_uniform(
         return Err(MeshUniformError::Invalid);
     }
 
-    let clip_uniform = (!clip_rects.is_empty()).then(|| {
-        let mut uniform_clip_rects = [Vec4::ZERO; MAX_MESH_GRADIENT_CLIPS];
-        let mut clip_transform_x = [Vec4::ZERO; MAX_MESH_GRADIENT_CLIPS];
-        let mut clip_transform_y = [Vec4::ZERO; MAX_MESH_GRADIENT_CLIPS];
-        for (index, clip) in clip_rects.iter().enumerate() {
-            // Visible axes use infinite bounds in layout. Keep the shader inputs finite.
-            uniform_clip_rects[index] =
-                Vec4::from((clip.rect.min, clip.rect.max)).clamp(Vec4::MIN, Vec4::MAX);
-            let transform = Mat3::from(clip.world_to_clip_local);
-            clip_transform_x[index] = transform.row(0).extend(0.0);
-            clip_transform_y[index] = transform.row(1).extend(0.0);
-        }
-        MeshGradientClipUniform {
-            metadata: UVec4::new(clip_rects.len() as u32, 0, 0, 0),
-            clip_rects: uniform_clip_rects,
-            clip_transform_x,
-            clip_transform_y,
-        }
-    });
+    let mut uniform_clip_rects = [Vec4::ZERO; MAX_MESH_GRADIENT_CLIPS];
+    let mut clip_transform_x = [Vec4::ZERO; MAX_MESH_GRADIENT_CLIPS];
+    let mut clip_transform_y = [Vec4::ZERO; MAX_MESH_GRADIENT_CLIPS];
+    for (index, clip) in clip_rects.iter().enumerate() {
+        // Visible axes use infinite bounds in layout. Keep the shader inputs finite.
+        uniform_clip_rects[index] =
+            Vec4::from((clip.rect.min, clip.rect.max)).clamp(Vec4::MIN, Vec4::MAX);
+        let transform = Mat3::from(clip.world_to_clip_local);
+        clip_transform_x[index] = transform.row(0).extend(0.0);
+        clip_transform_y[index] = transform.row(1).extend(0.0);
+    }
+    Ok(MeshGradientClipUniform {
+        metadata: UVec4::new(clip_rects.len() as u32, 0, 0, 0),
+        clip_rects: uniform_clip_rects,
+        clip_transform_x,
+        clip_transform_y,
+    })
+}
+
+fn build_mesh_gradient_style_uniform(
+    gradient: &ExtractedGradient,
+    mesh: &MeshGradient,
+) -> Result<(MeshGradientStyleUniform, Option<MeshGradientClipUniform>), MeshUniformError> {
+    let size = gradient.rect.size();
+    if !size.is_finite() || size.x <= 0.0 || size.y <= 0.0 || !gradient.transform.is_finite() {
+        return Err(MeshUniformError::Invalid);
+    }
+
+    let clip_uniform = mesh_clip_rects(gradient)?
+        .map(build_mesh_gradient_clip_uniform)
+        .transpose()?;
 
     let radius: [[f32; 4]; 2] = gradient.border_radius.into();
     let flags = match gradient.node_type {
@@ -1606,16 +1630,7 @@ fn prepare_mesh_gradients(
     mut prepared: Query<&mut MeshGradientGpu>,
 ) {
     active.clear();
-    active.extend(
-        extracted_gradients
-            .items
-            .values()
-            .flat_map(|(_, gradients)| gradients.values())
-            .filter_map(|gradient| match &gradient.resolved_gradient {
-                ResolvedGradient::Mesh(mesh) => Some(mesh.id),
-                _ => None,
-            }),
-    );
+    active.extend(extracted_gradients.mesh_ids());
 
     for phase in phases.values() {
         for (_, item) in &phase.items {
@@ -1629,13 +1644,6 @@ fn prepare_mesh_gradients(
             let ResolvedGradient::Mesh(mesh) = &gradient.resolved_gradient else {
                 continue;
             };
-            if gradient
-                .clip
-                .as_ref()
-                .is_some_and(CalculatedClip::is_fully_clipped)
-            {
-                continue;
-            }
             let surface = &surface_cache.entries[&mesh.id];
             let grid = surface.grid();
             let axes = compute_physical_axes(gradient.rect.size(), gradient.transform.matrix2);
@@ -1832,9 +1840,7 @@ mod tests {
     use bevy_color::{Color, ColorToComponents, Hsla, Hsva, Okhsla, Oklcha};
     use bevy_math::{Mat2, Vec4Swizzles};
     use bevy_shader::{ShaderCache, ShaderCacheSource};
-    use bevy_ui::{
-        CalculatedClipRect, InColorSpace, MeshGradientColorInterpolation, MeshGradientPoint,
-    };
+    use bevy_ui::{InColorSpace, MeshGradientColorInterpolation, MeshGradientPoint};
     use smallvec::SmallVec;
 
     #[test]
@@ -2110,19 +2116,49 @@ mod tests {
     }
 
     #[test]
-    fn empty_clipping_uses_the_unclipped_mesh_resources() {
+    fn mesh_clip_transitions_keep_the_surface_and_match_the_uniform() {
         let mesh = create_full_capacity_mesh();
-        for clip in [None, Some(CalculatedClip::Rects(SmallVec::new()))] {
-            let gradient = create_extracted_gradient(clip);
-            assert!(!gradient_has_clip_rects(&gradient));
-            let (_, clip_uniform) = build_mesh_gradient_style_uniform(&gradient, &mesh).unwrap();
-            assert!(clip_uniform.is_none());
+        let id = MeshGradientId {
+            main_entity: Entity::PLACEHOLDER.into(),
+            layer: 0,
+            border: false,
+        };
+        let mut cache = MeshGradientSurfaceCache::default();
+        cache.resolve(id, &mesh);
+        let bounds = Arc::clone(cache.entries[&id].bounds());
+        let rect = CalculatedClipRect {
+            rect: Rect::from_corners(Vec2::ZERO, Vec2::ONE),
+            world_to_clip_local: Affine2::IDENTITY,
+        };
+        let mut extracted = ExtractedGradients::default();
+        for (clip, expected) in [
+            (None, Some(false)),
+            (Some(CalculatedClip::default()), Some(false)),
+            (
+                Some(CalculatedClip::Rects(SmallVec::from_iter([rect]))),
+                Some(true),
+            ),
+            (Some(CalculatedClip::FullyClipped), None),
+            (None, Some(false)),
+        ] {
+            let mut gradient = create_extracted_gradient(clip);
+            gradient.resolved_gradient = ResolvedGradient::Mesh(cache.resolve(id, &mesh));
+            let queued = mesh_clip_rects(&gradient);
+            let prepared = build_mesh_gradient_style_uniform(&gradient, &mesh);
+            assert_eq!(queued.map(|rects| rects.is_some()).ok(), expected);
+            assert_eq!(
+                prepared.map(|(_, uniform)| uniform.is_some()).ok(),
+                expected
+            );
+            extracted
+                .items
+                .entry(id.main_entity)
+                .or_insert_with(|| (Entity::PLACEHOLDER, default()))
+                .1
+                .insert(Entity::PLACEHOLDER, gradient);
+            cache.retain(&extracted.mesh_ids().collect());
+            assert!(Arc::ptr_eq(cache.entries[&id].bounds(), &bounds));
         }
-        let fully_clipped = create_extracted_gradient(Some(CalculatedClip::FullyClipped));
-        assert!(matches!(
-            build_mesh_gradient_style_uniform(&fully_clipped, &mesh),
-            Err(MeshUniformError::FullyClipped)
-        ));
     }
 
     #[test]

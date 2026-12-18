@@ -415,9 +415,16 @@ fn edge_dashes(from: usize, to: usize) -> impl Iterator<Item = impl Scene> {
     })
 }
 
+fn point_handle_style(selected: bool) -> (Val, UiRect) {
+    if selected {
+        (px(22), UiRect::all(px(4)))
+    } else {
+        (px(17), UiRect::all(px(2)))
+    }
+}
+
 fn point_handle(index: usize, point: MeshGradientPoint, selected: bool) -> impl Scene {
-    let diameter = if selected { 22.0 } else { 17.0 };
-    let border = if selected { 4.0 } else { 2.0 };
+    let (diameter, border) = point_handle_style(selected);
     bsn! {
         ControlPoint(index)
         Pickable { should_block_lower: true, is_hoverable: true }
@@ -425,12 +432,12 @@ fn point_handle(index: usize, point: MeshGradientPoint, selected: bool) -> impl 
             position_type: PositionType::Absolute,
             left: percent(point.position.x * 100.0),
             top: percent(point.position.y * 100.0),
-            width: px(diameter),
-            height: px(diameter),
-            border: UiRect::all(px(border)),
+            width: diameter,
+            height: diameter,
+            border: border,
             border_radius: BorderRadius::MAX,
         }
-        UiTransform::from_translation(Val2::px(-diameter / 2.0, -diameter / 2.0))
+        UiTransform::from_translation(Val2::percent(-50, -50))
         BackgroundColor({point.color})
         BorderColor::all(Color::WHITE)
         BoxShadow::new(Color::BLACK.with_alpha(0.72), px(0), px(2), px(1), px(7))
@@ -863,17 +870,6 @@ fn update_responsive_layout(
     }
 }
 
-type ControlPointVisuals<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static ControlPoint,
-        &'static mut Node,
-        &'static mut UiTransform,
-        &'static mut BackgroundColor,
-    ),
->;
-
 fn sync_preview(mut gradients: Mut<Vec<Gradient>>, mesh: &MeshGradient, visible: bool) {
     if !visible {
         if !gradients.is_empty() {
@@ -896,7 +892,7 @@ fn sync_editor(
     mut commands: Commands,
     state: Res<EditorState>,
     mut previews: Query<(&PreviewKind, &mut BackgroundGradient, &mut BorderGradient)>,
-    mut points: ControlPointVisuals,
+    mut points: Query<(&ControlPoint, &mut Node, &mut BackgroundColor)>,
     canvas: Query<Ref<ComputedNode>, With<EditorCanvas>>,
     mut edges: Query<
         (&ControlEdge, &mut Node, &mut UiTransform),
@@ -933,10 +929,10 @@ fn sync_editor(
         );
     }
 
-    for (marker, mut node, transform, mut color) in &mut points {
+    for (marker, mut node, mut color) in &mut points {
         let point = &state.mesh.points()[marker.0];
         let selected = marker.0 == state.selected;
-        let diameter = if selected { 22.0 } else { 17.0 };
+        let (diameter, border) = point_handle_style(selected);
         node.reborrow()
             .map_unchanged(|node| &mut node.left)
             .set_if_neq(percent(point.position.x * 100.0));
@@ -945,22 +941,19 @@ fn sync_editor(
             .set_if_neq(percent(point.position.y * 100.0));
         node.reborrow()
             .map_unchanged(|node| &mut node.width)
-            .set_if_neq(px(diameter));
+            .set_if_neq(diameter);
         node.reborrow()
             .map_unchanged(|node| &mut node.height)
-            .set_if_neq(px(diameter));
+            .set_if_neq(diameter);
         node.reborrow()
             .map_unchanged(|node| &mut node.border)
-            .set_if_neq(UiRect::all(px(if selected { 4.0 } else { 2.0 })));
+            .set_if_neq(border);
         node.map_unchanged(|node| &mut node.display)
             .set_if_neq(if state.show_debug_ui {
                 Display::Flex
             } else {
                 Display::None
             });
-        transform
-            .map_unchanged(|transform| &mut transform.translation)
-            .set_if_neq(Val2::px(-diameter / 2.0, -diameter / 2.0));
         color.set_if_neq(BackgroundColor(point.color));
     }
 
@@ -1427,6 +1420,39 @@ mod tests {
         assert_eq!(changes.debug_transforms, 0);
         assert_eq!(changes.debug_colors, 0);
         assert_eq!(snapshot_debug_visuals(app.world_mut()), visuals);
+    }
+
+    #[test]
+    fn switching_selection_matches_fresh_handles_without_transform_writes() {
+        let mut app = scene_app();
+        app.insert_resource(EditorState::new())
+            .init_resource::<EditorSyncChanges>()
+            .add_systems(Update, (sync_editor, record_editor_sync_changes).chain());
+        let points = app.world().resource::<EditorState>().mesh.points().to_vec();
+        let spawn = |app: &mut App, index: usize, selected| {
+            app.world_mut()
+                .spawn_scene(point_handle(index, points[index], selected))
+                .unwrap()
+                .id()
+        };
+        let handles = [spawn(&mut app, 7, true), spawn(&mut app, 0, false)];
+        app.update();
+        app.world_mut().resource_mut::<EditorState>().selected = 0;
+        app.update();
+        let changes = app.world().resource::<EditorSyncChanges>();
+        assert_eq!(changes.debug_nodes, 2);
+        assert_eq!(changes.debug_transforms, 0);
+        let fresh = [spawn(&mut app, 7, false), spawn(&mut app, 0, true)];
+        for (updated, new) in handles.into_iter().zip(fresh) {
+            assert_eq!(
+                app.world().get::<Node>(updated).unwrap(),
+                app.world().get::<Node>(new).unwrap()
+            );
+            assert_eq!(
+                app.world().get::<UiTransform>(updated).unwrap().translation,
+                Val2::percent(-50, -50)
+            );
+        }
     }
 
     #[test]

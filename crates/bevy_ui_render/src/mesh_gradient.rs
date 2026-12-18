@@ -10,7 +10,7 @@
 //! refinement. Vertex color mode adds an exact bilinear color-error term, so it
 //! spends triangles only where the rasterizer would reveal a patch diagonal.
 
-use bevy_math::{DVec2, Mat2, Vec2};
+use bevy_math::{DVec2, Mat2, U8Vec2, Vec2};
 use bevy_mesh::Indices;
 use bevy_platform::sync::Arc;
 use bevy_ui::{InterpolationColorSpace, MeshGradient, MeshGradientColorInterpolation};
@@ -26,6 +26,7 @@ const COLOR_LIMIT: f64 = 0.032;
 const BASE_SUBDIVISIONS: usize = 2;
 const MAX_TRIANGLES: usize = 131_072;
 const MAX_SUBDIVISIONS: usize = 64;
+const _: () = assert!(MAX_SUBDIVISIONS <= u8::MAX as usize);
 const DEMOTION_FRAMES: u8 = 8;
 
 #[cfg(test)]
@@ -95,21 +96,21 @@ type IntervalPatch<const N: usize> = [IntervalPoint<N>; 16];
 pub(crate) struct TopologyKey {
     pub width: usize,
     pub height: usize,
-    /// U is stored in the low byte and V in the high byte.
-    factors: SmallVec<[u16; 16]>,
+    /// Subdivisions along the U and V axes of each patch.
+    factors: SmallVec<[U8Vec2; 16]>,
 }
 
 #[derive(Clone, Copy)]
 struct Refinement {
     index: usize,
-    factor: u16,
+    factor: U8Vec2,
 }
 
 impl TopologyKey {
     #[cfg(test)]
     fn new_uniform(width: usize, height: usize, subdivisions: usize) -> Self {
         let factors = core::iter::repeat_n(
-            Self::pack_subdivisions(subdivisions, subdivisions),
+            U8Vec2::splat(subdivisions as u8),
             (width - 1) * (height - 1),
         )
         .collect();
@@ -120,45 +121,32 @@ impl TopologyKey {
         }
     }
 
-    const fn pack_subdivisions(u: usize, v: usize) -> u16 {
-        u as u16 | ((v as u16) << 8)
-    }
-
     fn compute_patch_index(&self, column: usize, row: usize) -> usize {
         row * (self.width - 1) + column
     }
 
-    fn u_subdivisions(&self, column: usize, row: usize) -> usize {
-        (self.factors[self.compute_patch_index(column, row)] & 0xff) as usize
-    }
-
-    fn v_subdivisions(&self, column: usize, row: usize) -> usize {
-        (self.factors[self.compute_patch_index(column, row)] >> 8) as usize
+    fn subdivisions(&self, column: usize, row: usize) -> [usize; 2] {
+        self.factors[self.compute_patch_index(column, row)]
+            .to_array()
+            .map(usize::from)
     }
 
     fn has_same_dimensions(&self, other: &Self) -> bool {
         self.width == other.width && self.height == other.height
     }
 
-    fn try_double_u_subdivisions(&self, column: usize, row: usize) -> Option<Refinement> {
-        let subdivisions = self.u_subdivisions(column, row);
-        if subdivisions >= MAX_SUBDIVISIONS {
+    fn try_double_subdivisions(
+        &self,
+        column: usize,
+        row: usize,
+        axis: usize,
+    ) -> Option<Refinement> {
+        let index = self.compute_patch_index(column, row);
+        let mut factor = self.factors[index];
+        if usize::from(factor[axis]) >= MAX_SUBDIVISIONS {
             return None;
         }
-
-        let index = self.compute_patch_index(column, row);
-        let factor = Self::pack_subdivisions(subdivisions * 2, self.v_subdivisions(column, row));
-        Some(Refinement { index, factor })
-    }
-
-    fn try_double_v_subdivisions(&self, column: usize, row: usize) -> Option<Refinement> {
-        let subdivisions = self.v_subdivisions(column, row);
-        if subdivisions >= MAX_SUBDIVISIONS {
-            return None;
-        }
-
-        let index = self.compute_patch_index(column, row);
-        let factor = Self::pack_subdivisions(self.u_subdivisions(column, row), subdivisions * 2);
+        factor[axis] *= 2;
         Some(Refinement { index, factor })
     }
 
@@ -168,13 +156,13 @@ impl TopologyKey {
                 .factors
                 .iter()
                 .zip(&cap.factors)
-                .all(|(factor, cap)| (factor & 0xff) <= (cap & 0xff) && (factor >> 8) <= (cap >> 8))
+                .all(|(factor, cap)| factor.cmple(*cap).all())
     }
 
     pub fn find_maximum_subdivisions(&self) -> usize {
         self.factors
             .iter()
-            .flat_map(|factor| [factor & 0xff, factor >> 8])
+            .map(|factor| factor.max_element())
             .max()
             .unwrap_or(1) as usize
     }
@@ -182,7 +170,7 @@ impl TopologyKey {
     pub fn count_triangles(&self) -> usize {
         self.factors
             .iter()
-            .map(|factor| 2 * usize::from(factor & 0xff) * usize::from(factor >> 8))
+            .map(|factor| 2 * usize::from(factor.x) * usize::from(factor.y))
             .sum()
     }
 }
@@ -259,8 +247,8 @@ impl ParameterTopology {
             .factors
             .iter()
             .map(|&factor| {
-                let columns = usize::from(factor & 0xff);
-                let rows = usize::from(factor >> 8);
+                let columns = usize::from(factor.x);
+                let rows = usize::from(factor.y);
                 (columns + 1) * (rows + 1)
             })
             .sum();
@@ -274,8 +262,7 @@ impl ParameterTopology {
         };
         for row in 0..key.height - 1 {
             for column in 0..key.width - 1 {
-                let columns = key.u_subdivisions(column, row);
-                let rows = key.v_subdivisions(column, row);
+                let [columns, rows] = key.subdivisions(column, row);
                 let base = vertices.len() as u32;
                 for y in 0..=rows {
                     for x in 0..=columns {
@@ -284,21 +271,21 @@ impl ParameterTopology {
                         if y > 0 && y < rows {
                             if x == 0 && column > 0 {
                                 position_rows =
-                                    position_rows.min(key.v_subdivisions(column - 1, row));
+                                    position_rows.min(key.subdivisions(column - 1, row)[1]);
                             }
                             if x == columns && column + 1 < key.width - 1 {
                                 position_rows =
-                                    position_rows.min(key.v_subdivisions(column + 1, row));
+                                    position_rows.min(key.subdivisions(column + 1, row)[1]);
                             }
                         }
                         if x > 0 && x < columns {
                             if y == 0 && row > 0 {
                                 position_columns =
-                                    position_columns.min(key.u_subdivisions(column, row - 1));
+                                    position_columns.min(key.subdivisions(column, row - 1)[0]);
                             }
                             if y == rows && row + 1 < key.height - 1 {
                                 position_columns =
-                                    position_columns.min(key.u_subdivisions(column, row + 1));
+                                    position_columns.min(key.subdivisions(column, row + 1)[0]);
                             }
                         }
                         vertices.push(ParameterVertex::new(
@@ -393,13 +380,8 @@ impl QualityState {
             if !unchanged {
                 let mut raised = false;
                 for (factor, patch) in previous.factors.iter_mut().zip(&bounds.patches) {
-                    let u = usize::from(*factor & 0xff);
-                    let v = usize::from(*factor >> 8);
-                    if (u == 1 || v == 1) && !patch.can_use_single_cell() {
-                        *factor = TopologyKey::pack_subdivisions(
-                            u.max(BASE_SUBDIVISIONS),
-                            v.max(BASE_SUBDIVISIONS),
-                        );
+                    if factor.min_element() == 1 && !patch.can_use_single_cell() {
+                        *factor = (*factor).max(U8Vec2::splat(BASE_SUBDIVISIONS as u8));
                         raised = true;
                     }
                 }
@@ -902,11 +884,11 @@ impl ScreenPatchBounds {
         self.color_uv <= 1e-5 && self.base_error(1, 1).geometry <= 0.001
     }
 
-    fn minimum_factor(&self) -> u16 {
+    fn minimum_factor(&self) -> U8Vec2 {
         if self.can_use_single_cell() {
-            TopologyKey::pack_subdivisions(1, 1)
+            U8Vec2::ONE
         } else {
-            TopologyKey::pack_subdivisions(BASE_SUBDIVISIONS, BASE_SUBDIVISIONS)
+            U8Vec2::splat(BASE_SUBDIVISIONS as u8)
         }
     }
 
@@ -914,6 +896,8 @@ impl ScreenPatchBounds {
         (self.extent.x / columns as f64 - self.extent.y / rows as f64).abs()
     }
 
+    // Keep repeated error estimates in the subdivision loop for dense grids.
+    #[inline(always)]
     fn base_error(&self, columns: usize, rows: usize) -> ErrorBound {
         let columns = columns as f64;
         let rows = rows as f64;
@@ -952,10 +936,8 @@ impl ScreenBounds {
         row: usize,
         topology: &TopologyKey,
     ) -> ErrorBound {
-        self.patches[topology.compute_patch_index(column, row)].base_error(
-            topology.u_subdivisions(column, row),
-            topology.v_subdivisions(column, row),
-        )
+        let [u, v] = topology.subdivisions(column, row);
+        self.patches[topology.compute_patch_index(column, row)].base_error(u, v)
     }
 
     fn estimate_patch_error(
@@ -966,35 +948,34 @@ impl ScreenBounds {
     ) -> ErrorBound {
         let base = self.estimate_base_patch_error(column, row, topology);
         let mut snap = 0.0_f64;
-        let columns = topology.u_subdivisions(column, row);
-        let rows = topology.v_subdivisions(column, row);
-        if column > 0 && rows > topology.v_subdivisions(column - 1, row) {
+        let [columns, rows] = topology.subdivisions(column, row);
+        if column > 0 && rows > topology.subdivisions(column - 1, row)[1] {
             let neighbor = self.patches[row * (self.width - 1) + column - 1];
-            let subdivisions = topology.v_subdivisions(column - 1, row) as f64;
+            let subdivisions = topology.subdivisions(column - 1, row)[1] as f64;
             snap = snap.max(multiply_round_up(
                 neighbor.edge_vv[1],
                 0.125 / (subdivisions * subdivisions),
             ));
         }
-        if column + 1 < self.width - 1 && rows > topology.v_subdivisions(column + 1, row) {
+        if column + 1 < self.width - 1 && rows > topology.subdivisions(column + 1, row)[1] {
             let neighbor = self.patches[row * (self.width - 1) + column + 1];
-            let subdivisions = topology.v_subdivisions(column + 1, row) as f64;
+            let subdivisions = topology.subdivisions(column + 1, row)[1] as f64;
             snap = snap.max(multiply_round_up(
                 neighbor.edge_vv[0],
                 0.125 / (subdivisions * subdivisions),
             ));
         }
-        if row > 0 && columns > topology.u_subdivisions(column, row - 1) {
+        if row > 0 && columns > topology.subdivisions(column, row - 1)[0] {
             let neighbor = self.patches[(row - 1) * (self.width - 1) + column];
-            let subdivisions = topology.u_subdivisions(column, row - 1) as f64;
+            let subdivisions = topology.subdivisions(column, row - 1)[0] as f64;
             snap = snap.max(multiply_round_up(
                 neighbor.edge_uu[1],
                 0.125 / (subdivisions * subdivisions),
             ));
         }
-        if row + 1 < self.height - 1 && columns > topology.u_subdivisions(column, row + 1) {
+        if row + 1 < self.height - 1 && columns > topology.subdivisions(column, row + 1)[0] {
             let neighbor = self.patches[(row + 1) * (self.width - 1) + column];
-            let subdivisions = topology.u_subdivisions(column, row + 1) as f64;
+            let subdivisions = topology.subdivisions(column, row + 1)[0] as f64;
             snap = snap.max(multiply_round_up(
                 neighbor.edge_uu[0],
                 0.125 / (subdivisions * subdivisions),
@@ -1039,10 +1020,8 @@ impl ScreenBounds {
                 bound.color = bound.color.max(patch_error.color);
                 sum += severity;
                 let patch = self.patches[row * (self.width - 1) + column];
-                shape += patch.cell_shape_error(
-                    topology.u_subdivisions(column, row),
-                    topology.v_subdivisions(column, row),
-                );
+                let [u, v] = topology.subdivisions(column, row);
+                shape += patch.cell_shape_error(u, v);
             }
         }
         ErrorScore {
@@ -1142,25 +1121,24 @@ impl ScreenBounds {
         let mut candidates = SmallVec::<[Refinement; 6]>::new();
         candidates.extend(
             [
-                topology.try_double_u_subdivisions(column, row),
-                topology.try_double_v_subdivisions(column, row),
+                topology.try_double_subdivisions(column, row, 0),
+                topology.try_double_subdivisions(column, row, 1),
             ]
             .into_iter()
             .flatten(),
         );
-        let columns = topology.u_subdivisions(column, row);
-        let rows = topology.v_subdivisions(column, row);
-        if column > 0 && rows > topology.v_subdivisions(column - 1, row) {
-            candidates.extend(topology.try_double_v_subdivisions(column - 1, row));
+        let [columns, rows] = topology.subdivisions(column, row);
+        if column > 0 && rows > topology.subdivisions(column - 1, row)[1] {
+            candidates.extend(topology.try_double_subdivisions(column - 1, row, 1));
         }
-        if column + 1 < self.width - 1 && rows > topology.v_subdivisions(column + 1, row) {
-            candidates.extend(topology.try_double_v_subdivisions(column + 1, row));
+        if column + 1 < self.width - 1 && rows > topology.subdivisions(column + 1, row)[1] {
+            candidates.extend(topology.try_double_subdivisions(column + 1, row, 1));
         }
-        if row > 0 && columns > topology.u_subdivisions(column, row - 1) {
-            candidates.extend(topology.try_double_u_subdivisions(column, row - 1));
+        if row > 0 && columns > topology.subdivisions(column, row - 1)[0] {
+            candidates.extend(topology.try_double_subdivisions(column, row - 1, 0));
         }
-        if row + 1 < self.height - 1 && columns > topology.u_subdivisions(column, row + 1) {
-            candidates.extend(topology.try_double_u_subdivisions(column, row + 1));
+        if row + 1 < self.height - 1 && columns > topology.subdivisions(column, row + 1)[0] {
+            candidates.extend(topology.try_double_subdivisions(column, row + 1, 0));
         }
         self.find_best_refinement(topology, candidates, cap, Self::compute_error_score)
     }
@@ -1175,18 +1153,14 @@ impl ScreenBounds {
         cap: Option<&TopologyKey>,
     ) -> TopologyKey {
         const MAX_PATCHES: usize = (bevy_ui::MAX_MESH_GRADIENT_DIMENSION - 1).pow(2);
-        let mut factors = [0; MAX_PATCHES];
+        let mut factors = [U8Vec2::ZERO; MAX_PATCHES];
         let mut triangles = 0;
         for (index, patch) in self.patches.iter().enumerate() {
             let column = index % (self.width - 1);
             let row = index / (self.width - 1);
-            let mut u = topology.u_subdivisions(column, row);
-            let mut v = topology.v_subdivisions(column, row);
-            let (max_u, max_v) = cap.map_or((MAX_SUBDIVISIONS, MAX_SUBDIVISIONS), |limit| {
-                (
-                    limit.u_subdivisions(column, row),
-                    limit.v_subdivisions(column, row),
-                )
+            let [mut u, mut v] = topology.subdivisions(column, row);
+            let [max_u, max_v] = cap.map_or([MAX_SUBDIVISIONS; 2], |limit| {
+                limit.subdivisions(column, row)
             });
             while !patch.base_error(u, v).meets_tolerance(fraction) {
                 let score = |u, v| {
@@ -1210,7 +1184,7 @@ impl ScreenBounds {
             if triangles > MAX_TRIANGLES {
                 return self.refine_base_globally(topology, fraction, cap);
             }
-            factors[index] = TopologyKey::pack_subdivisions(u, v);
+            factors[index] = U8Vec2::new(u as u8, v as u8);
         }
         topology
             .factors
@@ -1231,8 +1205,8 @@ impl ScreenBounds {
             }
             let [column, row] = current.worst_patch;
             let candidates = [
-                topology.try_double_u_subdivisions(column, row),
-                topology.try_double_v_subdivisions(column, row),
+                topology.try_double_subdivisions(column, row, 0),
+                topology.try_double_subdivisions(column, row, 1),
             ]
             .into_iter()
             .flatten();
@@ -1734,8 +1708,8 @@ mod tests {
             ));
             let mut chosen_state = QualityState::default();
             let chosen = chosen_state.update(&vivid, create_screen_axes(512.0));
-            assert_eq!(chosen.key.u_subdivisions(0, 0), 4);
-            assert_eq!(chosen.key.v_subdivisions(0, 0), 4);
+            assert_eq!(chosen.key.subdivisions(0, 0)[0], 4);
+            assert_eq!(chosen.key.subdivisions(0, 0)[1], 4);
             assert!(chosen.error.color <= COLOR_LIMIT.next_up());
 
             let mut subpixel_state = QualityState::default();
@@ -2163,11 +2137,11 @@ mod tests {
         let mut cap = minimum.clone();
         // The first patch cannot reach half tolerance. The second can refine
         // along its vertical axis even when its horizontal axis is capped.
-        cap.factors[0] = TopologyKey::pack_subdivisions(4, 4);
-        cap.factors[1] = TopologyKey::pack_subdivisions(2, 32);
+        cap.factors[0] = U8Vec2::new(4, 4);
+        cap.factors[1] = U8Vec2::new(2, 32);
         let chosen = screen.refine_base(minimum, 0.5, Some(&cap));
-        assert_eq!(chosen.factors[0], TopologyKey::pack_subdivisions(4, 4));
-        assert_eq!(chosen.factors[1], TopologyKey::pack_subdivisions(2, 16));
+        assert_eq!(chosen.factors[0], U8Vec2::new(4, 4));
+        assert_eq!(chosen.factors[1], U8Vec2::new(2, 16));
     }
 
     #[test]
@@ -2348,6 +2322,25 @@ mod tests {
     }
 
     #[test]
+    fn asymmetric_patch_limits_preserve_axis_order() {
+        let mut cap = TopologyKey::new_uniform(2, 2, 1);
+        cap.factors[0] = U8Vec2::new(4, 32);
+        for (u, v, fits) in [(2, 32, true), (32, 2, false)] {
+            let mut key = cap.clone();
+            key.factors[0] = U8Vec2::new(u, v);
+            assert_eq!(key.fits_within(&cap), fits);
+            assert_eq!(key.count_triangles(), 128);
+            let topology = ParameterTopology::new(&key);
+            assert_eq!(topology.indices.len(), 384);
+            assert_eq!(topology.vertices.len(), 99);
+            assert_eq!(
+                topology.vertices[0].unpack().2,
+                [u32::from(u), u32::from(v)]
+            );
+        }
+    }
+
+    #[test]
     fn topology_packs_vertices_and_preserves_shared_edges() {
         assert_eq!(size_of::<ParameterVertex>(), 8);
         let key = TopologyKey::new_uniform(3, 3, 8);
@@ -2396,9 +2389,9 @@ mod tests {
         let mut selection_state = QualityState::default();
         let selection = selection_state.update(&bounds, create_screen_axes(1024.0));
 
-        assert_eq!(selection.key.u_subdivisions(0, 0), 8);
-        assert_eq!(selection.key.u_subdivisions(1, 0), 1);
-        assert_eq!(selection.key.v_subdivisions(0, 0), BASE_SUBDIVISIONS);
+        assert_eq!(selection.key.subdivisions(0, 0)[0], 8);
+        assert_eq!(selection.key.subdivisions(1, 0)[0], 1);
+        assert_eq!(selection.key.subdivisions(0, 0)[1], BASE_SUBDIVISIONS);
         assert_eq!(selection.key.count_triangles(), 34);
         assert_eq!(TopologyKey::new_uniform(3, 2, 8).count_triangles(), 256);
         assert!(selection.error.meets_tolerance(1.0));
@@ -2407,7 +2400,7 @@ mod tests {
     #[test]
     fn nonuniform_topology_snaps_fine_edges_to_coarse_chords() {
         let mut key = TopologyKey::new_uniform(3, 3, 1);
-        key.factors[0] = TopologyKey::pack_subdivisions(4, 4);
+        key.factors[0] = U8Vec2::new(4, 4);
         let topology = ParameterTopology::new(&key);
         // A snapped edge never evaluates beyond the final chord, even
         // when the coarse neighbor consists of a single cell.
@@ -2523,24 +2516,23 @@ mod tests {
         row: usize,
         topology: &TopologyKey,
     ) -> Point {
-        let columns = topology.u_subdivisions(column, row);
-        let rows = topology.v_subdivisions(column, row);
+        let [columns, rows] = topology.subdivisions(column, row);
         let mut position_columns = columns;
         let mut position_rows = rows;
         if uv.y > 0.0 && uv.y < 1.0 {
             if uv.x == 0.0 && column > 0 {
-                position_rows = position_rows.min(topology.v_subdivisions(column - 1, row));
+                position_rows = position_rows.min(topology.subdivisions(column - 1, row)[1]);
             }
             if uv.x == 1.0 && column + 1 < topology.width - 1 {
-                position_rows = position_rows.min(topology.v_subdivisions(column + 1, row));
+                position_rows = position_rows.min(topology.subdivisions(column + 1, row)[1]);
             }
         }
         if uv.x > 0.0 && uv.x < 1.0 {
             if uv.y == 0.0 && row > 0 {
-                position_columns = position_columns.min(topology.u_subdivisions(column, row - 1));
+                position_columns = position_columns.min(topology.subdivisions(column, row - 1)[0]);
             }
             if uv.y == 1.0 && row + 1 < topology.height - 1 {
-                position_columns = position_columns.min(topology.u_subdivisions(column, row + 1));
+                position_columns = position_columns.min(topology.subdivisions(column, row + 1)[0]);
             }
         }
         let (start, end, weight) = if position_columns < columns {
@@ -2577,8 +2569,7 @@ mod tests {
         for (patch_index, patch) in build_reference_patches(grid).into_iter().enumerate() {
             let column = patch_index % (grid.width() - 1);
             let row = patch_index / (grid.width() - 1);
-            let columns = topology.u_subdivisions(column, row);
-            let rows = topology.v_subdivisions(column, row);
+            let [columns, rows] = topology.subdivisions(column, row);
             let step = DVec2::new(1.0 / columns as f64, 1.0 / rows as f64);
             for y in 0..rows {
                 for x in 0..columns {
