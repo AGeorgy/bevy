@@ -59,6 +59,18 @@ struct Args {
 }
 
 impl Args {
+    fn color_space(&self) -> InterpolationColorSpace {
+        if self.srgb {
+            InterpolationColorSpace::Srgba
+        } else if self.hsl {
+            InterpolationColorSpace::Hsla
+        } else if self.mesh {
+            InterpolationColorSpace::LinearRgba
+        } else {
+            InterpolationColorSpace::Oklaba
+        }
+    }
+
     fn gradient_count(&self) -> usize {
         self.gradient_count
             .unwrap_or(if self.mesh { 100 } else { 900 })
@@ -90,16 +102,9 @@ fn main() -> AppExit {
 
     println!("Gradient stress test with {total_gradients} gradients");
     println!(
-        "Gradient mode: {}",
-        if args.mesh {
-            "4x4 mesh"
-        } else if args.srgb {
-            "sRGB"
-        } else if args.hsl {
-            "HSL"
-        } else {
-            "OkLab (default)"
-        }
+        "Gradient mode: {} {:?}",
+        if args.mesh { "4x4 mesh" } else { "linear" },
+        args.color_space()
     );
 
     let resolution = if args.mesh {
@@ -138,8 +143,10 @@ fn main() -> AppExit {
     .add_systems(Startup, setup)
     .add_systems(Update, animate_gradients);
     if benchmark {
-        app.add_plugins(RenderDiagnosticsPlugin)
-            .init_resource::<BenchmarkSamples>()
+        if !app.is_plugin_added::<RenderDiagnosticsPlugin>() {
+            app.add_plugins(RenderDiagnosticsPlugin);
+        }
+        app.init_resource::<BenchmarkSamples>()
             .add_systems(Last, collect_benchmark);
     }
     app.run()
@@ -156,6 +163,7 @@ fn setup(mut commands: Commands, args: Res<Args>) {
         (COLS, args.gradient_count().div_ceil(COLS))
     };
 
+    let color_space = args.color_space();
     // Create a grid of gradients
     commands
         .spawn(Node {
@@ -171,7 +179,7 @@ fn setup(mut commands: Commands, args: Res<Args>) {
                 if args.mesh {
                     parent.spawn(GradientNode { index: i }).apply_scene(bsn! {
                         Node { width: percent(100), height: percent(100) }
-                        BackgroundGradient::from(create_mesh_gradient(i))
+                        BackgroundGradient::from(create_mesh_gradient(i).in_color_space(color_space))
                     });
                     continue;
                 }
@@ -190,13 +198,7 @@ fn setup(mut commands: Commands, args: Res<Args>) {
                     ],
                 );
 
-                gradient.color_space = if args.srgb {
-                    InterpolationColorSpace::Srgba
-                } else if args.hsl {
-                    InterpolationColorSpace::Hsla
-                } else {
-                    InterpolationColorSpace::Oklaba
-                };
+                gradient.color_space = color_space;
 
                 parent.spawn((
                     Node {
@@ -358,8 +360,8 @@ fn collect_benchmark(
     let window = windows.single().ok();
     let size = nodes.iter().next().map_or(Vec2::ZERO, ComputedNode::size);
     println!(
-        "gradient stress benchmark: mode={} gradients={} node={}x{} physical={}x{} scale={:.2} frames={} total median={total_median:.3}ms p95={total_p95:.3}ms update CPU median={update_median:.3}ms p95={update_p95:.3}ms UI pass CPU median={ui_cpu_median:.3}ms p95={ui_cpu_p95:.3}ms UI pass GPU {gpu}",
-        if args.mesh { "mesh" } else { "linear" },
+        "gradient stress benchmark: mode={} space={:?} gradients={} node={}x{} physical={}x{} scale={:.2} frames={} total median={total_median:.3}ms p95={total_p95:.3}ms update CPU median={update_median:.3}ms p95={update_p95:.3}ms UI pass CPU median={ui_cpu_median:.3}ms p95={ui_cpu_p95:.3}ms UI pass GPU {gpu}",
+        if args.mesh { "mesh" } else { "linear" },args.color_space(),
         args.gradient_count(),
         size.x,
         size.y,
@@ -408,6 +410,19 @@ mod tests {
     use super::*;
     use bevy::diagnostic::{Diagnostic, DiagnosticMeasurement};
     use core::time::Duration;
+
+    #[test]
+    fn mesh_color_space_follows_the_command_line() {
+        for (flags, expected) in [
+            (&["--mesh"][..], InterpolationColorSpace::LinearRgba),
+            (&["--mesh", "--srgb"], InterpolationColorSpace::Srgba),
+            (&["--mesh", "--hsl"], InterpolationColorSpace::Hsla),
+            (&[], InterpolationColorSpace::Oklaba),
+        ] {
+            let args = Args::from_args(&["many_gradients"], flags).unwrap();
+            assert_eq!(args.color_space(), expected);
+        }
+    }
 
     #[test]
     fn mesh_grid_fits_large_runs_in_the_same_viewport() {
