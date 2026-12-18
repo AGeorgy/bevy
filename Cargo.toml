@@ -3628,6 +3628,7 @@ wasm = true
 [[example]]
 name = "many_gradients"
 path = "examples/stress_tests/many_gradients.rs"
+test = true
 doc-scrape-examples = true
 
 [package.metadata.example.many_gradients]
@@ -4253,6 +4254,7 @@ wasm = true
 [[example]]
 name = "gradients"
 path = "examples/ui/styling/gradients.rs"
+test = true
 doc-scrape-examples = true
 
 [package.metadata.example.gradients]
@@ -4264,6 +4266,7 @@ wasm = true
 [[example]]
 name = "mesh_gradient"
 path = "examples/ui/mesh_gradient.rs"
+test = true
 doc-scrape-examples = true
 
 [package.metadata.example.mesh_gradient]

@@ -675,24 +675,12 @@ impl VectorBounds {
         }
         maximum
     }
-
-    fn compute_transformed_extent(self, axes: [DVec2; 2]) -> DVec2 {
-        let mut minimum = DVec2::splat(f64::INFINITY);
-        let mut maximum = DVec2::splat(f64::NEG_INFINITY);
-        for x in [self.x.lo, self.x.hi] {
-            for y in [self.y.lo, self.y.hi] {
-                let point = axes[0] * x + axes[1] * y;
-                minimum = minimum.min(point);
-                maximum = maximum.max(point);
-            }
-        }
-        maximum - minimum
-    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
 struct PatchBounds {
-    position: VectorBounds,
+    // Maximum absolute X and Y derivatives along each parameter direction.
+    tangents: [DVec2; 2],
     uu: VectorBounds,
     uv: VectorBounds,
     vv: VectorBounds,
@@ -851,7 +839,7 @@ impl PatchBounds {
         row: usize,
     ) -> Self {
         let patch = &build_interval_patch(values, width, height, column, row);
-        let mut position = VectorBounds::new_empty();
+        let mut tangents = [DVec2::ZERO; 2];
         let mut uu = VectorBounds::new_empty();
         let mut uv = VectorBounds::new_empty();
         let mut vv = VectorBounds::new_empty();
@@ -897,12 +885,22 @@ impl PatchBounds {
             }
         }
 
-        // A later color edit can enable color refinement without moving any points.
-        for point in patch {
-            position.include(*point);
+        // A cubic Bézier derivative is a quadratic with controls 3(P[i+1]-P[i]).
+        // Keep both directions so rotating the node cannot swap the refinement axes.
+        for y in 0..4 {
+            for x in 0..3 {
+                for (axis, i, step) in [(0, y * 4 + x, 1), (1, x * 4 + y, 4)] {
+                    let delta = DVec2::from_array(core::array::from_fn(|c| {
+                        let a = patch[i][c];
+                        let b = patch[i + step][c];
+                        (b.hi - a.lo).max(a.hi - b.lo)
+                    }));
+                    tangents[axis] = tangents[axis].max(delta);
+                }
+            }
         }
         Self {
-            position,
+            tangents: tangents.map(|v| v * 3.),
             uu,
             uv,
             vv,
@@ -988,6 +986,8 @@ impl SurfaceBounds {
     }
 
     fn update_screen(&self, axes: [DVec2; 2], screen: &mut ScreenBounds, previous: Option<&Self>) {
+        // The triangle inequality bounds each projected tangent even with shear.
+        let axis_lengths = DVec2::new(axes[0].length(), axes[1].length());
         screen.width = self.width;
         screen.height = self.height;
         // Compare with the last projected surface, which can differ from the
@@ -1002,7 +1002,7 @@ impl SurfaceBounds {
             }
             *out = ScreenPatchBounds {
                 extent: if patch.color_uv > 0.0 {
-                    patch.position.compute_transformed_extent(axes)
+                    DVec2::from_array(patch.tangents.map(|tangent| tangent.dot(axis_lengths)))
                 } else {
                     DVec2::ZERO
                 },
@@ -1566,13 +1566,6 @@ mod tests {
 
     fn create_screen_axes(size: f64) -> [DVec2; 2] {
         [DVec2::X * size, DVec2::Y * size]
-    }
-
-    fn create_unit_position_bounds() -> VectorBounds {
-        VectorBounds {
-            x: Interval { lo: 0.0, hi: 1.0 },
-            y: Interval { lo: 0.0, hi: 1.0 },
-        }
     }
 
     type ShaderPoint = [f32; 6];
@@ -2206,7 +2199,7 @@ mod tests {
             width: 2,
             height: 2,
             patches: Box::new([PatchBounds {
-                position: create_unit_position_bounds(),
+                tangents: [DVec2::X, DVec2::Y],
                 uu: VectorBounds::from_exact_value(DVec2::new(8.0, 0.0)),
                 uv: VectorBounds::from_exact_value(DVec2::ZERO),
                 vv: VectorBounds::from_exact_value(DVec2::ZERO),
@@ -2524,7 +2517,7 @@ mod tests {
             height: 2,
             patches: Box::new([
                 PatchBounds {
-                    position: create_unit_position_bounds(),
+                    tangents: [DVec2::X, DVec2::Y],
                     uu: VectorBounds::from_exact_value(DVec2::new(1.0, 0.0)),
                     uv: VectorBounds::from_exact_value(DVec2::ZERO),
                     vv: VectorBounds::from_exact_value(DVec2::ZERO),
@@ -2533,7 +2526,7 @@ mod tests {
                     color_uv: 0.0,
                 },
                 PatchBounds {
-                    position: create_unit_position_bounds(),
+                    tangents: [DVec2::X, DVec2::Y],
                     uu: VectorBounds::from_exact_value(DVec2::ZERO),
                     uv: VectorBounds::from_exact_value(DVec2::ZERO),
                     vv: VectorBounds::from_exact_value(DVec2::ZERO),
@@ -2610,12 +2603,20 @@ mod tests {
             InterpolationColorSpace::LinearRgba,
             MeshGradientColorInterpolation::Vertex,
         ));
-        for (w, h) in [(202., 1.5), (1.5, 202.)] {
+        for (w, h) in [(202., 1.5), (1.5, 202.), (3.75, 1.5)] {
             let mut quality = QualityState::default();
             let selection = quality.update(&bounds, [DVec2::X * w, DVec2::Y * h]);
             let [u, v] = selection.key.subdivisions(0, 0);
-            assert!(0.5 / (u * v) as f64 <= COLOR_LIMIT);
+            assert!(
+                0.5 / (u * v) as f64 <= COLOR_LIMIT || (w / u as f64 <= 1. && h / v as f64 <= 1.)
+            );
             assert_eq!(u > v, w > h);
+            for axes in [[DVec2::Y * w, -DVec2::X * h], [-DVec2::X * w, DVec2::Y * h]] {
+                assert_eq!(
+                    QualityState::default().update(&bounds, axes).key,
+                    selection.key
+                );
+            }
         }
     }
 

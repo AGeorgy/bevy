@@ -40,12 +40,10 @@ use bevy_render::{
 };
 use bevy_render::{GpuResourceAppExt, RenderStartup};
 use bevy_shader::{load_shader_library, Shader, ShaderDefVal};
-use bevy_sprite::BorderRect;
 use bevy_ui::{
-    BackgroundGradient, BorderGradient, CalculatedClipRect, ColorStop, ComputedStackIndex,
-    ComputedUiRenderTargetInfo, ConicGradient, Gradient, InterpolationColorSpace, LinearGradient,
-    MeshGradient, RadialGradient, ResolvedBorderRadius, Val, ValContext,
-    MAX_MESH_GRADIENT_DIMENSION,
+    BackgroundGradient, BorderGradient, CalculatedClipRect, ColorStop, ComputedUiRenderTargetInfo,
+    ConicGradient, Gradient, InterpolationColorSpace, LinearGradient, MeshGradient, RadialGradient,
+    Val, ValContext, MAX_MESH_GRADIENT_DIMENSION,
 };
 use bevy_utils::default;
 use bytemuck::{cast_slice, Pod, Zeroable};
@@ -77,7 +75,7 @@ impl Plugin for GradientPlugin {
                     ExtractSchedule,
                     extract_gradients
                         .in_set(RenderUiSystems::ExtractGradient)
-                        .after(extract_uinode_background_colors),
+                        .after(extract_uinode_styles),
                 )
                 .add_systems(
                     Render,
@@ -362,7 +360,6 @@ pub enum ResolvedGradient {
     Linear { angle: f32 },
     Conic { center: Vec2, start: f32 },
     Radial { center: Vec2, size: Vec2 },
-    Mesh(ResolvedMeshGradient),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -372,7 +369,14 @@ pub struct MeshGradientId {
     border: bool,
 }
 
-pub struct ResolvedMeshGradient {
+enum ExtractedPaint {
+    Stops(Gradient),
+    Mesh(ResolvedMeshGradient),
+}
+
+struct ResolvedMeshGradient {
+    color_space: InterpolationColorSpace,
+    max_position: f32,
     id: MeshGradientId,
     evaluation: MeshColorEvaluation,
 }
@@ -383,16 +387,19 @@ pub(crate) struct MeshGradientSurfaceCache {
 }
 
 impl MeshGradientSurfaceCache {
-    fn resolve(&mut self, id: MeshGradientId, mesh: &MeshGradient) -> ResolvedMeshGradient {
+    fn resolve(&mut self, id: MeshGradientId, mesh: &MeshGradient) -> Option<ResolvedMeshGradient> {
+        let max_position = validate_mesh_points(mesh)?;
         let surface = self
             .entries
             .entry(id)
             .and_modify(|surface| surface.update(mesh))
             .or_insert_with(|| CachedSurface::new(mesh));
-        ResolvedMeshGradient {
+        Some(ResolvedMeshGradient {
             id,
+            max_position,
+            color_space: mesh.color_space(),
             evaluation: surface.evaluation(),
-        }
+        })
     }
 
     fn retain(&mut self, active: &HashSet<MeshGradientId>) {
@@ -419,12 +426,11 @@ fn read_color_components(color: bevy_color::Color) -> [f32; 4] {
     }
 }
 
-// Check only changed layers, before computing bounds or uploading uniforms.
+// A retained gradient can move or resize without any changes to its points.
 // Boundary extrapolation can amplify coordinates by 3 per axis, and the
 // absolute Catmull-Rom weights sum to less than 2 per axis. Reserve extra
 // room for snapping edges, centering the node and rounding.
-fn can_render_mesh(mesh: &MeshGradient, size: Vec2, transform: Affine2) -> bool {
-    use InterpolationColorSpace::*;
+fn can_render_mesh(max_position: f32, size: Vec2, transform: Affine2) -> bool {
     const LIMIT: f32 = f32::MAX / 128.;
     if !size.is_finite()
         || !transform.is_finite()
@@ -437,10 +443,14 @@ fn can_render_mesh(mesh: &MeshGradient, size: Vec2, transform: Affine2) -> bool 
         .max_element()
         .max(size.max_element() as f64)
         .max(1.);
-    let position_limit = (LIMIT as f64 / scale) as f32;
-    if position_limit < 1. {
-        return false;
-    }
+    f64::from(max_position.max(1.)) * scale <= f64::from(LIMIT)
+}
+
+// Validate colors once per edit. Only the position limit depends on layout.
+fn validate_mesh_points(mesh: &MeshGradient) -> Option<f32> {
+    use InterpolationColorSpace::*;
+    const LIMIT: f32 = f32::MAX / 128.;
+    let mut max_position = 0.0_f32;
     // Bound the inputs to the cubic Oklab and power-law sRGB conversions.
     // HSL and HSV multiply two channels before decoding sRGB. Hue is
     // reduced modulo one before interpolation.
@@ -453,21 +463,17 @@ fn can_render_mesh(mesh: &MeshGradient, size: Vec2, transform: Affine2) -> bool 
         Hsla | HslaLong | Hsva | HsvaLong => [f32::MAX, 1e6, 1e6],
         Okhsla | OkhslaLong => [f32::MAX, LIMIT, LIMIT],
     };
-    mesh.points().iter().all(|point| {
-        if !point
-            .position
-            .abs()
-            .cmple(Vec2::splat(position_limit))
-            .all()
-        {
-            return false;
+    for point in mesh.points() {
+        if !point.position.is_finite() {
+            return None;
         }
+        max_position = max_position.max(point.position.abs().max_element());
         // Conversion can hide non-finite inputs, such as a NaN hue at black.
         if !read_color_components(point.color)
             .into_iter()
             .all(f32::is_finite)
         {
-            return false;
+            return None;
         }
         let [a, b, c, alpha] = space.to_components(point.color);
         if !(a.abs() <= limits[0]
@@ -475,50 +481,37 @@ fn can_render_mesh(mesh: &MeshGradient, size: Vec2, transform: Affine2) -> bool 
             && c.abs() <= limits[2]
             && (0.0..=1.0).contains(&alpha))
         {
-            return false;
+            return None;
         }
         if matches!(space, Okhsla | OkhslaLong) {
             // The shader also samples a lightness/chroma fallback for saturated blues.
             let lab = bevy_color::Oklaba::from(point.color);
-            return [lab.lightness, lab.a, lab.b]
+            if ![lab.lightness, lab.a, lab.b]
                 .iter()
-                .all(|v| v.abs() <= 1e11 / 16.);
+                .all(|v| v.abs() <= 1e11 / 16.)
+            {
+                return None;
+            }
         }
-        true
-    })
-}
-
-impl ResolvedGradient {
-    fn is_mesh(&self) -> bool {
-        matches!(self, Self::Mesh(_))
     }
+    (max_position <= LIMIT).then_some(max_position)
 }
 
 pub struct ExtractedGradient {
-    pub stack_index: u32,
-    pub transform: Affine2,
-    pub rect: Rect,
-    pub clip: Option<CalculatedClip>,
-    pub stops: Vec<(LinearRgba, f32, f32)>,
+    paint: ExtractedPaint,
     pub node_type: NodeType,
-    /// Border radius of the UI node.
-    /// Ordering: top left, top right, bottom right, bottom left.
-    pub border_radius: ResolvedBorderRadius,
-    /// Border thickness of the UI node.
-    /// Ordering: left, top, right, bottom.
-    pub border: BorderRect,
-    pub resolved_gradient: ResolvedGradient,
-    pub color_space: InterpolationColorSpace,
+    pub target: ComputedUiRenderTargetInfo,
 }
 
 /// A render-world resource that stores all gradients in the scene.
 #[derive(Resource, Default)]
 pub struct ExtractedGradients {
-    /// The list of gradients grouped by their main-world entity, along with each group's target camera entity.
+    /// The list of gradients grouped by their main-world entity.
     ///
     /// This is a two-level data structure so that we can quickly remove all
     /// gradients associated with a main-world entity when it changes.
-    pub items: MainEntityHashMap<(Entity, EntityIndexMap<ExtractedGradient>)>,
+    pub items: MainEntityHashMap<EntityIndexMap<ExtractedGradient>>,
+    pub changed_this_frame: MainEntityHashSet,
 }
 
 impl ExtractedGradients {
@@ -526,9 +519,9 @@ impl ExtractedGradients {
     fn mesh_ids(&self) -> impl Iterator<Item = MeshGradientId> + '_ {
         self.items
             .values()
-            .flat_map(|(_, gradients)| gradients.values())
-            .filter_map(|gradient| match &gradient.resolved_gradient {
-                ResolvedGradient::Mesh(mesh) => Some(mesh.id),
+            .flat_map(|gradients| gradients.values())
+            .filter_map(|gradient| match &gradient.paint {
+                ExtractedPaint::Mesh(mesh) => Some(mesh.id),
                 _ => None,
             })
     }
@@ -618,276 +611,135 @@ pub fn extract_gradients(
     mut commands: Commands,
     mut extracted_gradients: ResMut<ExtractedGradients>,
     mut surface_cache: ResMut<MeshGradientSurfaceCache>,
-    gradients_query: Extract<
+    mut warned_invalid_mesh: Local<bool>,
+    changed_gradients_query: Extract<
         Query<
             (
                 Entity,
-                &ComputedNode,
-                &ComputedStackIndex,
-                &ComputedUiTargetCamera,
                 &ComputedUiRenderTargetInfo,
-                &UiGlobalTransform,
-                &InheritedVisibility,
-                Option<&CalculatedClip>,
                 AnyOf<(&BackgroundGradient, &BorderGradient)>,
             ),
             Or<(
-                Changed<ComputedNode>,
-                Changed<ComputedStackIndex>,
-                Changed<ComputedUiTargetCamera>,
                 Changed<ComputedUiRenderTargetInfo>,
-                Changed<UiGlobalTransform>,
-                Changed<InheritedVisibility>,
-                Changed<CalculatedClip>,
                 Changed<BackgroundGradient>,
                 Changed<BorderGradient>,
             )>,
         >,
     >,
-    unfilitered_gradients_query: Extract<
+    gradients_query: Extract<
         Query<(
             Entity,
-            &ComputedNode,
-            &ComputedStackIndex,
-            &ComputedUiTargetCamera,
             &ComputedUiRenderTargetInfo,
-            &UiGlobalTransform,
-            &InheritedVisibility,
-            Option<&CalculatedClip>,
             AnyOf<(&BackgroundGradient, &BorderGradient)>,
         )>,
     >,
     (
-        mut removed_computed_node_query,
-        mut removed_computed_stack_index_query,
-        mut removed_computed_ui_target_camera_query,
         mut removed_computed_ui_render_target_info_query,
-        mut removed_ui_global_transform_query,
-        mut removed_inherited_visibility_query,
-        mut removed_calculated_clip_query,
         mut removed_background_gradient_query,
         mut removed_border_gradient_query,
     ): (
-        Extract<RemovedComponents<ComputedNode>>,
-        Extract<RemovedComponents<ComputedStackIndex>>,
-        Extract<RemovedComponents<ComputedUiTargetCamera>>,
         Extract<RemovedComponents<ComputedUiRenderTargetInfo>>,
-        Extract<RemovedComponents<UiGlobalTransform>>,
-        Extract<RemovedComponents<InheritedVisibility>>,
-        Extract<RemovedComponents<CalculatedClip>>,
         Extract<RemovedComponents<BackgroundGradient>>,
         Extract<RemovedComponents<BorderGradient>>,
     ),
-    camera_map: Extract<UiCameraMap>,
-    mut nodes_processed_this_frame: Local<MainEntityHashSet>,
-    mut warned_invalid_mesh: Local<bool>,
+    mut removed_gradients: Local<MainEntityHashSet>,
 ) {
-    nodes_processed_this_frame.clear();
-    let mut camera_mapper = camera_map.get_mapper();
-    let mut sorted_stops = vec![];
-
-    for (
-        entity,
-        uinode,
-        stack_index,
-        camera,
-        target,
-        transform,
-        inherited_visibility,
-        clip,
-        (gradient, gradient_border),
-    ) in gradients_query.iter().chain(
-        removed_calculated_clip_query
+    extracted_gradients.changed_this_frame.clear();
+    removed_gradients.extend(
+        removed_computed_ui_render_target_info_query
             .read()
-            .filter_map(|entity| unfilitered_gradients_query.get(entity).ok()),
+            .chain(removed_background_gradient_query.read())
+            .chain(removed_border_gradient_query.read())
+            .map(MainEntity::from),
+    );
+
+    for (entity, target, (node_gradient, border_gradient)) in changed_gradients_query.iter().chain(
+        gradients_query
+            .iter_many(removed_gradients.iter().map(ContainsEntity::entity))
+            .flatten(),
     ) {
         let main_entity = MainEntity::from(entity);
 
-        // If there were any previous gradients for this entity, despawn them.
-        for (render_entity, _) in extracted_gradients
-            .items
-            .get_mut(&main_entity)
-            .iter_mut()
-            .flat_map(|(_, gradients)| gradients.drain(..))
-        {
-            commands.entity(render_entity).despawn();
-        }
-
-        let Some(stack_index) = stack_index.get() else {
+        if !extracted_gradients.changed_this_frame.insert(main_entity) {
             continue;
-        };
-
-        // Skip invisible images
-        if !inherited_visibility.get() {
+        }
+        if node_gradient.is_none() && border_gradient.is_none() {
+            if let Some(mut gradients) = extracted_gradients.items.remove(&main_entity) {
+                for (render_entity, _) in gradients.drain(..) {
+                    commands.entity(render_entity).despawn();
+                }
+            }
             continue;
         }
 
-        let Some(extracted_camera_entity) = camera_mapper.map(camera) else {
-            continue;
-        };
-        if let Some((camera_entity, _)) = extracted_gradients.items.get_mut(&main_entity) {
-            *camera_entity = extracted_camera_entity;
-        }
+        let gradients_map = extracted_gradients.items.entry(main_entity).or_default();
+        let mut gradient_count = 0;
 
-        let context = ValContext::new(
-            target.scale_factor(),
-            target.physical_size().as_vec2(),
-            uinode.em_size,
-            uinode.rem_size,
-        );
-        for (gradients, node_type, border_layer) in [
-            (gradient.map(|g| &g.0), NodeType::Rect, false),
-            (
-                gradient_border.map(|g| &g.0),
-                NodeType::Border(BORDER_ALL),
-                true,
-            ),
+        for (node_gradients, node_type) in [
+            (node_gradient.map(|g| &g.0), NodeType::Rect),
+            (border_gradient.map(|g| &g.0), NodeType::Border(BORDER_ALL)),
         ]
-        .into_iter()
-        .filter_map(|(g, n, border_layer)| g.map(|g| (g, n, border_layer)))
+        .iter()
+        .filter_map(|(gradients, node_type)| gradients.map(|gradients| (gradients, *node_type)))
         {
-            for (layer, gradient) in gradients.iter().enumerate() {
+            for (layer, gradient) in node_gradients.iter().enumerate() {
                 if gradient.is_empty() {
                     continue;
                 }
 
-                nodes_processed_this_frame.insert(main_entity);
-
-                let (stops, resolved_gradient) = if let Some(color) = gradient.get_single() {
-                    // With a single color stop there's no gradient, fill the node with the color
-                    let length = compute_gradient_line_length(0.0, uinode.size);
-                    let stops = compute_color_stops(
-                        &[
-                            ColorStop::new(color, Val::Percent(0.0)),
-                            ColorStop::new(color, Val::Percent(100.0)),
-                        ],
-                        &context,
-                        length,
-                        &mut sorted_stops,
-                    );
-                    (stops, ResolvedGradient::Linear { angle: 0.0 })
-                } else {
-                    match gradient {
-                        Gradient::Linear(LinearGradient { angle, stops, .. }) => {
-                            let length = compute_gradient_line_length(*angle, uinode.size);
-                            let stops =
-                                compute_color_stops(stops, &context, length, &mut sorted_stops);
-                            (stops, ResolvedGradient::Linear { angle: *angle })
-                        }
-                        Gradient::Radial(RadialGradient {
-                            position: center,
-                            shape,
-                            stops,
-                            ..
-                        }) => {
-                            let center = center.resolve(&context, uinode.size);
-                            let size = shape.resolve(&context, uinode.size, center);
-                            let stops =
-                                compute_color_stops(stops, &context, size.x, &mut sorted_stops);
-                            (stops, ResolvedGradient::Radial { center, size })
-                        }
-                        Gradient::Conic(ConicGradient {
-                            start,
-                            position: center,
-                            stops,
-                            ..
-                        }) => {
-                            let center = center.resolve(&context, uinode.size);
-
-                            // sort the explicit stops
-                            sorted_stops.extend(stops.iter().filter_map(|stop| {
-                                stop.angle.map(|angle| {
-                                    (stop.color.to_linear(), angle.clamp(0., TAU), stop.hint)
-                                })
-                            }));
-                            sorted_stops.sort_by_key(|(_, angle, _)| FloatOrd(*angle));
-                            let mut sorted_stops_drain = sorted_stops.drain(..);
-
-                            // fill the extracted stops buffer
-                            let mut stops: Vec<_> = stops
-                                .iter()
-                                .map(|stop| {
-                                    if stop.angle.is_none() {
-                                        (stop.color.to_linear(), f32::NAN, stop.hint)
-                                    } else {
-                                        sorted_stops_drain.next().unwrap()
-                                    }
-                                })
-                                .collect();
-                            interpolate_color_stops(&mut stops, 0., TAU);
-                            (
-                                stops,
-                                ResolvedGradient::Conic {
-                                    start: *start,
-                                    center,
-                                },
-                            )
-                        }
-                        Gradient::Mesh(mesh) => {
-                            if !can_render_mesh(mesh, uinode.size, transform.into()) {
-                                if !*warned_invalid_mesh {
-                                    warn!("Skipping mesh gradient with invalid numeric values on {main_entity:?}, layer {layer}. Further warnings are suppressed.");
-                                    *warned_invalid_mesh = true;
-                                }
-                                continue;
+                let paint = match gradient {
+                    Gradient::Mesh(mesh) => {
+                        let id = MeshGradientId {
+                            main_entity,
+                            layer: layer as u32,
+                            border: matches!(node_type, NodeType::Border(_)),
+                        };
+                        let Some(resolved) = surface_cache.resolve(id, mesh) else {
+                            if !*warned_invalid_mesh {
+                                warn!("Skipping invalid mesh gradient on {main_entity:?}, layer {layer}");
+                                *warned_invalid_mesh = true;
                             }
-                            let id = MeshGradientId {
-                                main_entity,
-                                layer: layer as u32,
-                                border: border_layer,
-                            };
-                            (
-                                Vec::new(),
-                                ResolvedGradient::Mesh(surface_cache.resolve(id, mesh)),
-                            )
-                        }
+                            continue;
+                        };
+                        ExtractedPaint::Mesh(resolved)
                     }
+                    _ => ExtractedPaint::Stops(gradient.clone()),
                 };
-                extracted_gradients
-                    .items
-                    .entry(main_entity)
-                    .or_insert_with(|| (extracted_camera_entity, Default::default()))
-                    .1
-                    .insert(
-                        commands.spawn_empty().id(),
-                        ExtractedGradient {
-                            stack_index,
-                            transform: transform.into(),
-                            stops,
-                            rect: Rect {
-                                min: Vec2::ZERO,
-                                max: uinode.size,
-                            },
-                            clip: clip.cloned(),
-                            node_type,
-                            border_radius: uinode.border_radius,
-                            border: uinode.border,
-                            resolved_gradient,
-                            color_space: gradient.get_color_space(),
-                        },
-                    );
+                let extracted_gradient = ExtractedGradient {
+                    paint,
+                    node_type,
+                    target: *target,
+                };
+
+                if let Some((render_entity, gradient)) = gradients_map.get_index_mut(gradient_count)
+                {
+                    if matches!(gradient.paint, ExtractedPaint::Mesh(_)) {
+                        commands.entity(*render_entity).remove::<MeshGradientGpu>();
+                    }
+                    *gradient = extracted_gradient;
+                } else {
+                    gradients_map.insert(commands.spawn_empty().id(), extracted_gradient);
+                }
+
+                gradient_count += 1;
             }
+        }
+
+        // Despawn the retained entries that no longer correspond to a gradient
+        for (render_entity, _) in gradients_map.drain(gradient_count..) {
+            commands.entity(render_entity).despawn();
+        }
+
+        if gradients_map.is_empty() {
+            extracted_gradients.items.remove(&main_entity);
         }
     }
 
-    // Only remove the render-world data if we didn't handle the node above.
-    // It's possible that a relevant component was removed and added in the same
-    // frame.
-    for main_entity in removed_computed_node_query
-        .read()
-        .chain(removed_computed_stack_index_query.read())
-        .chain(removed_computed_ui_target_camera_query.read())
-        .chain(removed_computed_ui_render_target_info_query.read())
-        .chain(removed_ui_global_transform_query.read())
-        .chain(removed_inherited_visibility_query.read())
-        .chain(removed_background_gradient_query.read())
-        .chain(removed_border_gradient_query.read())
-    {
-        let main_entity = MainEntity::from(main_entity);
-        if nodes_processed_this_frame.contains(&main_entity) {
+    for main_entity in removed_gradients.drain() {
+        if gradients_query.contains(main_entity.entity()) {
             continue;
         }
-        let Some((_, mut extracted_nodes)) = extracted_gradients.items.remove(&main_entity) else {
+        let Some(mut extracted_nodes) = extracted_gradients.items.remove(&main_entity) else {
             continue;
         };
         for (render_entity, _) in extracted_nodes.drain(..) {
@@ -901,7 +753,8 @@ pub fn extract_gradients(
     reason = "it's a system that needs a lot of them"
 )]
 pub fn queue_gradient(
-    extracted_gradients: ResMut<ExtractedGradients>,
+    extracted_gradients: Res<ExtractedGradients>,
+    extracted_layout: Res<ExtractedUiLayout>,
     gradients_pipeline: Res<GradientPipeline>,
     mut pipelines: ResMut<SpecializedRenderPipelines<GradientPipeline>>,
     mut transparent_render_phases: ResMut<ViewSortedRenderPhases<TransparentUi>>,
@@ -915,10 +768,17 @@ pub fn queue_gradient(
     let mut current_camera_entity = Entity::PLACEHOLDER;
     let mut current_phase = None;
 
-    for (main_entity, (extracted_camera_entity, sub_gradients)) in extracted_gradients.items.iter()
-    {
-        if current_camera_entity != *extracted_camera_entity {
-            current_phase = render_views.get(*extracted_camera_entity).ok().and_then(
+    for (main_entity, sub_gradients) in extracted_gradients.items.iter() {
+        let Some(layout) = extracted_layout.layout.get(main_entity) else {
+            continue;
+        };
+
+        if !layout.visible {
+            continue;
+        }
+
+        if current_camera_entity != layout.extracted_camera {
+            current_phase = render_views.get(layout.extracted_camera).ok().and_then(
                 |(default_camera_view, ui_anti_alias)| {
                     camera_views
                         .get(default_camera_view.0)
@@ -932,21 +792,26 @@ pub fn queue_gradient(
                         })
                 },
             );
-            current_camera_entity = *extracted_camera_entity;
+            current_camera_entity = layout.extracted_camera;
         }
 
         let Some((target_format, ui_anti_alias, transparent_phase)) = current_phase.as_mut() else {
             continue;
         };
         for (render_entity, gradient) in sub_gradients.iter() {
-            let (mesh, mesh_clipped) = match &gradient.resolved_gradient {
-                ResolvedGradient::Mesh(mesh) => {
-                    let Ok(rects) = mesh_clip_rects(gradient) else {
+            let (mesh, mesh_clipped, color_space) = match &gradient.paint {
+                ExtractedPaint::Mesh(mesh) => {
+                    let Ok(rects) = mesh_clip_rects(layout) else {
                         continue;
                     };
-                    (Some(mesh.evaluation), rects.is_some())
+                    if layout.uinode.is_empty()
+                        || !can_render_mesh(mesh.max_position, layout.uinode.size, layout.transform)
+                    {
+                        continue;
+                    }
+                    (Some(mesh.evaluation), rects.is_some(), mesh.color_space)
                 }
-                _ => (None, false),
+                ExtractedPaint::Stops(stops) => (None, false, stops.get_color_space()),
             };
             let is_mesh = mesh.is_some();
             let pipeline = pipelines.specialize(
@@ -954,12 +819,12 @@ pub fn queue_gradient(
                 &gradients_pipeline,
                 UiGradientPipelineKey {
                     anti_alias: matches!(ui_anti_alias, None | Some(UiAntiAlias::On)),
-                    color_space: gradient.color_space,
+                    color_space,
                     mesh,
                     mesh_border: is_mesh && matches!(gradient.node_type, NodeType::Border(_)),
                     mesh_clipped,
                     mesh_flipped: is_mesh
-                        && gradient.transform.matrix2.determinant().is_sign_negative(),
+                        && layout.transform.matrix2.determinant().is_sign_negative(),
                     target_format: *target_format,
                 }
                 .canonicalize(),
@@ -974,7 +839,7 @@ pub fn queue_gradient(
                 pipeline,
                 entity: (*render_entity, *main_entity),
                 sort_key: FloatOrd(
-                    gradient.stack_index as f32
+                    layout.stack_index as f32
                         + match gradient.node_type {
                             NodeType::Rect | NodeType::Inverted => stack_z_offsets::GRADIENT,
                             NodeType::Border(_) => stack_z_offsets::BORDER_GRADIENT,
@@ -1014,11 +879,16 @@ pub fn prepare_gradient(
     pipeline_cache: Res<PipelineCache>,
     mut ui_meta: ResMut<GradientMeta>,
     extracted_gradients: Res<ExtractedGradients>,
+    extracted_geometry: Res<ExtractedUiLayout>,
     view_uniforms: Res<ViewUniforms>,
     gradients_pipeline: Res<GradientPipeline>,
     mut phases: ResMut<ViewSortedRenderPhases<TransparentUi>>,
     mut previous_len: Local<usize>,
 ) {
+    if extracted_gradients.items.is_empty() || extracted_geometry.layout.is_empty() {
+        return;
+    }
+
     if let Some(view_binding) = view_uniforms.uniforms.binding() {
         let mut batches: Vec<(Entity, GradientBatch)> = Vec::with_capacity(*previous_len);
 
@@ -1033,6 +903,7 @@ pub fn prepare_gradient(
         // Buffer indexes
         let mut vertices_index = 0;
         let mut indices_index = 0;
+        let mut sorted_stops = vec![];
 
         for ui_phase in phases.values_mut() {
             for item_index in 0..ui_phase.items.len() {
@@ -1040,20 +911,117 @@ pub fn prepare_gradient(
                 if let Some(gradient) = extracted_gradients
                     .items
                     .get(&item.main_entity())
-                    .and_then(|(_, subgradients)| subgradients.get(&item.entity()))
+                    .and_then(|subgradients| subgradients.get(&item.entity()))
                 {
-                    *item.batch_range_mut() = item_index as u32..item_index as u32 + 1;
-                    if gradient.resolved_gradient.is_mesh() {
+                    let Some(geometry) = extracted_geometry.layout.get(&item.main_entity()) else {
+                        continue;
+                    };
+                    let uinode = &geometry.uinode;
+                    if uinode.is_empty() {
                         continue;
                     }
-                    let uinode_rect = gradient.rect;
+
+                    let ExtractedPaint::Stops(stops) = &gradient.paint else {
+                        *item.batch_range_mut() = item_index as u32..item_index as u32 + 1;
+                        continue;
+                    };
+                    let context = ValContext::new(
+                        gradient.target.scale_factor(),
+                        gradient.target.physical_size().as_vec2(),
+                        uinode.em_size,
+                        uinode.rem_size,
+                    );
+                    let color_space = stops.get_color_space();
+                    let (stops, resolved_gradient) = if let Some(color) = stops.get_single() {
+                        // With a single color stop there's no gradient, fill the node with the color
+                        let length = compute_gradient_line_length(0.0, uinode.size);
+                        (
+                            compute_color_stops(
+                                &[
+                                    ColorStop::new(color, Val::Percent(0.0)),
+                                    ColorStop::new(color, Val::Percent(100.0)),
+                                ],
+                                &context,
+                                length,
+                                &mut sorted_stops,
+                            ),
+                            ResolvedGradient::Linear { angle: 0.0 },
+                        )
+                    } else {
+                        match stops {
+                            Gradient::Mesh(_) => unreachable!(),
+                            Gradient::Linear(LinearGradient { angle, stops, .. }) => {
+                                let length = compute_gradient_line_length(*angle, uinode.size);
+                                (
+                                    compute_color_stops(stops, &context, length, &mut sorted_stops),
+                                    ResolvedGradient::Linear { angle: *angle },
+                                )
+                            }
+                            Gradient::Radial(RadialGradient {
+                                position: center,
+                                shape,
+                                stops,
+                                ..
+                            }) => {
+                                let center = center.resolve(&context, uinode.size);
+                                let size = shape.resolve(&context, uinode.size, center);
+                                (
+                                    compute_color_stops(stops, &context, size.x, &mut sorted_stops),
+                                    ResolvedGradient::Radial { center, size },
+                                )
+                            }
+                            Gradient::Conic(ConicGradient {
+                                start,
+                                position: center,
+                                stops,
+                                ..
+                            }) => {
+                                let center = center.resolve(&context, uinode.size);
+
+                                // sort the explicit stops
+                                sorted_stops.extend(stops.iter().filter_map(|stop| {
+                                    stop.angle.map(|angle| {
+                                        (stop.color.to_linear(), angle.clamp(0., TAU), stop.hint)
+                                    })
+                                }));
+                                sorted_stops.sort_by_key(|(_, angle, _)| FloatOrd(*angle));
+                                let mut sorted_stops_drain = sorted_stops.drain(..);
+
+                                // fill the extracted stops buffer
+                                let mut extracted_color_stops: Vec<_> = stops
+                                    .iter()
+                                    .map(|stop| {
+                                        if stop.angle.is_none() {
+                                            (stop.color.to_linear(), f32::NAN, stop.hint)
+                                        } else {
+                                            sorted_stops_drain.next().unwrap()
+                                        }
+                                    })
+                                    .collect();
+
+                                interpolate_color_stops(&mut extracted_color_stops, 0., TAU);
+                                (
+                                    extracted_color_stops,
+                                    ResolvedGradient::Conic {
+                                        start: *start,
+                                        center,
+                                    },
+                                )
+                            }
+                        }
+                    };
+
+                    let uinode_rect = Rect {
+                        min: Vec2::ZERO,
+                        max: uinode.size,
+                    };
 
                     let rect_size = uinode_rect.size();
 
                     // Specify the corners of the node
                     let corner_points = QUAD_VERTEX_POSITIONS.map(|pos| pos * rect_size);
                     let positions =
-                        corner_points.map(|pos| gradient.transform.transform_point2(pos));
+                        corner_points.map(|pos| geometry.transform.transform_point2(pos));
 
                     let uvs = { [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y] };
 
@@ -1063,7 +1031,7 @@ pub fn prepare_gradient(
                         0
                     };
 
-                    let (g_start, g_dir, g_flags) = match gradient.resolved_gradient {
+                    let (g_start, g_dir, g_flags) = match resolved_gradient {
                         ResolvedGradient::Linear { angle } => {
                             let corner_index = (angle - FRAC_PI_2).rem_euclid(TAU) / FRAC_PI_2;
                             (
@@ -1081,13 +1049,12 @@ pub fn prepare_gradient(
                             Vec2::splat(if size.y != 0. { size.x / size.y } else { 1. }).into(),
                             shader_flags::RADIAL,
                         ),
-                        ResolvedGradient::Mesh(_) => unreachable!(),
                     };
 
                     flags |= g_flags;
 
                     let vertices = clip_polygon(
-                        gradient.clip.as_ref(),
+                        geometry.clip.as_ref(),
                         &[
                             (positions[0], (uvs[0], corner_points[0])),
                             (positions[1], (uvs[1], corner_points[1])),
@@ -1101,14 +1068,14 @@ pub fn prepare_gradient(
                     }
                     let segment_index_count = 3 * (vertices.len() as u32 - 2);
 
-                    let range = 0..gradient.stops.len() - 1;
+                    let range = 0..stops.len() - 1;
                     let mut segment_count = 0;
 
                     for stop_index in range {
-                        let mut start_stop = gradient.stops[stop_index];
-                        let end_stop = gradient.stops[stop_index + 1];
+                        let mut start_stop = stops[stop_index];
+                        let end_stop = stops[stop_index + 1];
                         if start_stop.1 == end_stop.1 {
-                            if stop_index == gradient.stops.len() - 2 {
+                            if stop_index == stops.len() - 2 {
                                 if 0 < segment_count {
                                     start_stop.0 = LinearRgba::NONE;
                                 }
@@ -1116,13 +1083,13 @@ pub fn prepare_gradient(
                                 continue;
                             }
                         }
-                        let start_color = gradient.color_space.to_components(start_stop.0);
-                        let end_color = gradient.color_space.to_components(end_stop.0);
+                        let start_color = color_space.to_components(start_stop.0);
+                        let end_color = color_space.to_components(end_stop.0);
                         let mut stop_flags = flags;
                         if 0. < start_stop.1 && (stop_index == 0 || segment_count == 0) {
                             stop_flags |= shader_flags::FILL_START;
                         }
-                        if stop_index == gradient.stops.len() - 2 {
+                        if stop_index == stops.len() - 2 {
                             stop_flags |= shader_flags::FILL_END;
                         }
 
@@ -1131,12 +1098,12 @@ pub fn prepare_gradient(
                                 position: position.extend(0.).into(),
                                 uv: uv.into(),
                                 flags: stop_flags,
-                                radius: gradient.border_radius.into(),
+                                radius: uinode.border_radius.into(),
                                 border: [
-                                    gradient.border.min_inset.x,
-                                    gradient.border.min_inset.y,
-                                    gradient.border.max_inset.x,
-                                    gradient.border.max_inset.y,
+                                    uinode.border.min_inset.x,
+                                    uinode.border.min_inset.y,
+                                    uinode.border.max_inset.x,
+                                    uinode.border.max_inset.y,
                                 ],
                                 size: rect_size.xy().into(),
                                 g_start,
@@ -1160,6 +1127,7 @@ pub fn prepare_gradient(
                     }
 
                     if 0 < segment_count {
+                        *item.batch_range_mut() = item_index as u32..item_index as u32 + 1;
                         let vertices_count = segment_index_count * segment_count;
 
                         batches.push((
@@ -1423,9 +1391,9 @@ enum MeshUniformError {
 
 // A fully clipped mesh stays extracted for cache retention but never enters the phase.
 fn mesh_clip_rects(
-    gradient: &ExtractedGradient,
+    layout: &ExtractedUiNodeLayout,
 ) -> Result<Option<&[CalculatedClipRect]>, MeshUniformError> {
-    match &gradient.clip {
+    match &layout.clip {
         Some(CalculatedClip::FullyClipped) => Err(MeshUniformError::FullyClipped),
         Some(CalculatedClip::Rects(rects)) if !rects.is_empty() => Ok(Some(rects)),
         _ => Ok(None),
@@ -1579,30 +1547,34 @@ fn build_mesh_gradient_clip_uniform(
 }
 
 fn build_mesh_gradient_style_uniform(
-    gradient: &ExtractedGradient,
+    layout: &ExtractedUiNodeLayout,
+    node_type: NodeType,
     mesh: &MeshGradient,
 ) -> Result<(MeshGradientStyleUniform, Option<MeshGradientClipUniform>), MeshUniformError> {
-    let size = gradient.rect.size();
-    if !size.is_finite() || size.x <= 0.0 || size.y <= 0.0 || !gradient.transform.is_finite() {
+    let size = layout.uinode.size;
+    if !size.is_finite() || size.x <= 0.0 || size.y <= 0.0 || !layout.transform.is_finite() {
         return Err(MeshUniformError::Invalid);
     }
 
-    let clip_uniform = mesh_clip_rects(gradient)?
+    let clip_uniform = mesh_clip_rects(layout)?
         .map(build_mesh_gradient_clip_uniform)
         .transpose()?;
 
-    let radius: [[f32; 4]; 2] = gradient.border_radius.into();
-    let flags = match gradient.node_type {
+    let radius: [[f32; 4]; 2] = layout.uinode.border_radius.into();
+    let flags = match node_type {
         NodeType::Border(flags) => flags,
         NodeType::Rect | NodeType::Inverted => 0,
     };
-    let transform = Mat3::from(gradient.transform);
+    let transform = Mat3::from(layout.transform);
     let style = MeshGradientStyleUniform {
         transform_x: transform.row(0).extend(0.0),
         transform_y: transform.row(1).extend(0.0),
         radius_x: Vec4::from_array(radius[0]),
         radius_y: Vec4::from_array(radius[1]),
-        border: Vec4::from((gradient.border.min_inset, gradient.border.max_inset)),
+        border: Vec4::from((
+            layout.uinode.border.min_inset,
+            layout.uinode.border.max_inset,
+        )),
         size: size.extend(0.0).extend(0.0),
         metadata: UVec4::new(mesh.width() as u32, mesh.height() as u32, 0, flags),
     };
@@ -1620,6 +1592,7 @@ fn prepare_mesh_gradients(
     pipeline_cache: Res<PipelineCache>,
     gradients_pipeline: Res<GradientPipeline>,
     extracted_gradients: Res<ExtractedGradients>,
+    extracted_layout: Res<ExtractedUiLayout>,
     phases: Res<ViewSortedRenderPhases<TransparentUi>>,
     mut quality_states: Local<HashMap<MeshGradientId, QualityState>>,
     mut surface_cache: ResMut<MeshGradientSurfaceCache>,
@@ -1637,16 +1610,17 @@ fn prepare_mesh_gradients(
             let Some(gradient) = extracted_gradients
                 .items
                 .get(&item.main_entity())
-                .and_then(|(_, gradients)| gradients.get(&item.entity()))
+                .and_then(|gradients| gradients.get(&item.entity()))
             else {
                 continue;
             };
-            let ResolvedGradient::Mesh(mesh) = &gradient.resolved_gradient else {
+            let ExtractedPaint::Mesh(mesh) = &gradient.paint else {
                 continue;
             };
+            let geometry = &extracted_layout.layout[&item.main_entity()];
             let surface = &surface_cache.entries[&mesh.id];
             let grid = surface.grid();
-            let axes = compute_physical_axes(gradient.rect.size(), gradient.transform.matrix2);
+            let axes = compute_physical_axes(geometry.uinode.size, geometry.transform.matrix2);
             let selection = quality_states
                 .entry(mesh.id)
                 .or_default()
@@ -1661,7 +1635,9 @@ fn prepare_mesh_gradients(
                 );
             }
 
-            if let Ok(mut gpu) = prepared.get_mut(item.entity()) {
+            if !extracted_layout.changed.contains(&item.main_entity())
+                && let Ok(mut gpu) = prepared.get_mut(item.entity())
+            {
                 if gpu.topology.key != *selection.key {
                     gpu.topology = topology_cache.get(selection.key, &render_device);
                 }
@@ -1669,11 +1645,15 @@ fn prepare_mesh_gradients(
                 continue;
             }
 
-            let (style_value, clip_value) = match build_mesh_gradient_style_uniform(gradient, grid)
-            {
+            let (style_value, clip_value) = match build_mesh_gradient_style_uniform(
+                geometry,
+                gradient.node_type,
+                grid,
+            ) {
                 Ok(uniform) => uniform,
                 Err(MeshUniformError::FullyClipped) => continue,
                 Err(error) => {
+                    commands.entity(item.entity()).remove::<MeshGradientGpu>();
                     if invalid.insert(mesh.id) {
                         match error {
                             MeshUniformError::TooManyClips(count) => warn!(
@@ -1840,13 +1820,17 @@ mod tests {
     use bevy_color::{Color, ColorToComponents, Hsla, Hsva, Okhsla, Oklcha};
     use bevy_math::{Mat2, Vec4Swizzles};
     use bevy_shader::{ShaderCache, ShaderCacheSource};
-    use bevy_ui::{InColorSpace, MeshGradientColorInterpolation, MeshGradientPoint};
+    use bevy_sprite::BorderRect;
+    use bevy_ui::{ComputedNode, InColorSpace, MeshGradientColorInterpolation, MeshGradientPoint};
     use smallvec::SmallVec;
 
     #[test]
     fn mesh_rendering_skips_invalid_values_and_recovers_after_edits() {
         let mut mesh = MeshGradient::from_colors([[Color::WHITE; 2]; 2]);
-        let valid = |m: &MeshGradient| can_render_mesh(m, Vec2::splat(512.), Affine2::IDENTITY);
+        let valid = |m: &MeshGradient| {
+            validate_mesh_points(m)
+                .is_some_and(|max| can_render_mesh(max, Vec2::splat(512.), Affine2::IDENTITY))
+        };
         for x in [f32::NAN, f32::INFINITY, 1e36] {
             mesh.points_mut()[0].position.x = x;
             assert!(!valid(&mesh));
@@ -1863,7 +1847,7 @@ mod tests {
         mesh.points_mut()[0].color = Color::linear_rgba(8., 4., 2., 0.5);
         assert!(valid(&mesh));
         assert!(!can_render_mesh(
-            &mesh,
+            validate_mesh_points(&mesh).unwrap(),
             Vec2::splat(512.),
             Affine2::from_scale(Vec2::splat(1e36))
         ));
@@ -2071,18 +2055,18 @@ mod tests {
         };
         let mut mesh = create_full_capacity_mesh()
             .with_color_interpolation(MeshGradientColorInterpolation::Bicubic);
-        cache.resolve(id, &mesh);
+        cache.resolve(id, &mesh).unwrap();
         let bounds = Arc::clone(cache.entries[&id].bounds());
 
         mesh.points_mut()[0].color = Color::linear_rgba(0.5, 0.1, 0.2, 0.3);
-        cache.resolve(id, &mesh);
+        cache.resolve(id, &mesh).unwrap();
         let cached = cache.entries[&id].grid();
         let current = cache.entries[&id].bounds();
         assert_eq!(cached, &mesh);
         assert!(Arc::ptr_eq(current, &bounds));
 
         mesh.set_color_interpolation(MeshGradientColorInterpolation::Vertex);
-        cache.resolve(id, &mesh);
+        cache.resolve(id, &mesh).unwrap();
         assert!(!Arc::ptr_eq(cache.entries[&id].bounds(), &bounds));
     }
 
@@ -2100,18 +2084,17 @@ mod tests {
         assert_eq!(mirrored.front_face, FrontFace::Ccw);
     }
 
-    fn create_extracted_gradient(clip: Option<CalculatedClip>) -> ExtractedGradient {
-        ExtractedGradient {
+    fn create_layout(clip: Option<CalculatedClip>) -> ExtractedUiNodeLayout {
+        ExtractedUiNodeLayout {
+            extracted_camera: Entity::PLACEHOLDER,
             stack_index: 0,
             transform: Affine2::IDENTITY,
-            rect: Rect::from_corners(Vec2::ZERO, Vec2::new(320.0, 180.0)),
+            uinode: ComputedNode {
+                size: Vec2::new(320., 180.),
+                ..default()
+            },
             clip,
-            stops: Vec::new(),
-            node_type: NodeType::Rect,
-            border_radius: ResolvedBorderRadius::default(),
-            border: BorderRect::default(),
-            resolved_gradient: ResolvedGradient::Linear { angle: 0.0 },
-            color_space: InterpolationColorSpace::LinearRgba,
+            visible: true,
         }
     }
 
@@ -2124,7 +2107,7 @@ mod tests {
             border: false,
         };
         let mut cache = MeshGradientSurfaceCache::default();
-        cache.resolve(id, &mesh);
+        cache.resolve(id, &mesh).unwrap();
         let bounds = Arc::clone(cache.entries[&id].bounds());
         let rect = CalculatedClipRect {
             rect: Rect::from_corners(Vec2::ZERO, Vec2::ONE),
@@ -2141,21 +2124,22 @@ mod tests {
             (Some(CalculatedClip::FullyClipped), None),
             (None, Some(false)),
         ] {
-            let mut gradient = create_extracted_gradient(clip);
-            gradient.resolved_gradient = ResolvedGradient::Mesh(cache.resolve(id, &mesh));
+            let gradient = create_layout(clip);
             let queued = mesh_clip_rects(&gradient);
-            let prepared = build_mesh_gradient_style_uniform(&gradient, &mesh);
+            let prepared = build_mesh_gradient_style_uniform(&gradient, NodeType::Rect, &mesh);
             assert_eq!(queued.map(|rects| rects.is_some()).ok(), expected);
             assert_eq!(
                 prepared.map(|(_, uniform)| uniform.is_some()).ok(),
                 expected
             );
-            extracted
-                .items
-                .entry(id.main_entity)
-                .or_insert_with(|| (Entity::PLACEHOLDER, default()))
-                .1
-                .insert(Entity::PLACEHOLDER, gradient);
+            extracted.items.entry(id.main_entity).or_default().insert(
+                Entity::PLACEHOLDER,
+                ExtractedGradient {
+                    paint: ExtractedPaint::Mesh(cache.resolve(id, &mesh).unwrap()),
+                    node_type: NodeType::Rect,
+                    target: default(),
+                },
+            );
             cache.retain(&extracted.mesh_ids().collect());
             assert!(Arc::ptr_eq(cache.entries[&id].bounds(), &bounds));
         }
@@ -2358,7 +2342,7 @@ mod tests {
         let mesh = create_full_capacity_mesh();
         let points = build_mesh_gradient_points_uniform(&mesh);
         let (style, clip) =
-            build_mesh_gradient_style_uniform(&create_extracted_gradient(None), &mesh).unwrap();
+            build_mesh_gradient_style_uniform(&create_layout(None), NodeType::Rect, &mesh).unwrap();
         assert!(clip.is_none());
         assert_eq!(style.metadata, UVec4::new(16, 16, 0, 0));
         assert_eq!(
@@ -2581,10 +2565,9 @@ mod tests {
             let rect = node.resolve_clip_rect(overflow, default());
             let mut clip = CalculatedClip::default();
             clip.push_rect(rect, Affine2::IDENTITY);
-            let mut gradient = create_extracted_gradient(Some(clip));
+            let gradient = create_layout(Some(clip));
             for kind in [NodeType::Rect, NodeType::Border(BORDER_ALL)] {
-                gradient.node_type = kind;
-                let (_, clip) = build_mesh_gradient_style_uniform(&gradient, &mesh).unwrap();
+                let (_, clip) = build_mesh_gradient_style_uniform(&gradient, kind, &mesh).unwrap();
                 assert_eq!(clip.unwrap().clip_rects[0], expected);
             }
         }
@@ -2599,20 +2582,23 @@ mod tests {
                 Vec2::new(11.0, 13.0),
             ),
         };
-        let mut gradient =
-            create_extracted_gradient(Some(CalculatedClip::Rects(SmallVec::from_iter([
-                clip_rect,
-            ]))));
+        let mut gradient = create_layout(Some(CalculatedClip::Rects(SmallVec::from_iter([
+            clip_rect,
+        ]))));
         gradient.transform = Affine2::from_mat2_translation(
             Mat2::from_cols(Vec2::new(-2.0, 3.0), Vec2::new(5.0, 7.0)),
             Vec2::new(11.0, 13.0),
         );
-        gradient.border = BorderRect {
+        gradient.uinode.border = BorderRect {
             min_inset: Vec2::new(2.0, 3.0),
             max_inset: Vec2::new(5.0, 7.0),
         };
-        let (style, clip) =
-            build_mesh_gradient_style_uniform(&gradient, &create_full_capacity_mesh()).unwrap();
+        let (style, clip) = build_mesh_gradient_style_uniform(
+            &gradient,
+            NodeType::Rect,
+            &create_full_capacity_mesh(),
+        )
+        .unwrap();
         let clip = clip.unwrap();
 
         assert_eq!(style.metadata.z, 0);
@@ -2637,7 +2623,7 @@ mod tests {
             }));
         assert!(matches!(
             build_mesh_gradient_style_uniform(
-                &create_extracted_gradient(Some(CalculatedClip::Rects(clips))),
+                &create_layout(Some(CalculatedClip::Rects(clips))),NodeType::Rect,
                 &create_full_capacity_mesh(),
             ),
             Err(MeshUniformError::TooManyClips(count)) if count == MAX_MESH_GRADIENT_CLIPS + 1
