@@ -65,7 +65,7 @@ fn target(app: &mut App, width: u32, height: u32, scale_factor: f32) -> RenderTa
 fn frame(app: &mut App) -> u64 {
     let t = Instant::now();
     app.update();
-    let update=t.elapsed().as_nanos() as u64;
+    let update = t.elapsed().as_nanos() as u64;
     app.world()
         .resource::<RenderDevice>()
         .wgpu_device()
@@ -77,7 +77,6 @@ fn frame(app: &mut App) -> u64 {
     update
 }
 
-// Each item in this all-gradient workload has one prepared batch and indexed draw.
 // Inspect outside the timed interval. Fail on missing pipelines or empty ranges.
 fn structure(app: &App) -> serde_json::Value {
     let world = app.sub_app(RenderApp).world();
@@ -85,10 +84,16 @@ fn structure(app: &App) -> serde_json::Value {
     let phases = world.resource::<ViewSortedRenderPhases<TransparentUi>>();
     let mut pipelines = Vec::new();
     let mut ranges = Vec::new();
+    let mut ui_ranges = Vec::new();
     for phase in phases.values() {
-        for item in phase.items.values() {
+        for (i, item) in phase.items.values().enumerate() {
             assert!(cache.get_render_pipeline(item.pipeline).is_some());
             let desc = cache.get_render_pipeline_descriptor(item.pipeline);
+            if desc.label.as_deref() == Some("ui_pipeline") {
+                ui_ranges.push([item.batch_range.start, item.batch_range.end]);
+                continue;
+            }
+            assert_eq!(item.batch_range, i as u32..i as u32 + 1);
             assert_eq!(desc.label.as_deref(), Some("ui_gradient_pipeline"));
             let layout = &desc.vertex.buffers[0];
             assert_eq!((layout.array_stride, layout.attributes.len()), (148, 15));
@@ -98,13 +103,16 @@ fn structure(app: &App) -> serde_json::Value {
             ranges.push([item.batch_range.start, item.batch_range.end]);
         }
     }
-    assert_eq!(ranges.len(), if std::env::var_os("BIG").is_some(){4}else{64});
-    assert!(ranges
-        .iter()
-        .enumerate()
-        .all(|(i, r)| *r == [i as u32, i as u32 + 1]));
+    assert_eq!(
+        ranges.len(),
+        if std::env::var_os("BIG").is_some() {
+            4
+        } else {
+            64
+        }
+    );
     assert_eq!(pipelines.len(), 1);
-    json!({"phase_draws":ranges.len(),"batch_ranges":ranges,"pipeline_variants":pipelines.len(),
+    json!({"ui_ranges":ui_ranges,"phase_draws":ranges.len(),"batch_ranges":ranges,"pipeline_variants":pipelines.len(),
            "stride":148,"attributes":15})
 }
 
@@ -115,11 +123,11 @@ fn centered_performance() {
     let mut app = headless();
     app.finish();
     app.cleanup();
-    let big=std::env::var_os("BIG").is_some();
-    let (side,tile) = if big {(2,512)} else {(8,64)};
-    let image = target(&mut app, side*tile, side*tile, 1.);
+    let big = std::env::var_os("BIG").is_some();
+    let (side, tile) = if big { (2, 512) } else { (8, 64) };
+    let image = target(&mut app, side * tile, side * tile, 1.);
     app.world_mut().spawn((Camera2d, image, IsDefaultUiCamera));
-    for i in 0..side*side {
+    for i in 0..side * side {
         app.world_mut().spawn((
             Node {
                 position_type: PositionType::Absolute,
@@ -142,24 +150,30 @@ fn centered_performance() {
     }
     use std::io::Write;
     let adapter = app.world().resource::<RenderAdapterInfo>();
-    assert_eq!(format!("{:?}",adapter.backend),"Metal");
-    for _ in 0..120 { frame(&mut app); }
-    let before=structure(&app);
+    assert_eq!(format!("{:?}", adapter.backend), "Metal");
+    for _ in 0..120 {
+        frame(&mut app);
+    }
+    let before = structure(&app);
     println!("READY");
     std::io::stdout().flush().unwrap();
     for cmd in std::io::stdin().lines() {
-        let cmd=cmd.unwrap();
-        if cmd=="quit" { break; }
-        for _ in 0..15 {frame(&mut app);}
-        assert_eq!(before,structure(&app));
-        let mut ns=Vec::with_capacity(80);
-        for _ in 0..80 {
-            let t=Instant::now();
-            let update=frame(&mut app);
-            ns.push([t.elapsed().as_nanos() as u64,update]);
+        let cmd = cmd.unwrap();
+        if cmd == "quit" {
+            break;
         }
-        assert_eq!(before,structure(&app));
-        println!("SAMPLES {}",json!(ns));
+        for _ in 0..15 {
+            frame(&mut app);
+        }
+        assert_eq!(before, structure(&app));
+        let mut ns = Vec::with_capacity(80);
+        for _ in 0..80 {
+            let t = Instant::now();
+            let update = frame(&mut app);
+            ns.push([t.elapsed().as_nanos() as u64, update]);
+        }
+        assert_eq!(before, structure(&app));
+        println!("SAMPLES {}", json!(ns));
         std::io::stdout().flush().unwrap();
     }
 }

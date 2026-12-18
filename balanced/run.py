@@ -2,8 +2,8 @@ from pathlib import Path
 import itertools,random,subprocess as sp,statistics as st,os,csv,json,sys
 d=Path(__file__).parent.resolve()
 rng=random.Random(451)
-codes='ABCDST'
-orders=[''.join(codes[(j+k)%6] for j in (0,1,5,2,4,3)) for k in range(6)]*(2 if os.getenv('BIG') else 4)
+codes='ABST'
+orders=[''.join(codes[(j+k)%4] for j in (0,1,3,2)) for k in range(4)]*(3 if os.getenv('BIG') else 6)
 rng.shuffle(orders)
 ps={}
 def read(p,prefix):
@@ -12,7 +12,7 @@ def read(p,prefix):
   print(line.strip(),flush=True)
  raise RuntimeError(p.wait())
 try:
- for key,exe in [('A','main'),('C','old'),('S','compensated'),('B','main')]:
+ for key,exe in [('A','main'),('S','feature'),('B','main')]:
   p=sp.Popen([d/exe,'centered_performance','--exact','--ignored','--nocapture'],env=dict(os.environ,WGPU_BACKEND='metal'),text=True,stdin=sp.PIPE,stdout=sp.PIPE)
   ps[key]=p
   read(p,'READY')
@@ -23,9 +23,9 @@ try:
   for i,order in enumerate(orders):
    times={}
    for pos,key in enumerate(order):
-    worker={'D':'C','T':'S'}.get(key,key)
+    worker={'T':'S'}.get(key,key)
     p=ps[worker]
-    p.stdin.write(('D' if key in 'DT' else 'C')+'\n');p.stdin.flush()
+    p.stdin.write(('D' if key=='T' else 'C')+'\n');p.stdin.flush()
     ns=json.loads(read(p,'SAMPLES '));assert len(ns)==80
     for j,(t,u) in enumerate(ns):w.writerow([i+1,pos+1,key,worker,j+1,t,u,t-u])
     times[key]=round(st.median(x[0] for x in ns)/1e6,4)

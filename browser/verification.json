@@ -1,0 +1,34 @@
+{
+  "revision": "bc18e4fec62e6183f0bdc4a40489840784d9686f",
+  "base": "2dd36e64b87b39adcb0282fd1cac282c1588819d",
+  "macOS": "27.3",
+  "playwright": "1.62.1",
+  "rustc": "1.100.0",
+  "wasm-bindgen": "0.2.128",
+  "date": "2026-12-18",
+  "viewport": [
+    1280,
+    720
+  ],
+  "deviceScaleFactor": 1,
+  "webgl2": {
+    "result": "PASS",
+    "wasm_sha256": "5ff111d188006f471fb8fd30cc8e63afe31ba7e6a00fdd1893adc900cb05cdd6",
+    "png_sha256": {
+      "both.png": "d27007a558caed816a80710a9afd707702faf0e17fd801a1316cd32e2fb42feb",
+      "circle.png": "444f7df719a4243aa5405e8b119df1e27640d940ae032b8df16d5e3bc09c4d5f",
+      "initial.png": "a09959622cc667d0c62b260bfd2332f6d76f69191eb96299540fd641dc2843a6",
+      "reset.png": "a09959622cc667d0c62b260bfd2332f6d76f69191eb96299540fd641dc2843a6"
+    }
+  },
+  "webgpu": {
+    "result": "PASS",
+    "wasm_sha256": "4e69a8bb2418547b6409b5d351383f9e9dce5031bbcea2dc7a9c24886b634577",
+    "png_sha256": {
+      "both.png": "d27007a558caed816a80710a9afd707702faf0e17fd801a1316cd32e2fb42feb",
+      "circle.png": "444f7df719a4243aa5405e8b119df1e27640d940ae032b8df16d5e3bc09c4d5f",
+      "initial.png": "a09959622cc667d0c62b260bfd2332f6d76f69191eb96299540fd641dc2843a6",
+      "reset.png": "a09959622cc667d0c62b260bfd2332f6d76f69191eb96299540fd641dc2843a6"
+    }
+  }
+}

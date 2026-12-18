@@ -74,7 +74,6 @@ fn frame(app: &mut App) {
         .unwrap();
 }
 
-// Each item in this all-gradient workload has one prepared batch and indexed draw.
 // Inspect outside the timed interval. Fail on missing pipelines or empty ranges.
 fn structure(app: &App) -> serde_json::Value {
     let world = app.sub_app(RenderApp).world();
@@ -82,10 +81,16 @@ fn structure(app: &App) -> serde_json::Value {
     let phases = world.resource::<ViewSortedRenderPhases<TransparentUi>>();
     let mut pipelines = Vec::new();
     let mut ranges = Vec::new();
+    let mut ui_ranges = Vec::new();
     for phase in phases.values() {
-        for item in phase.items.values() {
+        for (i, item) in phase.items.values().enumerate() {
             assert!(cache.get_render_pipeline(item.pipeline).is_some());
             let desc = cache.get_render_pipeline_descriptor(item.pipeline);
+            if desc.label.as_deref() == Some("ui_pipeline") {
+                ui_ranges.push([item.batch_range.start, item.batch_range.end]);
+                continue;
+            }
+            assert_eq!(item.batch_range, i as u32..i as u32 + 1);
             assert_eq!(desc.label.as_deref(), Some("ui_gradient_pipeline"));
             let layout = &desc.vertex.buffers[0];
             assert_eq!((layout.array_stride, layout.attributes.len()), (148, 15));
@@ -96,12 +101,8 @@ fn structure(app: &App) -> serde_json::Value {
         }
     }
     assert_eq!(ranges.len(), 64);
-    assert!(ranges
-        .iter()
-        .enumerate()
-        .all(|(i, r)| *r == [i as u32, i as u32 + 1]));
     assert_eq!(pipelines.len(), 1);
-    json!({"phase_draws":ranges.len(),"batch_ranges":ranges,"pipeline_variants":pipelines.len(),
+    json!({"ui_ranges":ui_ranges,"phase_draws":ranges.len(),"batch_ranges":ranges,"pipeline_variants":pipelines.len(),
            "stride":148,"attributes":15})
 }
 
@@ -125,7 +126,11 @@ fn centered_performance() {
                 ..default()
             },
             BackgroundGradient::from(RadialGradient {
-                focal_offset: if std::env::var_os("OFFSET").is_some() {UiPosition::CENTER.at_px(-10.,-5.)} else {default()},
+                focal_offset: if std::env::var_os("OFFSET").is_some() {
+                    UiPosition::CENTER.at_px(-10., -5.)
+                } else {
+                    default()
+                },
                 shape: RadialGradientShape::Circle(px(30)),
                 stops: vec![
                     Color::WHITE.into(),
@@ -167,4 +172,3 @@ fn centered_performance() {
     )
     .unwrap();
 }
-

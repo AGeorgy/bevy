@@ -1,0 +1,13 @@
+{
+  "crates/bevy_ui/src/gradients.rs": "4cd930dd4d4e8c163a9a374e6273972f8c7ca0a5c51771333d530517666fce3e",
+  "crates/bevy_ui/src/ui_node.rs": "81af7d987886d4938159bfd87b94ced06f2cbc603f12ab5ea90d694483173b6b",
+  "crates/bevy_ui_render/src/box_shadow.rs": "3b368ae00df8bdaa396adaa151a678afa3393ae32e2fe929ea34a6ad4b3b7880",
+  "crates/bevy_ui_render/src/debug_overlay.rs": "9dc6c115d34e1940cb8beab18d44f2bf86831fdebe50809880d20e6ccbd417b6",
+  "crates/bevy_ui_render/src/gradient.rs": "3e968c1279fd318e2cbe3029fbce4448b62a02b9de2152cafd162f035567123a",
+  "crates/bevy_ui_render/src/gradient.wesl": "c867b50d18a924977bd136c30a0f075101fea88739593036be237c8ad7ee76f0",
+  "crates/bevy_ui_render/src/lib.rs": "48d7ea3d780c5cae89c3d2e39dcaecb5e3814037b6c172c68c6f8dc5ab3acaab",
+  "crates/bevy_ui_render/src/render_pass.rs": "14085d12342d9b742df84084f678a5a9228798815929737d75f8f1284f3138f3",
+  "crates/bevy_ui_render/src/text.rs": "13d7002eeb96d0ef4e5056bef832002fc211e635f7d99fef6c58db0f8fb835c4",
+  "crates/bevy_ui_render/src/ui_material_pipeline.rs": "26553e67936706d8534303bb05bbfcbeeb2b7b4a9cd1a0886a0728ec92d6edeb",
+  "crates/bevy_ui_render/src/ui_texture_slice_pipeline.rs": "4e3feec6eefcc66fa93c95fa90c748d0658569abdb585dcc4c5d18dc21081b0d"
+}
