@@ -6,6 +6,21 @@
 
 **Current status** — See [focal-only verification](#focal-point-only-scope). All 41 tasks are complete. See the [final checks](#final-checks) for the public example on both web backends and the scope of verification.
 
+## Rebase onto upstream `2dd36e64b`
+
+Upstream moved node geometry into `ExtractedUiLayout` in `37a48e309`.
+The original focal-offset patch conflicted in `gradient.rs`. Preparation now
+resolves the offset using the current layout. Extraction and queueing match
+upstream. The focal shader and regression tests are unchanged.
+
+On macOS debug, the [focused checks](quickstart.md#automated-checks) passed
+at feature revision `728649f7f` with the same submitted files as `bc18e4fec`.
+Nine renderer tests, four UI tests with serialization, two example tests and
+six serial Metal regressions passed. The latter include two resize cycles per
+shape and the hidden border edit. Changed Rust files passed rustfmt and the
+renderer library and tests passed Clippy with warnings denied. Web and
+performance results below apply to earlier revisions.
+
 ## Delivery record
 
 Task IDs preserve the original development sequence. The investigation tooling at `0f77240cc` is historical. The public example, [compatibility tests](../../crates/bevy_ui/src/gradients.rs) and [GPU tests](../../tests/radial_gradient.rs) are the supported entry points.
