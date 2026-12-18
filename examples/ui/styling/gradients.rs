@@ -59,7 +59,6 @@ fn setup(mut commands: Commands) {
     commands.spawn(Camera2d);
 
     let buttons_id = commands.spawn_scene(buttons_scene()).id();
-    let mesh_id = commands.spawn_scene(mesh_preview()).id();
 
     commands
         .spawn(Node {
@@ -216,7 +215,6 @@ fn setup(mut commands: Commands) {
                 });
             }
         })
-        .add_child(mesh_id)
         .add_child(buttons_id);
 }
 
@@ -224,15 +222,15 @@ fn mesh_preview() -> impl Scene {
     let mesh = create_compact_mesh_gradient();
     let caption = format!("Mesh: {:?}", mesh.color_space());
     bsn! {
-        Node { flex_direction: FlexDirection::Column, row_gap: px(5) }
+        Node { align_items: AlignItems::Center, column_gap: px(10) }
         Children [
             MeshColorSpaceLabel
             Text::new(caption)
             TextFont { font_size: px(16) }
             --
             Node {
-                width: px(150),
-                height: px(90),
+                width: px(104),
+                height: px(48),
                 border: UiRect::all(px(10)),
                 border_radius: BorderRadius::all(px(20)),
             }
@@ -274,6 +272,8 @@ fn buttons_scene() -> impl Scene {
             --
             NextButton
             @button_node_scene("Next")
+            --
+            @mesh_preview()
         ]
     }
 }

@@ -21,7 +21,9 @@ use bevy::{
         InterpolationColorSpace, MeshGradient, MeshGradientColorInterpolation, MeshGradientError,
         MeshGradientPoint, Pressed,
     },
-    ui_widgets::{Activate, Button, Slider, SliderRange, SliderThumb, SliderValue, ValueChange},
+    ui_widgets::{
+        Activate, Button, ScrollArea, Slider, SliderRange, SliderThumb, SliderValue, ValueChange,
+    },
     window::PrimaryWindow,
 };
 
@@ -291,7 +293,9 @@ fn rebuild_editor(
 fn editor_scene(state: &EditorState) -> impl Scene {
     bsn! {
         EditorRoot
+        ScrollArea
         Node {
+            overflow: Overflow::scroll(),
             width: percent(100),
             height: percent(100),
             flex_direction: FlexDirection::Column,
@@ -310,6 +314,7 @@ fn editor_scene(state: &EditorState) -> impl Scene {
             --
             PreviewRow
             Node {
+                flex_shrink: 0.0,
                 flex_grow: 1.0,
                 min_height: px(260),
                 width: percent(100),
@@ -867,6 +872,7 @@ fn update_responsive_layout(
         root.row_gap = px(if narrow { 8 } else { 14 });
     }
     for mut row in &mut rows {
+        row.min_height = px(if narrow { 440 } else { 260 });
         row.flex_direction = if narrow {
             FlexDirection::Column
         } else {

@@ -433,6 +433,10 @@ fn is_outside_clip(world_point: vec2<f32>) -> bool {
 
 @fragment
 fn fragment(in: MeshVertexOutput) -> @location(0) vec4<f32> {
+    // A mesh can extend past the node, unlike the quad used by other gradients.
+    if any(abs(in.local_point) > mesh.size.xy * 0.5) {
+        discard;
+    }
     let flags = mesh.metadata.w;
 @if(MESH_BORDER)
     let coverage = compute_uinode_border_coverage(
