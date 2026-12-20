@@ -1,14 +1,6 @@
-//! Internal adaptive mesh-gradient preparation. The renderer supplies physical
-//! screen axes from the already-physical node size and its transform.
-//!
-//! Geometry uses patch-local Hessian remainder bounds for linear triangular
-//! interpolation. Cartesian colors are evaluated at tessellation vertices;
-//! hue-based bilinear colors and bicubic colors are evaluated per fragment.
-//! Each patch has independent
-//! power-of-two factors; finer boundary vertices snap to the coarser edge
-//! approximation so neighboring patches remain crack-free without propagating
-//! refinement. Vertex color mode adds an exact bilinear color-error term, so it
-//! spends triangles only where the rasterizer would reveal a patch diagonal.
+//! Adaptive tessellation for UI mesh gradients. Each patch refines independently
+//! using screen-space curvature and, for vertex colors, bilinear interpolation error.
+//! Stitching shared edges prevents cracks across different subdivision levels.
 
 use bevy_math::{DVec2, Mat2, U8Vec2, Vec2};
 use bevy_mesh::Indices;
@@ -19,9 +11,7 @@ use smallvec::SmallVec;
 
 /// Maximum certified surface displacement in physical pixels.
 const GEOMETRY_LIMIT: f64 = 4.0;
-/// Maximum interpolation-space color error for the mobile-friendly vertex path.
-/// A roughly 1/32 step is small enough to hide triangle diagonals while
-/// avoiding the fragment cost of bicubic color evaluation.
+/// Maximum interpolation-space error for vertex colors, roughly 1/32.
 const COLOR_LIMIT: f64 = 0.032;
 const BASE_SUBDIVISIONS: usize = 2;
 const MAX_TRIANGLES: usize = 131_072;
@@ -34,8 +24,7 @@ type Point = [f64; 6];
 #[cfg(test)]
 type Patch = [Point; 16];
 
-/// `node_size` is already measured in physical pixels by UI layout.
-/// Translation does not affect interpolation error and is deliberately absent.
+/// UI layout already accounts for display scale. Translation preserves error.
 pub(crate) fn compute_physical_axes(node_size: Vec2, transform: Mat2) -> [DVec2; 2] {
     [
         transform.x_axis.as_dvec2() * node_size.x as f64,
@@ -106,7 +95,6 @@ struct Refinement {
     factor: U8Vec2,
 }
 
-// One side of a patch and the corresponding subdivision count on its neighbor.
 struct SharedEdge {
     neighbor: usize,
     // Axis along the edge (0 for U, 1 for V).
@@ -117,8 +105,7 @@ struct SharedEdge {
 }
 
 impl TopologyKey {
-    // Visit left, right, top, bottom in refinement tie-break order. Vertical
-    // edges share V subdivisions and horizontal edges share U subdivisions.
+    // Visit left, right, top, bottom to break refinement ties consistently.
     #[inline]
     fn for_each_neighbor(&self, column: usize, row: usize, mut visit: impl FnMut(SharedEdge)) {
         let stride = self.width - 1;
@@ -237,11 +224,8 @@ impl TopologyKey {
     }
 }
 
-/// Patch-local UVs stay dyadic, making adjacent patch edges exactly identical.
-///
-/// Every value fits in one byte: patch coordinates are at most 15, UV
-/// numerators and subdivision counts are at most 64. Packing reduces the
-/// parameter topology from four 32-bit two-component attributes to one.
+/// Power-of-two subdivisions keep shared UVs exact. Patch coordinates and
+/// subdivision counts fit in bytes, so each vertex needs only two u32s.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct ParameterVertex {
@@ -341,7 +325,6 @@ impl ParameterTopology {
                             position_subdivisions,
                         ));
                     };
-                    // Only the interior of a shared edge follows its coarser neighbor.
                     let [left, right] = if y == 0 || y == rows {
                         [rows; 2]
                     } else {
@@ -368,8 +351,7 @@ impl ParameterTopology {
                                  [u, v]: [usize; 2],
                                  reverse: bool,
                                  indices: &mut Indices| {
-                    // Walk the two outside edges in winding order. Keep the original
-                    // diagonal and split only the last triangle if both edges need it.
+                    // Preserve the diagonal when both outer edges need splits.
                     let mut last = a;
                     for i in 1..u {
                         let next = vertices.len() as u32;
@@ -464,8 +446,7 @@ pub(crate) struct QualitySelection<'a> {
     pub report_cap: bool,
 }
 
-// Only consecutive qualifying updates for the same topology count. Reuse
-// the estimate on unchanged inputs, even when the candidate did not qualify.
+// Only consecutive qualifying updates for the same topology count.
 struct PendingDemotion {
     topology: TopologyKey,
     error: ErrorBound,
@@ -544,8 +525,7 @@ impl QualityState {
             .as_mut()
             .filter(|key| key.width == bounds.width && key.height == bounds.height)
         {
-            // Restore the normal minimum immediately when an edit or resize
-            // makes a previously affine patch need interior samples.
+            // An edit can make a single cell insufficient before the next error check.
             if !unchanged {
                 let mut raised = false;
                 for (factor, patch) in previous.factors.iter_mut().zip(&bounds.patches) {
@@ -562,8 +542,7 @@ impl QualityState {
                 .cached_error
                 .unwrap_or_else(|| bounds.estimate_error_bound(previous));
             if !previous_error.meets_tolerance(1.0) {
-                // An unchanged capped selection has already exhausted its
-                // permitted refinements. Its diagnostic still advances below.
+                // Unchanged capped patches have exhausted their refinement options.
                 error = if unchanged {
                     previous_error
                 } else {
@@ -578,7 +557,6 @@ impl QualityState {
                         .zip(&bounds.patches)
                         .all(|(&factor, patch)| factor == patch.minimum_factor()))
             {
-                // No coarser candidate exists. Promotion above still checks every new input.
                 self.pending_demotion = None;
                 error = previous_error;
             } else {
@@ -719,7 +697,7 @@ struct ScreenBounds {
     patches: SmallVec<[ScreenPatchBounds; 9]>,
 }
 
-/// Rebuild on point changes only. Resizing only reevaluates the bounds.
+/// Resizing reuses these node-relative bounds.
 pub(crate) struct SurfaceBounds {
     width: usize,
     height: usize,
@@ -990,8 +968,7 @@ impl SurfaceBounds {
         let axis_lengths = DVec2::new(axes[0].length(), axes[1].length());
         screen.width = self.width;
         screen.height = self.height;
-        // Compare with the last projected surface, which can differ from the
-        // last extracted surface when a frame was clipped or skipped.
+        // Skipped frames can leave the last projected surface behind the extracted one.
         let previous = previous.filter(|old| old.width == self.width && old.height == self.height);
         screen
             .patches
@@ -1030,8 +1007,7 @@ impl SurfaceBounds {
 
 impl ScreenPatchBounds {
     fn can_use_single_cell(&self) -> bool {
-        // Only skip the interior samples for effectively affine geometry
-        // and color. The mixed color term is zero for fragment shading.
+        // Fragment shading has no vertex color error.
         self.color_uv <= 1e-5 && self.base_error(1, 1).geometry <= 0.001
     }
 
@@ -1174,7 +1150,6 @@ impl ScreenBounds {
         };
 
         // Doubling one axis adds at most 64² triangles and 64 edge splits.
-        // Only a tight triangle budget can strand factors on formerly busy patches.
         if error.meets_tolerance(1.0)
             || previous.count_triangles() + MAX_SUBDIVISIONS * (MAX_SUBDIVISIONS + 1)
                 <= MAX_TRIANGLES
@@ -1182,8 +1157,7 @@ impl ScreenBounds {
             return error;
         }
 
-        // A capped patch can dominate both scores. Break ties with the total
-        // error so other patches can recover subdivisions after an edit.
+        // Break ties by total error so one capped patch cannot mask improvements elsewhere.
         let minimum = self.minimum_topology();
         let fresh = self.refine(minimum, 1.0, None);
         let fresh_score = self.compute_error_score(&fresh);
@@ -1215,8 +1189,7 @@ impl ScreenBounds {
                 continue;
             }
 
-            // A capped patch still contributes to the reported error. It must
-            // not prevent other patches from using the remaining budget.
+            // If the worst patch is capped, other patches may still benefit.
             if topology.grid_triangles() + 2 > MAX_TRIANGLES {
                 return topology;
             }
@@ -1267,9 +1240,8 @@ impl ScreenBounds {
         self.find_best_refinement(topology, candidates, cap, Self::compute_error_score)
     }
 
-    // Before edge snapping, each patch's error depends only on its own factors.
-    // Stage the factors so the global pass can start from the original grid if
-    // a hard limit forces patches to compete for the triangle budget.
+    // Stage independent refinements so the global pass can restart from the
+    // original grid if the patches compete for the triangle budget.
     fn refine_base(
         &self,
         mut topology: TopologyKey,
@@ -1363,7 +1335,6 @@ impl ScreenBounds {
     ) -> Option<Refinement> {
         let mut best: Option<(Refinement, ErrorScore, usize)> = None;
         for candidate in candidates {
-            // Score each change against the same grid without copying all patch factors.
             let Refinement { index, factor } = candidate;
             // The input topology already fits the cap. Only this patch changed.
             if cap.is_some_and(|limit| !factor.cmple(limit.factors[index]).all()) {
@@ -1997,8 +1968,7 @@ mod tests {
         let minimum = TopologyKey::new_uniform(3, 3, 1);
         assert!(high.count_triangles() > minimum.count_triangles());
 
-        // Rebuilding bounds and resizing invalidate the numerical cache each
-        // frame, but the same safe candidate must retain its demotion delay.
+        // Resizing invalidates the estimate but preserves a matching candidate's streak.
         for frame in 1..DEMOTION_FRAMES {
             let bounds = create_surface_bounds(&flat);
             let axes = create_screen_axes(256.0 + f64::from(frame));
@@ -2103,8 +2073,7 @@ mod tests {
             let mut last = None;
             for frame in 0..frames {
                 let actual = cached.update(&bounds, axes);
-                // A new immutable input on each frame forces all numerical
-                // work, while preserving the same frame-history decisions.
+                // Force fresh bounds while preserving the refinement history.
                 let expected = rebuilt.update(&create_surface_bounds(mesh), axes);
                 assert_eq!(actual.key, expected.key, "frame {frame}");
                 assert_eq!(
@@ -2228,8 +2197,7 @@ mod tests {
                 .find_maximum_subdivisions(),
             4
         );
-        // Seven updates for a different eligible candidate (four subdivisions)
-        // must not count towards accepting the next candidate (eight).
+        // The next candidate must earn its own eight updates.
         for _ in 1..DEMOTION_FRAMES {
             assert_eq!(
                 state
@@ -2285,8 +2253,7 @@ mod tests {
         };
         let minimum = TopologyKey::new_uniform(3, 2, BASE_SUBDIVISIONS);
         let mut cap = minimum.clone();
-        // The first patch cannot reach half tolerance. The second can refine
-        // along its vertical axis even when its horizontal axis is capped.
+        // Only the second patch can still refine vertically.
         cap.factors[0] = U8Vec2::new(4, 4);
         cap.factors[1] = U8Vec2::new(2, 32);
         let chosen = screen.refine_base(minimum, 0.5, Some(&cap));
@@ -2296,8 +2263,7 @@ mod tests {
 
     #[test]
     fn budget_fallback_restarts_from_the_original_topology() {
-        // Sixteen fully refined patches fit exactly. A seventeenth requires
-        // the global pass to distribute the budget across the whole grid.
+        // The budget fits exactly sixteen fully refined patches.
         let mut screen = ScreenBounds {
             width: 6,
             height: 5,
@@ -2347,7 +2313,6 @@ mod tests {
 
     #[test]
     fn moving_contrast_reallocates_the_triangle_budget() {
-        // A permanently capped corner must not lock the budget on the old side.
         for capped in [false, true] {
             let mut mesh = create_test_mesh(6, 0.0, 0.0, InterpolationColorSpace::LinearRgba);
             let mut state = QualityState::default();
@@ -2549,8 +2514,7 @@ mod tests {
 
     #[test]
     fn snapping_error_and_refinement_follow_the_same_coarse_edge() {
-        // Center patch of a 3×3 patch grid. Each tuple identifies a neighbor,
-        // the axis along the shared edge and the side on the center patch.
+        // Neighbors of the center patch in a 3×3 grid.
         for (neighbor, axis, side) in [(3, 1, 0), (5, 1, 1), (1, 0, 0), (7, 0, 1)] {
             for (fine, coarse) in [(2u8, 1), (8, 2), (32, 4), (64, 1)] {
                 let mut key = TopologyKey::new_uniform(4, 4, usize::from(fine));
@@ -2563,7 +2527,6 @@ mod tests {
                     height: 4,
                     patches: core::iter::repeat_n(ScreenPatchBounds::default(), 9).collect(),
                 };
-                // Give only the neighbor's facing edge a non-zero curvature.
                 let adjacent = &mut bounds.patches[neighbor];
                 if axis == 0 {
                     adjacent.edge_uu[1 - side] = 8.;
@@ -2622,8 +2585,7 @@ mod tests {
 
     #[test]
     fn stitched_edges_have_identical_segments_on_both_sides() {
-        // A coarse center with finer neighbors exercises both split edges
-        // of each triangle, including the two edges meeting at a corner.
+        // Exercise both split edges of the coarse center patch's corner triangles.
         for (fine, coarse) in [(2, 1), (8, 2), (32, 4), (64, 1)] {
             let mut key = TopologyKey::new_uniform(4, 4, fine);
             key.factors[4] = U8Vec2::splat(coarse);
@@ -2660,8 +2622,6 @@ mod tests {
         let mut key = TopologyKey::new_uniform(3, 3, 1);
         key.factors[0] = U8Vec2::new(4, 4);
         let topology = ParameterTopology::new(&key);
-        // A snapped edge never evaluates beyond the final chord, even
-        // when the coarse neighbor consists of a single cell.
         for vertex in &topology.vertices {
             let (_, uv, subdivisions, snapped) = vertex.unpack();
             for axis in 0..2 {
@@ -2867,9 +2827,8 @@ mod tests {
 
     #[test]
     fn center_displacement_matches_independent_cardinal_basis() {
-        // A regular 3x3 grid with only its center displaced is the affine
-        // surface plus one separable cardinal basis function. These closed
-        // forms are independent of the interval/Bezier conversion above.
+        // A displaced center adds one separable cardinal basis function to the
+        // affine grid, giving a reference independent of Bézier conversion.
         fn center_influence(patch: usize, t: f64) -> f64 {
             if patch == 0 {
                 t + t * t - t * t * t
@@ -2908,7 +2867,6 @@ mod tests {
             .collect();
         let mut expected_key = None;
         for display_scale in [0.5, 1.0, 2.0] {
-            // UI layout applies display scale before populating ComputedNode.
             let logical_size = Vec2::splat(256.0 / display_scale);
             let physical_size = logical_size * display_scale;
             let axes = compute_physical_axes(physical_size, Mat2::IDENTITY);

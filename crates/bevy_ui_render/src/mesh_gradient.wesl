@@ -87,15 +87,13 @@ fn sample_control_position(x: i32, y: i32) -> vec2<f32> {
     return sample_position_in_row(x, u32(y));
 }
 
-// Control hues are lifted onto a consistent, unwrapped field before upload.
-// Interpolate that field normally and wrap once at the final RGB conversion.
+// The CPU unwraps hues. Wrap only after interpolation.
 @if(HUE_COLOR)
 fn wrap_mesh_hue(color: vec4<f32>) -> vec4<f32> {
 @if(IN_OKLCH || IN_OKLCH_LONG)
     return vec4(color.xy, fract(color.z), color.a);
 @elif(IN_OKHSL || IN_OKHSL_LONG)
-    // Cubic saturation can overshoot. The shared OKHSL gamut conversion is
-    // defined on 0..1 and has rational poles beyond that domain.
+    // Cubic overshoot can reach poles outside the OKHSL saturation range.
     return vec4(fract(color.x), clamp(color.y, 0.0, 1.0), color.zw);
 @else
     return vec4(fract(color.x), color.yzw);
@@ -164,8 +162,7 @@ fn blend_okhsl_blue_cusp(
     color: vec4<f32>,
     rgb: vec3<f32>
 ) -> vec3<f32> {
-    // OKHSL's gamut intersection switches roots at saturated blue. The local
-    // Oklab surface keeps the colored points exact and bridges that narrow cusp.
+    // Blend toward Oklab where the OKHSL gamut intersection switches roots near blue.
     let distance = abs(fract(color.x - 264.052 / 360.0 + 0.5) - 0.5);
     if distance >= 0.01 {
         return rgb;
@@ -209,8 +206,7 @@ fn sample_control_lightness_chroma(x: i32, y: i32) -> vec2<f32> {
     return sample_fallback_lightness_chroma_row(x, u32(y));
 }
 
-// Each column holds one RGBA sample. The two middle samples are always
-// inside the patch. Clamp the outer loads even when select extrapolates.
+// Clamp outer loads because select evaluates both branches.
 @if(BICUBIC_COLOR)
 fn load_color_row(x: u32, y: u32) -> mat4x4<f32> {
     let width = mesh.metadata.x;
@@ -301,9 +297,7 @@ fn evaluate_surface_position(patch_index: vec2<u32>, uv: vec2<f32>) -> vec2<f32>
     return evaluate_cubic_vec2(row0, row1, row2, row3, v_weights);
 }
 
-// A finer edge is evaluated on the coarser neighbor's piecewise-linear chord.
-// Its unchanged UV still drives fragment color, so both sides interpolate the
-// same parameters and colors along the shared geometric edge.
+// Snap positions to the coarse chord while preserving UVs for color interpolation.
 fn evaluate_snapped_surface_position(
     patch_index: vec2<u32>,
     uv: vec2<f32>,
@@ -433,7 +427,7 @@ fn is_outside_clip(world_point: vec2<f32>) -> bool {
 
 @fragment
 fn fragment(in: MeshVertexOutput) -> @location(0) vec4<f32> {
-    // A mesh can extend past the node, unlike the quad used by other gradients.
+    // Control points can extend beyond the node.
     if any(abs(in.local_point) > mesh.size.xy * 0.5) {
         discard;
     }

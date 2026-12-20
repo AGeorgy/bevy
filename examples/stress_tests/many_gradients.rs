@@ -77,8 +77,7 @@ impl Args {
     }
 }
 
-// Keep the original 256 px cells through 100 meshes. Larger runs share
-// that viewport, with at least one physical pixel per cell on each axis.
+// Larger runs shrink cells to fit the same viewport, down to one pixel per axis.
 fn mesh_grid(count: usize) -> Option<(usize, usize)> {
     if !(1..=MESH_VIEWPORT * MESH_VIEWPORT).contains(&count) {
         return None;

@@ -193,8 +193,7 @@ pub struct UiGradientPipelineKey {
 impl UiGradientPipelineKey {
     fn canonicalize(mut self) -> Self {
         if self.mesh.is_some() {
-            // Mesh hue paths are selected when uploading the control grid.
-            // Their GPU conversion and interpolation code is identical.
+            // Hue paths share a pipeline because the CPU unwraps hues before upload.
             self.color_space = match self.color_space {
                 InterpolationColorSpace::OklchaLong => InterpolationColorSpace::Oklcha,
                 InterpolationColorSpace::HslaLong => InterpolationColorSpace::Hsla,
@@ -209,9 +208,7 @@ impl UiGradientPipelineKey {
 
 fn build_mesh_gradient_primitive_state(is_mesh: bool, flipped: bool) -> PrimitiveState {
     PrimitiveState {
-        // Parameter triangles are clockwise after the UI coordinate system's
-        // downward Y axis is projected to the render target. A mirrored node
-        // reverses that winding without changing which surface side is valid.
+        // Mirroring reverses the clockwise winding of UI triangles.
         front_face: if flipped {
             FrontFace::Ccw
         } else {
@@ -426,10 +423,8 @@ fn read_color_components(color: bevy_color::Color) -> [f32; 4] {
     }
 }
 
-// A retained gradient can move or resize without any changes to its points.
-// Boundary extrapolation can amplify coordinates by 3 per axis, and the
-// absolute Catmull-Rom weights sum to less than 2 per axis. Reserve extra
-// room for snapping edges, centering the node and rounding.
+// Allow for 3× extrapolation and <2× Catmull-Rom weights per axis,
+// plus edge snapping, centering and rounding.
 fn can_render_mesh(max_position: f32, size: Vec2, transform: Affine2) -> bool {
     const LIMIT: f32 = f32::MAX / 128.;
     if !size.is_finite()
@@ -446,14 +441,13 @@ fn can_render_mesh(max_position: f32, size: Vec2, transform: Affine2) -> bool {
     f64::from(max_position.max(1.)) * scale <= f64::from(LIMIT)
 }
 
-// Validate colors once per edit. Only the position limit depends on layout.
+// Only the position limit needs rechecking when layout changes.
 fn validate_mesh_points(mesh: &MeshGradient) -> Option<f32> {
     use InterpolationColorSpace::*;
     const LIMIT: f32 = f32::MAX / 128.;
     let mut max_position = 0.0_f32;
-    // Bound the inputs to the cubic Oklab and power-law sRGB conversions.
-    // HSL and HSV multiply two channels before decoding sRGB. Hue is
-    // reduced modulo one before interpolation.
+    // Leave headroom for cubic Oklab and power-law sRGB conversion.
+    // HSL and HSV multiply two channels first. Hue wraps before interpolation.
     let space = mesh.color_space();
     let limits = match space {
         LinearRgba => [LIMIT; 3],
@@ -1150,8 +1144,7 @@ pub fn prepare_gradient(
 }
 
 const MAX_MESH_GRADIENT_POINTS: usize = MAX_MESH_GRADIENT_DIMENSION * MAX_MESH_GRADIENT_DIMENSION;
-// A clip entry occupies three vec4 values. The fixed bound keeps the style
-// block finite while supporting deeply nested UI clipping on WebGL2.
+// Each clip uses three vec4s in the WebGL2 uniform buffer.
 const MAX_MESH_GRADIENT_CLIPS: usize = 128;
 
 #[derive(Clone, PartialEq, ShaderType)]
@@ -1178,8 +1171,7 @@ impl MeshGradientStyleUniform {
 }
 
 impl MeshGradientPointsUniform {
-    // Both uniform arrays are tightly packed vec4s. Include the old extent on
-    // shrink so inactive slots stay zero even if a later grid grows again.
+    // Clear the old tail on shrink so later growth cannot expose stale points.
     fn write_changes(
         &self,
         old: &Self,
@@ -1226,8 +1218,7 @@ pub(crate) struct MeshGradientGpu {
     topology: Arc<GpuParameterTopology>,
 }
 
-// Retained entities can outlive the device. Force preparation to acquire
-// fresh bindings and topology even when the mesh itself has not changed.
+// Retained entities can outlive the GPU resources they reference.
 fn reset_mesh_gradient_gpu(mut commands: Commands, prepared: Query<Entity, With<MeshGradientGpu>>) {
     for entity in &prepared {
         commands.entity(entity).remove::<MeshGradientGpu>();
@@ -1389,7 +1380,6 @@ enum MeshUniformError {
     Invalid,
 }
 
-// A fully clipped mesh stays extracted for cache retention but never enters the phase.
 fn mesh_clip_rects(
     layout: &ExtractedUiNodeLayout,
 ) -> Result<Option<&[CalculatedClipRect]>, MeshUniformError> {
@@ -1426,10 +1416,8 @@ fn build_mesh_gradient_points_uniform(mesh: &MeshGradient) -> MeshGradientPoints
     MeshGradientPointsUniform { positions, colors }
 }
 
-/// Choose one continuous hue field before uploading the control points. A grid
-/// can contain hue cycles, so independently choosing paths on all four edges of
-/// a cell is not always possible. Use a fixed spanning tree: the first column,
-/// followed by each row. Every patch then reads the same lifted control hues.
+/// Hue paths can conflict around a loop. Unwrap the first column, then each
+/// row so adjacent patches agree on shared hues.
 fn unwrap_mesh_hues(colors: &mut [Vec4], width: usize, space: InterpolationColorSpace) {
     let hue_channel = if matches!(
         space,
@@ -1439,9 +1427,7 @@ fn unwrap_mesh_hues(colors: &mut [Vec4], width: usize, space: InterpolationColor
     } else {
         0
     };
-    // Match the shared shader's saturation/chroma guard. Resolve undefined hues
-    // from the nearest chromatic grid point before choosing winding, so gray
-    // points do not introduce arbitrary hue excursions.
+    // Match the shader's chroma threshold when assigning hues to gray points.
     let chromatic_count = colors.iter().filter(|color| color.y >= 0.0001).count();
     let mut chromatic = Vec::new();
     if chromatic_count < colors.len() {
@@ -1475,8 +1461,8 @@ fn unwrap_mesh_hues(colors: &mut [Vec4], width: usize, space: InterpolationColor
             index - 1
         }
     };
-    // Visit children first so each edge uses both original hues. Wrapping a
-    // lifted hue can round it enough to reverse the long path for equal hues.
+    // Process children first. Rounding an already unwrapped parent hue can
+    // reverse the long path between equal hues.
     for index in (1..colors.len()).rev() {
         let difference = colors[index][hue_channel] - colors[parent(index)][hue_channel];
         colors[index][hue_channel] = match space {
@@ -1693,9 +1679,7 @@ fn prepare_mesh_gradients(
         }
     }
 
-    // Extraction may have replaced every entity using a topology. Reacquire
-    // current-frame owners before releasing entries with no remaining users.
-    // Deferred component insertions already hold their topology references.
+    // Deferred insertions must own their topology before unused entries are pruned.
     prune_unused_mesh_topologies(&mut topology_cache.entries);
     quality_states.retain(|id, _| active.contains(id));
     surface_cache.retain(&active);
@@ -2173,8 +2157,6 @@ mod tests {
         queue.apply(&mut world);
         assert_eq!(Arc::strong_count(&cache[&key]), 1);
 
-        // Preparation reacquires the cached buffer before it sweeps unused
-        // entries. The pending insertion owns it before commands are applied.
         let current = Commands::new(&mut queue, &world)
             .spawn(TopologyOwner(Arc::clone(&cache[&key])))
             .id();
@@ -2256,9 +2238,7 @@ mod tests {
                     .unwrap()
                     .to_string();
                 permutation += 1;
-                // WESL may emit independent declarations in a different
-                // order. Compare complete declarations, preserving every
-                // function's statement order and expression text.
+                // WESL can reorder independent declarations. Keep statement order intact.
                 let declarations = |source: &str| {
                     let mut result = Vec::new();
                     let mut depth = 0usize;
@@ -2509,8 +2489,6 @@ mod tests {
                     }
                 }
             }
-            // A subpixel move must not switch hue paths or produce a visible
-            // color jump, including at the saturated-blue gamut cusp.
             for row in 0..=128 {
                 for column in 1..128 {
                     let u = column as f32 / 128.0;
@@ -2605,8 +2583,6 @@ mod tests {
         assert_eq!(style.border, Vec4::new(2.0, 3.0, 5.0, 7.0));
         assert_eq!(clip.metadata.x, 1);
         assert_eq!(clip.clip_rects[0], Vec4::new(2.0, 3.0, 17.0, 19.0));
-        // A non-axis-aligned transform must preserve row/column ordering in
-        // both uniforms, including a mirrored node and each translation.
         let point = Vec4::new(17.0, 19.0, 1.0, 0.0);
         assert_eq!(clip.clip_transform_x[0].dot(point), 140.0);
         assert_eq!(clip.clip_transform_y[0].dot(point), 197.0);
