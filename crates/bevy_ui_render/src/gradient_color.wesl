@@ -57,6 +57,5 @@ fn mix_colors(
 @elif(IN_OKHSL_LONG)
     return mix_okhsl_long(start_color, end_color, t);
 @else
-    // Just lerp in linear RGBA, OkLab and SRGBA spaces
     return mix(start_color, end_color, t);
 }

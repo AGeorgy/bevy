@@ -406,7 +406,6 @@ mod tests {
         let preview = world.query::<(Entity, &BackgroundGradient)>().iter(world)
             .find_map(|(entity, background)| matches!(background.0.as_slice(), [Gradient::Mesh(mesh)] if mesh.color_space() == COLOR_SPACES[0]).then_some(entity))
             .unwrap();
-        // Exercise both directions, including wraparound, for every UI space.
         for (button, direction) in [(button, 1isize), (previous, -1)] {
             for _ in 0..COLOR_SPACES.len() {
                 let old_index = app

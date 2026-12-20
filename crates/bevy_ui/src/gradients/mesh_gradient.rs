@@ -107,64 +107,35 @@ pub enum MeshGradientError {
 
 /// A smooth two-dimensional UI gradient controlled by a colored grid.
 ///
-/// Fixed-size arrays enforce the grid shape at compile time. Runtime buffers
-/// and deserialized grids are checked for matching dimensions and point count.
-/// Point edits take effect directly. The renderer skips a layer with unusable
-/// numeric values until its points or transform are corrected.
+/// A grid has 2 to 16 points per axis in row-major order. Fixed arrays enforce
+/// the shape at compile time. Runtime buffers and deserialized grids must match
+/// the declared dimensions.
 ///
-/// Grids contain between 2 and 16 columns and rows, inclusive, and points are
-/// supplied in row-major order. Positions are relative to the UI node: `(0, 0)`
-/// is its top-left and `(1, 1)` is its bottom-right. The surface may cover only
-/// part of the node, and any uncovered area remains transparent.
+/// Points use [node-relative coordinates](MeshGradientPoint) and may coincide
+/// or cross to create sharp transitions. Locally reversed triangles are culled.
+/// Uncovered areas remain transparent.
 ///
-/// Geometry is a tensor-product Catmull-Rom surface represented as bicubic
-/// Bézier patches. Boundary points are inferred by linear extrapolation.
-/// Points may coincide or cross, folding the surface to create sharp color
-/// transitions. The renderer omits locally reversed triangles.
+/// Use finite positions and colors with alpha in `[0, 1]`. HDR colors are supported.
+/// Edits take effect directly. If a point or transform exceeds the safe range
+/// for single-precision rendering, the layer stays hidden until corrected.
 ///
-/// RGB coordinates may be HDR. Colors are evaluated at tessellation vertices
-/// from the four cell colors by default, then interpolated by the rasterizer.
-/// For Cartesian spaces, this mode stays within the convex hull of each cell's
-/// interpolation-space coordinates. Hue-based spaces choose a consistent
-/// winding along the first grid column and then each row, using the selected
-/// short or long hue path. Independent path choices around a two-dimensional
-/// loop can conflict, so other vertical edges follow that continuous field.
-/// Achromatic points borrow the nearest chromatic grid point's hue. Colors are
-/// evaluated per fragment, and hue wraps only during final RGB conversion.
-/// [`MeshGradientColorInterpolation::Bicubic`] instead evaluates the inferred
-/// Catmull-Rom color surface per fragment for smooth derivatives;
-/// it can overshoot the neighboring color coordinates. Derived alpha is
-/// clamped by the renderer. Use finite positions and colors with alpha in
-/// `[0, 1]`. Leave room for extrapolation, transforms and color conversion
-/// in single precision. Ordinary HDR colors are supported.
-/// Colors interpolate in linear RGB by default; all UI gradient spaces are
-/// available through [`InterpolationColorSpace`]. Near saturated blue, OKHSL
-/// meshes blend toward an Oklab surface derived from the same colored points
-/// to avoid a gamut discontinuity while keeping colors in OKHSL's unit domain
-/// intact. Derived OKHSL saturation is clamped to `[0, 1]` before RGB conversion.
-/// Alpha always interpolates
-/// separately from the color coordinates. The linear RGB default avoids
-/// fragment color conversion and is the lowest-cost option.
+/// # Color interpolation
 ///
-/// The renderer chooses crack-free adaptive tessellation from patch-local
-/// curvature, the transform, and physical on-screen size. Each bicubic patch
-/// receives independent power-of-two subdivision counts for its two axes, so a
-/// curved region can refine without increasing tessellation across a complete
-/// row or column. Where adjacent patches use different counts, vertices on the
-/// finer edge are evaluated along the coarser edge's piecewise-linear chords.
-/// This keeps the surface connected while preserving local refinement.
+/// The default is linear RGB with [`MeshGradientColorInterpolation::Vertex`].
+/// [`MeshGradientColorInterpolation::Bicubic`] smooths transitions but can overshoot
+/// neighboring colors. Alpha interpolates separately and is clamped to `[0, 1]`.
 ///
-/// The CPU selects and caches this parameter-space triangle topology. The
-/// vertex shader evaluates surface positions and, in the default mode, colors
-/// from the control points. Patches start with 2×2 subdivisions unless a
-/// single cell suffices for both geometry and vertex color interpolation.
-/// The default vertex-color path selectively refines patches whose bilinear
-/// color field would reveal the triangle split, while cells that are already
-/// subpixel stop refining. Adaptive tessellation allows up to four physical
-/// pixels of geometric approximation error. Authors do not supply subdivision
-/// counts. If those requirements exceed the renderer's bounded triangle budget,
-/// Bevy renders the finest supported topology and emits a rate-limited
-/// diagnostic.
+/// Hue paths can conflict around a cell. The selected short or long path applies
+/// to the first column and then each row. Other vertical edges follow that
+/// continuous hue field. Gray points borrow the nearest chromatic point's hue.
+/// Near saturated blue, OKHSL blends toward Oklab to avoid a gamut discontinuity.
+///
+/// # Geometry
+///
+/// The GPU evaluates a Catmull-Rom surface with linearly extrapolated boundaries.
+/// Adaptive tessellation accounts for curvature, physical size, transforms and
+/// vertex color error. It targets at most four physical pixels of geometric error
+/// and emits a rate-limited diagnostic if the triangle budget prevents that.
 #[derive(Debug, PartialEq, Reflect)]
 #[reflect(opaque)]
 #[reflect(Clone, PartialEq, Debug)]

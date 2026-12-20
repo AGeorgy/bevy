@@ -1,15 +1,8 @@
-//! Edit a mesh gradient while previewing it as a UI background and border.
+//! Drag colored points or edit their RGBA channels to update both previews.
+//! Drag past neighboring points to create folds and sharp transitions.
 //!
-//! Drag a colored point in the left preview or select it and edit its RGBA channels.
-//! Drag points past each other to fold the surface and create sharp transitions.
-//!
-//! **Debug UI** toggles the dashed control grid and draggable point circles.
-//! **Vertex** is the mobile default. It evaluates colors at tessellation
-//! vertices except in hue-based spaces, where each fragment evaluates the
-//! bilinear color field to preserve hue interpolation. **Bicubic** evaluates
-//! the smooth Catmull-Rom color surface per fragment.
-//! Adaptive refinement bounds both geometry error and, in vertex mode, the
-//! error from approximating the patch's bilinear color field.
+//! **Debug UI** toggles the handles and grid. **Vertex** is the default.
+//! **Bicubic** smooths transitions across patches at a higher fragment cost.
 
 use bevy::{
     color::ColorToComponents,
@@ -1131,7 +1124,6 @@ mod tests {
         app.insert_resource(state)
             .init_resource::<Time>()
             .add_systems(Update, animate_control_points);
-        // At time zero each frame should have the same vertical offset.
         for _ in 0..2 {
             app.update();
             let state = app.world().resource::<EditorState>();
