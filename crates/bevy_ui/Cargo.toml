@@ -67,6 +67,7 @@ bevy_text = { path = "../bevy_text", version = "0.20.0-dev", features = [
 default = []
 serialize = [
   "serde",
+  "bevy_color/serialize",
   "smallvec/serde",
   "bevy_math/serialize",
   "bevy_platform/serialize",
