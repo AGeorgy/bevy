@@ -400,24 +400,68 @@ struct ResolvedMeshGradient {
     evaluation: MeshColorEvaluation,
 }
 
+struct SurfaceEntry {
+    surface: CachedSurface,
+    // Keep hues wrapped here. Their winding depends on the entire grid.
+    colors: Box<[Vec4]>,
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct MeshGradientSurfaceCache {
-    entries: HashMap<MeshGradientId, CachedSurface>,
+    entries: HashMap<MeshGradientId, SurfaceEntry>,
 }
 
 impl MeshGradientSurfaceCache {
     fn resolve(&mut self, id: MeshGradientId, mesh: &MeshGradient) -> Option<ResolvedMeshGradient> {
-        let max_position = validate_mesh_points(mesh)?;
-        let surface = self
-            .entries
-            .entry(id)
-            .and_modify(|surface| surface.update(mesh))
-            .or_insert_with(|| CachedSurface::new(mesh));
+        use InterpolationColorSpace::*;
+        let space = mesh.color_space();
+        let info = MeshColorInfo::from(space);
+        let len = mesh.points().len();
+        let cache_len = match info.shader {
+            Okhsla | Oklaba => len,
+            LinearRgba if len >= 64 => len,
+            _ => 0,
+        };
+        let (entry, max_position) = match self.entries.entry(id) {
+            Entry::Vacant(slot) => {
+                let mut colors = vec![Vec4::ZERO; cache_len].into_boxed_slice();
+                let max_position = validate_mesh_points(mesh, &info, &mut colors, None)?;
+                (
+                    slot.insert(SurfaceEntry {
+                        surface: CachedSurface::new(mesh),
+                        colors,
+                    }),
+                    max_position,
+                )
+            }
+            Entry::Occupied(mut slot) => {
+                let entry = slot.get_mut();
+                let previous = entry.surface.grid();
+                let reusable = cache_len != 0
+                    && entry.colors.len() == cache_len
+                    && previous.color_space() == space;
+                if entry.colors.len() != cache_len {
+                    entry.colors = vec![Vec4::ZERO; cache_len].into_boxed_slice();
+                }
+                let Some(max_position) = validate_mesh_points(
+                    mesh,
+                    &info,
+                    &mut entry.colors,
+                    reusable.then_some(previous),
+                ) else {
+                    // A rejected edit may have overwritten part of the old color buffer.
+                    slot.remove();
+                    return None;
+                };
+                entry.surface.update(mesh);
+                (slot.into_mut(), max_position)
+            }
+        };
         Some(ResolvedMeshGradient {
             id,
             max_position,
-            color_space: mesh.color_space(),
-            evaluation: surface.evaluation(),
+            color_space: space,
+            evaluation: entry.surface.evaluation(),
         })
     }
 
@@ -461,15 +505,23 @@ fn can_render_mesh(max_position: f32, size: Vec2, transform: Affine2) -> bool {
 }
 
 // Only the position limit needs rechecking when layout changes.
-fn validate_mesh_points(mesh: &MeshGradient) -> Option<f32> {
+fn validate_mesh_points(
+    mesh: &MeshGradient,
+    info: &MeshColorInfo,
+    colors: &mut [Vec4],
+    previous: Option<&MeshGradient>,
+) -> Option<f32> {
     let mut max_position = 0.0_f32;
     let space = mesh.color_space();
-    let MeshColorInfo { shader, limits } = MeshColorInfo::from(space);
-    for point in mesh.points() {
+    let limits = info.limits;
+    for (index, point) in mesh.points().iter().enumerate() {
         if !point.position.is_finite() {
             return None;
         }
         max_position = max_position.max(point.position.abs().max_element());
+        if previous.is_some_and(|grid| grid.points()[index].color == point.color) {
+            continue;
+        }
         // Conversion can hide non-finite inputs, such as a NaN hue at black.
         if !read_color_components(point.color)
             .into_iter()
@@ -485,7 +537,10 @@ fn validate_mesh_points(mesh: &MeshGradient) -> Option<f32> {
         {
             return None;
         }
-        if shader == InterpolationColorSpace::Okhsla {
+        if let Some(slot) = colors.get_mut(index) {
+            *slot = Vec4::new(a, b, c, alpha);
+        }
+        if info.shader == InterpolationColorSpace::Okhsla {
             // The shader also samples a lightness/chroma fallback for saturated blues.
             let lab = Oklaba::from(point.color);
             if ![lab.lightness, lab.a, lab.b]
@@ -1398,14 +1453,20 @@ fn mesh_clip_rects(
     }
 }
 
-fn build_mesh_gradient_points_uniform(mesh: &MeshGradient) -> MeshGradientPointsUniform {
+fn build_mesh_gradient_points_uniform(
+    mesh: &MeshGradient,
+    converted: &[Vec4],
+) -> MeshGradientPointsUniform {
     let mut positions = [Vec4::ZERO; MAX_MESH_GRADIENT_POINTS];
     let mut colors = [Vec4::ZERO; MAX_MESH_GRADIENT_POINTS];
     let space = mesh.color_space();
     let uses_okhsl = MeshColorInfo::from(space).shader == InterpolationColorSpace::Okhsla;
     for (index, point) in mesh.points().iter().enumerate() {
         positions[index] = point.position.extend(0.0).extend(0.0);
-        colors[index] = Vec4::from_array(space.to_components(point.color));
+        colors[index] = converted
+            .get(index)
+            .copied()
+            .unwrap_or_else(|| Vec4::from_array(space.to_components(point.color)));
         if uses_okhsl {
             let lab = Oklaba::from(point.color);
             positions[index].z = lab.lightness;
@@ -1599,7 +1660,7 @@ fn prepare_mesh_gradients(
                 continue;
             };
             let geometry = &extracted_layout.layout[&item.main_entity()];
-            let surface = &surface_cache.entries[&mesh.id];
+            let SurfaceEntry { surface, colors } = &surface_cache.entries[&mesh.id];
             let grid = surface.grid();
             let axes = compute_physical_axes(geometry.uinode.size, geometry.transform.matrix2);
             let selection = quality_states
@@ -1657,7 +1718,7 @@ fn prepare_mesh_gradients(
             };
             let bind_group = binding_cache.get(
                 mesh.id,
-                build_mesh_gradient_points_uniform(grid),
+                build_mesh_gradient_points_uniform(grid, colors),
                 style_value,
                 clip_value,
                 layout,
@@ -1818,11 +1879,24 @@ mod tests {
     use bevy_ui::{ComputedNode, InColorSpace, MeshGradientColorInterpolation, MeshGradientPoint};
     use smallvec::SmallVec;
 
+    fn uncached_uniform(mesh: &MeshGradient) -> MeshGradientPointsUniform {
+        build_mesh_gradient_points_uniform(mesh, &[])
+    }
+
+    fn validate_uncached(mesh: &MeshGradient) -> Option<f32> {
+        validate_mesh_points(
+            mesh,
+            &MeshColorInfo::from(mesh.color_space()),
+            &mut [],
+            None,
+        )
+    }
+
     #[test]
     fn mesh_rendering_skips_invalid_values_and_recovers_after_edits() {
         let mut mesh = MeshGradient::from_colors([[Color::WHITE; 2]; 2]);
         let valid = |m: &MeshGradient| {
-            validate_mesh_points(m)
+            validate_uncached(m)
                 .is_some_and(|max| can_render_mesh(max, Vec2::splat(512.), Affine2::IDENTITY))
         };
         for x in [f32::NAN, f32::INFINITY, 1e36] {
@@ -1841,7 +1915,7 @@ mod tests {
         mesh.points_mut()[0].color = Color::linear_rgba(8., 4., 2., 0.5);
         assert!(valid(&mesh));
         assert!(!can_render_mesh(
-            validate_mesh_points(&mesh).unwrap(),
+            validate_uncached(&mesh).unwrap(),
             Vec2::splat(512.),
             Affine2::from_scale(Vec2::splat(1e36))
         ));
@@ -2027,6 +2101,66 @@ mod tests {
     }
 
     #[test]
+    fn cached_colors_match_fresh_uniforms_after_edits_and_grid_replacement() {
+        let id = MeshGradientId {
+            main_entity: Entity::PLACEHOLDER.into(),
+            layer: 0,
+            border: false,
+        };
+        let mut cache = MeshGradientSurfaceCache::default();
+        let mut check = |mesh: &MeshGradient, expected_len| {
+            cache.resolve(id, mesh).unwrap();
+            let entry = &cache.entries[&id];
+            assert_eq!(entry.colors.len(), expected_len);
+            let actual = build_mesh_gradient_points_uniform(entry.surface.grid(), &entry.colors);
+            let expected = uncached_uniform(mesh);
+            assert_eq!(actual.colors, expected.colors);
+            assert_eq!(actual.positions, expected.positions);
+            entry.colors.as_ptr()
+        };
+        let mut mesh = MeshGradient::from_colors([[Color::srgb(0.1, 0.2, 0.3); 4]; 4]);
+        check(&mesh, 0);
+        for space in ALL_COLOR_SPACES {
+            mesh.set_color_space(space);
+            let len = match space {
+                InterpolationColorSpace::Oklaba
+                | InterpolationColorSpace::Okhsla
+                | InterpolationColorSpace::OkhslaLong => 16,
+                _ => 0,
+            };
+            let storage = check(&mesh, len);
+            mesh.points_mut()[5].position.x += 0.01;
+            assert_eq!(check(&mesh, len), storage);
+            mesh.points_mut()[5].color = Color::srgb(0.7, 0.15, 0.3);
+            check(&mesh, len);
+            mesh.points_mut()[5].color = Color::WHITE;
+            check(&mesh, len);
+        }
+        check(&create_full_capacity_mesh(), 256);
+        check(&MeshGradient::from_colors([[Color::WHITE; 2]; 2]), 0);
+    }
+
+    #[test]
+    fn rejected_edit_cannot_leave_partially_cached_colors() {
+        let id = MeshGradientId {
+            main_entity: Entity::PLACEHOLDER.into(),
+            layer: 0,
+            border: false,
+        };
+        let mut cache = MeshGradientSurfaceCache::default();
+        let mesh = MeshGradient::from_colors([[Color::WHITE; 4]; 4]).in_oklaba();
+        cache.resolve(id, &mesh).unwrap();
+        let mut invalid = mesh.clone();
+        invalid.points_mut()[0].color = Color::BLACK;
+        invalid.points_mut()[15].position.x = f32::NAN;
+        assert!(cache.resolve(id, &invalid).is_none());
+        cache.resolve(id, &mesh).unwrap();
+        let entry = &cache.entries[&id];
+        let restored = build_mesh_gradient_points_uniform(entry.surface.grid(), &entry.colors);
+        assert_eq!(restored.colors, uncached_uniform(&mesh).colors);
+    }
+
+    #[test]
     fn cached_mesh_refreshes_colors_even_when_bounds_are_reused() {
         let mut cache = MeshGradientSurfaceCache::default();
         let id = MeshGradientId {
@@ -2037,18 +2171,18 @@ mod tests {
         let mut mesh = create_full_capacity_mesh()
             .with_color_interpolation(MeshGradientColorInterpolation::Bicubic);
         cache.resolve(id, &mesh).unwrap();
-        let bounds = Arc::clone(cache.entries[&id].bounds());
+        let bounds = Arc::clone(cache.entries[&id].surface.bounds());
 
         mesh.points_mut()[0].color = Color::linear_rgba(0.5, 0.1, 0.2, 0.3);
         cache.resolve(id, &mesh).unwrap();
-        let cached = cache.entries[&id].grid();
-        let current = cache.entries[&id].bounds();
+        let cached = cache.entries[&id].surface.grid();
+        let current = cache.entries[&id].surface.bounds();
         assert_eq!(cached, &mesh);
         assert!(Arc::ptr_eq(current, &bounds));
 
         mesh.set_color_interpolation(MeshGradientColorInterpolation::Vertex);
         cache.resolve(id, &mesh).unwrap();
-        assert!(!Arc::ptr_eq(cache.entries[&id].bounds(), &bounds));
+        assert!(!Arc::ptr_eq(cache.entries[&id].surface.bounds(), &bounds));
     }
 
     #[test]
@@ -2089,7 +2223,7 @@ mod tests {
         };
         let mut cache = MeshGradientSurfaceCache::default();
         cache.resolve(id, &mesh).unwrap();
-        let bounds = Arc::clone(cache.entries[&id].bounds());
+        let bounds = Arc::clone(cache.entries[&id].surface.bounds());
         let rect = CalculatedClipRect {
             rect: Rect::from_corners(Vec2::ZERO, Vec2::ONE),
             world_to_clip_local: Affine2::IDENTITY,
@@ -2122,7 +2256,7 @@ mod tests {
                 },
             );
             cache.retain(&extracted.mesh_ids().collect());
-            assert!(Arc::ptr_eq(cache.entries[&id].bounds(), &bounds));
+            assert!(Arc::ptr_eq(cache.entries[&id].surface.bounds(), &bounds));
         }
     }
 
@@ -2263,8 +2397,8 @@ mod tests {
                         .in_color_space(space)
                         .with_color_interpolation(interpolation)
                 };
-                let short_points = build_mesh_gradient_points_uniform(&make_mesh(short));
-                let long_points = build_mesh_gradient_points_uniform(&make_mesh(long));
+                let short_points = uncached_uniform(&make_mesh(short));
+                let long_points = uncached_uniform(&make_mesh(long));
                 assert_ne!(short_points.colors[..4], long_points.colors[..4]);
             }
         }
@@ -2278,11 +2412,11 @@ mod tests {
             encoded.into_inner()
         };
         let mut mesh = create_full_capacity_mesh();
-        let mut old = build_mesh_gradient_points_uniform(&mesh);
+        let mut old = uncached_uniform(&mesh);
         let mut bytes = encode(&old);
         let mut old_len = mesh.points().len();
         let mut upload = |mesh: &MeshGradient| {
-            let new = build_mesh_gradient_points_uniform(mesh);
+            let new = uncached_uniform(mesh);
             let mut written = 0;
             let len = mesh.points().len();
             new.write_changes(&old, old_len, len, |offset, data| {
@@ -2317,7 +2451,7 @@ mod tests {
         assert!(MeshGradientStyleUniform::SHADER_SIZE.get() <= 16 * 1024);
         assert!(MeshGradientClipUniform::SHADER_SIZE.get() <= 16 * 1024);
         let mesh = create_full_capacity_mesh();
-        let points = build_mesh_gradient_points_uniform(&mesh);
+        let points = uncached_uniform(&mesh);
         let (style, clip) =
             build_mesh_gradient_style_uniform(&create_layout(None), NodeType::Rect, &mesh).unwrap();
         assert!(clip.is_none());
@@ -2354,7 +2488,7 @@ mod tests {
             let colors = [[350.0, 10.0], [240.0, 280.0]]
                 .map(|row| row.map(|hue| Color::hsva(hue, 1.0, 1.0, 1.0)));
             let mesh = MeshGradient::from_colors(colors).in_color_space(space);
-            let points = build_mesh_gradient_points_uniform(&mesh);
+            let points = uncached_uniform(&mesh);
             assert!((points.colors[1].x - points.colors[0].x - expected_top_delta).abs() < 1e-5);
             for (index, hue) in [350.0, 10.0, 240.0, 280.0].into_iter().enumerate() {
                 assert!((points.colors[index].x.rem_euclid(1.0) - hue / 360.0).abs() < 1e-5);
@@ -2400,7 +2534,7 @@ mod tests {
                 [Color::srgb(0.294, 0.0, 0.51), Color::srgb(0.0, 0.0, 1.0)],
             ])
             .in_color_space(space);
-            let points = build_mesh_gradient_points_uniform(&mesh);
+            let points = uncached_uniform(&mesh);
             let sample = |u: f32, v: f32| {
                 let value = points.colors[0]
                     .lerp(points.colors[1], u)

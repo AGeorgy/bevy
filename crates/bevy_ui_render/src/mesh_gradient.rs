@@ -38,6 +38,19 @@ struct Interval {
     hi: f64,
 }
 
+// Finite f32 inputs leave enough f64 headroom for the derivatives and projected lengths.
+// Skipping the infinity and NaN checks in next_up matters in the patch bounds loop.
+#[inline]
+fn next_up_finite(value: f64) -> f64 {
+    debug_assert!(value.is_finite());
+    let bits = if value == 0.0 { 0 } else { value.to_bits() };
+    f64::from_bits(if value < 0.0 {
+        bits.wrapping_sub(1)
+    } else {
+        bits.wrapping_add(1)
+    })
+}
+
 impl Interval {
     fn from_exact_value(value: f64) -> Self {
         Self {
@@ -47,33 +60,33 @@ impl Interval {
     }
     fn add(self, other: Self) -> Self {
         Self {
-            lo: (self.lo + other.lo).next_down(),
-            hi: (self.hi + other.hi).next_up(),
+            lo: -next_up_finite(-(self.lo + other.lo)),
+            hi: next_up_finite(self.hi + other.hi),
         }
     }
     fn sub(self, other: Self) -> Self {
         Self {
-            lo: (self.lo - other.hi).next_down(),
-            hi: (self.hi - other.lo).next_up(),
+            lo: -next_up_finite(-(self.lo - other.hi)),
+            hi: next_up_finite(self.hi - other.lo),
         }
     }
     fn scale(self, scale: f64) -> Self {
         if scale >= 0.0 {
             Self {
-                lo: (self.lo * scale).next_down(),
-                hi: (self.hi * scale).next_up(),
+                lo: -next_up_finite(-(self.lo * scale)),
+                hi: next_up_finite(self.hi * scale),
             }
         } else {
             Self {
-                lo: (self.hi * scale).next_down(),
-                hi: (self.lo * scale).next_up(),
+                lo: -next_up_finite(-(self.hi * scale)),
+                hi: next_up_finite(self.lo * scale),
             }
         }
     }
     fn divide_by_six(self) -> Self {
         Self {
-            lo: (self.lo / 6.0).next_down(),
-            hi: (self.hi / 6.0).next_up(),
+            lo: -next_up_finite(-(self.lo / 6.0)),
+            hi: next_up_finite(self.hi / 6.0),
         }
     }
 }
@@ -1463,6 +1476,24 @@ mod tests {
     use bevy_color::Color;
     use bevy_math::Vec2;
     use bevy_ui::{InColorSpace, InterpolationColorSpace, MeshGradientPoint};
+
+    #[test]
+    fn finite_rounding_matches_standard_bounds() {
+        for value in [
+            0.0,
+            f64::from_bits(1),
+            f64::MIN_POSITIVE,
+            1.0_f64.next_down(),
+            1.0,
+            1.0_f64.next_up(),
+            f64::MAX,
+        ] {
+            for x in [value, -value] {
+                assert_eq!(next_up_finite(x).to_bits(), x.next_up().to_bits());
+                assert_eq!((-next_up_finite(-x)).to_bits(), x.next_down().to_bits());
+            }
+        }
+    }
 
     fn create_surface_bounds(mesh: &MeshGradient) -> Arc<SurfaceBounds> {
         Arc::new(SurfaceBounds::new(mesh))
