@@ -190,17 +190,39 @@ pub struct UiGradientPipelineKey {
     pub target_format: TextureFormat,
 }
 
+// Leave headroom for extrapolation, interpolation and edge snapping.
+const MESH_COMPONENT_LIMIT: f32 = f32::MAX / 128.;
+
+// Mesh hues are unwrapped before upload, so both paths share a shader and limits.
+struct MeshColorInfo {
+    shader: InterpolationColorSpace,
+    limits: [f32; 3],
+}
+
+impl From<InterpolationColorSpace> for MeshColorInfo {
+    fn from(space: InterpolationColorSpace) -> Self {
+        use InterpolationColorSpace::*;
+        // Reserve headroom for nonlinear RGB conversion. Hue wraps before interpolation.
+        let (shader, limits) = match space {
+            LinearRgba => (LinearRgba, [MESH_COMPONENT_LIMIT; 3]),
+            Srgba => (Srgba, [1e14; 3]),
+            Oklaba => (Oklaba, [1e11; 3]),
+            Oklcha | OklchaLong => (Oklcha, [1e11, 1e11, f32::MAX]),
+            Hsla | HslaLong => (Hsla, [f32::MAX, 1e6, 1e6]),
+            Hsva | HsvaLong => (Hsva, [f32::MAX, 1e6, 1e6]),
+            Okhsla | OkhslaLong => (
+                Okhsla,
+                [f32::MAX, MESH_COMPONENT_LIMIT, MESH_COMPONENT_LIMIT],
+            ),
+        };
+        Self { shader, limits }
+    }
+}
+
 impl UiGradientPipelineKey {
     fn canonicalize(mut self) -> Self {
         if self.mesh.is_some() {
-            // Hue paths share a pipeline because the CPU unwraps hues before upload.
-            self.color_space = match self.color_space {
-                InterpolationColorSpace::OklchaLong => InterpolationColorSpace::Oklcha,
-                InterpolationColorSpace::HslaLong => InterpolationColorSpace::Hsla,
-                InterpolationColorSpace::HsvaLong => InterpolationColorSpace::Hsva,
-                InterpolationColorSpace::OkhslaLong => InterpolationColorSpace::Okhsla,
-                space => space,
-            };
+            self.color_space = MeshColorInfo::from(self.color_space).shader;
         }
         self
     }
@@ -423,13 +445,10 @@ fn read_color_components(color: bevy_color::Color) -> [f32; 4] {
     }
 }
 
-// Allow for 3× extrapolation and <2× Catmull-Rom weights per axis,
-// plus edge snapping, centering and rounding.
 fn can_render_mesh(max_position: f32, size: Vec2, transform: Affine2) -> bool {
-    const LIMIT: f32 = f32::MAX / 128.;
     if !size.is_finite()
         || !transform.is_finite()
-        || transform.translation.abs().max_element() > LIMIT
+        || transform.translation.abs().max_element() > MESH_COMPONENT_LIMIT
     {
         return false;
     }
@@ -438,25 +457,14 @@ fn can_render_mesh(max_position: f32, size: Vec2, transform: Affine2) -> bool {
         .max_element()
         .max(size.max_element() as f64)
         .max(1.);
-    f64::from(max_position.max(1.)) * scale <= f64::from(LIMIT)
+    f64::from(max_position.max(1.)) * scale <= f64::from(MESH_COMPONENT_LIMIT)
 }
 
 // Only the position limit needs rechecking when layout changes.
 fn validate_mesh_points(mesh: &MeshGradient) -> Option<f32> {
-    use InterpolationColorSpace::*;
-    const LIMIT: f32 = f32::MAX / 128.;
     let mut max_position = 0.0_f32;
-    // Leave headroom for cubic Oklab and power-law sRGB conversion.
-    // HSL and HSV multiply two channels first. Hue wraps before interpolation.
     let space = mesh.color_space();
-    let limits = match space {
-        LinearRgba => [LIMIT; 3],
-        Srgba => [1e14; 3],
-        Oklaba => [1e11; 3],
-        Oklcha | OklchaLong => [1e11, 1e11, f32::MAX],
-        Hsla | HslaLong | Hsva | HsvaLong => [f32::MAX, 1e6, 1e6],
-        Okhsla | OkhslaLong => [f32::MAX, LIMIT, LIMIT],
-    };
+    let MeshColorInfo { shader, limits } = MeshColorInfo::from(space);
     for point in mesh.points() {
         if !point.position.is_finite() {
             return None;
@@ -477,9 +485,9 @@ fn validate_mesh_points(mesh: &MeshGradient) -> Option<f32> {
         {
             return None;
         }
-        if matches!(space, Okhsla | OkhslaLong) {
+        if shader == InterpolationColorSpace::Okhsla {
             // The shader also samples a lightness/chroma fallback for saturated blues.
-            let lab = bevy_color::Oklaba::from(point.color);
+            let lab = Oklaba::from(point.color);
             if ![lab.lightness, lab.a, lab.b]
                 .iter()
                 .all(|v| v.abs() <= 1e11 / 16.)
@@ -488,7 +496,7 @@ fn validate_mesh_points(mesh: &MeshGradient) -> Option<f32> {
             }
         }
     }
-    (max_position <= LIMIT).then_some(max_position)
+    (max_position <= MESH_COMPONENT_LIMIT).then_some(max_position)
 }
 
 pub struct ExtractedGradient {
@@ -1393,39 +1401,26 @@ fn mesh_clip_rects(
 fn build_mesh_gradient_points_uniform(mesh: &MeshGradient) -> MeshGradientPointsUniform {
     let mut positions = [Vec4::ZERO; MAX_MESH_GRADIENT_POINTS];
     let mut colors = [Vec4::ZERO; MAX_MESH_GRADIENT_POINTS];
-    let uses_okhsl = matches!(
-        mesh.color_space(),
-        InterpolationColorSpace::Okhsla | InterpolationColorSpace::OkhslaLong
-    );
+    let space = mesh.color_space();
+    let uses_okhsl = MeshColorInfo::from(space).shader == InterpolationColorSpace::Okhsla;
     for (index, point) in mesh.points().iter().enumerate() {
         positions[index] = point.position.extend(0.0).extend(0.0);
-        colors[index] = Vec4::from_array(mesh.color_space().to_components(point.color));
+        colors[index] = Vec4::from_array(space.to_components(point.color));
         if uses_okhsl {
             let lab = Oklaba::from(point.color);
             positions[index].z = lab.lightness;
             positions[index].w = hypot(lab.a, lab.b);
         }
     }
-    if mesh.color_space().is_hue_based() {
-        unwrap_mesh_hues(
-            &mut colors[..mesh.points().len()],
-            mesh.width(),
-            mesh.color_space(),
-        );
-    }
+    unwrap_mesh_hues(&mut colors[..mesh.points().len()], mesh.width(), space);
     MeshGradientPointsUniform { positions, colors }
 }
 
 /// Hue paths can conflict around a loop. Unwrap the first column, then each
 /// row so adjacent patches agree on shared hues.
 fn unwrap_mesh_hues(colors: &mut [Vec4], width: usize, space: InterpolationColorSpace) {
-    let hue_channel = if matches!(
-        space,
-        InterpolationColorSpace::Oklcha | InterpolationColorSpace::OklchaLong
-    ) {
-        2
-    } else {
-        0
+    let Some(hue_channel) = space.hue_channel() else {
+        return;
     };
     // Match the shader's chroma threshold when assigning hues to gray points.
     let chromatic_count = colors.iter().filter(|color| color.y >= 0.0001).count();
@@ -1797,6 +1792,21 @@ impl<P: PhaseItem> RenderCommand<P> for DrawMeshGradient {
 }
 
 #[cfg(test)]
+pub(super) const ALL_COLOR_SPACES: [InterpolationColorSpace; 11] = [
+    InterpolationColorSpace::LinearRgba,
+    InterpolationColorSpace::Srgba,
+    InterpolationColorSpace::Oklaba,
+    InterpolationColorSpace::Oklcha,
+    InterpolationColorSpace::OklchaLong,
+    InterpolationColorSpace::Hsla,
+    InterpolationColorSpace::HslaLong,
+    InterpolationColorSpace::Hsva,
+    InterpolationColorSpace::HsvaLong,
+    InterpolationColorSpace::Okhsla,
+    InterpolationColorSpace::OkhslaLong,
+];
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::mesh_gradient::SurfaceBounds;
@@ -1920,25 +1930,27 @@ mod tests {
     }
 
     #[test]
+    fn hue_channel_matches_shader_input() {
+        for space in ALL_COLOR_SPACES {
+            use InterpolationColorSpace::*;
+            let expected = match space {
+                LinearRgba | Oklaba | Srgba => None,
+                Oklcha | OklchaLong => Some(2),
+                _ => Some(0),
+            };
+            assert_eq!(space.hue_channel(), expected);
+            assert_eq!(space.is_hue_based(), expected.is_some());
+        }
+    }
+
+    #[test]
     fn every_mesh_shader_permutation_compiles() {
         let mut cache = create_gradient_shader_cache();
         let mesh_shader_id = create_shader_id(1);
         let mut permutation = 0;
 
         for anti_alias in [false, true] {
-            for color_space in [
-                InterpolationColorSpace::LinearRgba,
-                InterpolationColorSpace::Srgba,
-                InterpolationColorSpace::Oklaba,
-                InterpolationColorSpace::Oklcha,
-                InterpolationColorSpace::OklchaLong,
-                InterpolationColorSpace::Hsla,
-                InterpolationColorSpace::HslaLong,
-                InterpolationColorSpace::Hsva,
-                InterpolationColorSpace::HsvaLong,
-                InterpolationColorSpace::Okhsla,
-                InterpolationColorSpace::OkhslaLong,
-            ] {
+            for color_space in ALL_COLOR_SPACES {
                 for mesh_color_interpolation in [
                     MeshGradientColorInterpolation::Vertex,
                     MeshGradientColorInterpolation::Bicubic,
@@ -1996,22 +2008,7 @@ mod tests {
     #[test]
     fn every_regular_gradient_color_space_compiles() {
         let mut cache = create_gradient_shader_cache();
-        for (index, color_space) in [
-            InterpolationColorSpace::Oklaba,
-            InterpolationColorSpace::Oklcha,
-            InterpolationColorSpace::OklchaLong,
-            InterpolationColorSpace::Okhsla,
-            InterpolationColorSpace::OkhslaLong,
-            InterpolationColorSpace::Srgba,
-            InterpolationColorSpace::LinearRgba,
-            InterpolationColorSpace::Hsla,
-            InterpolationColorSpace::HslaLong,
-            InterpolationColorSpace::Hsva,
-            InterpolationColorSpace::HsvaLong,
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (index, color_space) in ALL_COLOR_SPACES.into_iter().enumerate() {
             let key = UiGradientPipelineKey {
                 anti_alias: true,
                 color_space,

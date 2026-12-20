@@ -678,46 +678,47 @@ pub enum InterpolationColorSpace {
 }
 
 impl InterpolationColorSpace {
+    /// Index of the hue in [`Self::to_components`], if this space has one.
+    pub const fn hue_channel(self) -> Option<usize> {
+        match self {
+            Self::Oklaba | Self::Srgba | Self::LinearRgba => None,
+            Self::Oklcha | Self::OklchaLong => Some(2),
+            Self::Hsla
+            | Self::HslaLong
+            | Self::Hsva
+            | Self::HsvaLong
+            | Self::Okhsla
+            | Self::OkhslaLong => Some(0),
+        }
+    }
+
     /// Returns whether this space interpolates a circular hue coordinate.
     pub const fn is_hue_based(self) -> bool {
-        !matches!(self, Self::Oklaba | Self::Srgba | Self::LinearRgba)
+        self.hue_channel().is_some()
     }
 
     /// Converts a color to this interpolation space's four components.
     ///
     /// Components follow the corresponding color type's order, with alpha in
-    /// the last component. Hue is expressed in turns rather than degrees: it
-    /// is the third component for OKLCH and the first for HSL, HSV, and OKHSL.
+    /// the last component. The [hue channel](Self::hue_channel) uses turns.
     /// Short and long hue paths produce the same components; the path is chosen
     /// during interpolation. No validation or additional wrapping or clamping
     /// is applied after the color-space conversion.
     pub fn to_components(self, color: impl Into<Color>) -> [f32; 4] {
         let color = color.into();
-        match self {
+        let mut components = match self {
             Self::Oklaba => Oklaba::from(color).to_f32_array(),
             Self::Srgba => Srgba::from(color).to_f32_array(),
             Self::LinearRgba => LinearRgba::from(color).to_f32_array(),
-            Self::Oklcha | Self::OklchaLong => {
-                let mut components = Oklcha::from(color).to_f32_array();
-                components[2] /= 360.0;
-                components
-            }
-            Self::Hsla | Self::HslaLong => {
-                let mut components = Hsla::from(color).to_f32_array();
-                components[0] /= 360.0;
-                components
-            }
-            Self::Hsva | Self::HsvaLong => {
-                let mut components = Hsva::from(color).to_f32_array();
-                components[0] /= 360.0;
-                components
-            }
-            Self::Okhsla | Self::OkhslaLong => {
-                let mut components = Okhsla::from(color).to_f32_array();
-                components[0] /= 360.0;
-                components
-            }
+            Self::Oklcha | Self::OklchaLong => Oklcha::from(color).to_f32_array(),
+            Self::Hsla | Self::HslaLong => Hsla::from(color).to_f32_array(),
+            Self::Hsva | Self::HsvaLong => Hsva::from(color).to_f32_array(),
+            Self::Okhsla | Self::OkhslaLong => Okhsla::from(color).to_f32_array(),
+        };
+        if let Some(channel) = self.hue_channel() {
+            components[channel] /= 360.0;
         }
+        components
     }
 }
 

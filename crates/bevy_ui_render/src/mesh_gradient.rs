@@ -1994,19 +1994,7 @@ mod tests {
             MeshGradientColorInterpolation::Vertex,
         ] {
             mesh.set_color_interpolation(mode);
-            for space in [
-                InterpolationColorSpace::LinearRgba,
-                InterpolationColorSpace::Srgba,
-                InterpolationColorSpace::Oklaba,
-                InterpolationColorSpace::Hsla,
-                InterpolationColorSpace::HslaLong,
-                InterpolationColorSpace::Hsva,
-                InterpolationColorSpace::HsvaLong,
-                InterpolationColorSpace::Oklcha,
-                InterpolationColorSpace::OklchaLong,
-                InterpolationColorSpace::Okhsla,
-                InterpolationColorSpace::OkhslaLong,
-            ] {
+            for space in crate::gradient::ALL_COLOR_SPACES {
                 mesh.set_color_space(space);
                 surface.update(&mesh);
                 let before = Arc::clone(surface.bounds());
