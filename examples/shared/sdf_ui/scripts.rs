@@ -1,13 +1,16 @@
 //! Stateless showcase replay. No interactive entities or camera state are reused.
 use super::{fixtures::*, Shape, Vec2};
 pub fn scene(id: &str, size: [u32; 2], frame: u32) -> Result<Vec<Item>> {
+    scene_at(id, size, progress(frame))
+}
+pub fn scene_at(id: &str, size: [u32; 2], u: f32) -> Result<Vec<Item>> {
     if !matches!(id, "scroll" | "zoom" | "radius" | "smooth") {
         return Err("Unknown showcase script");
     }
     let view = viewport(size)?;
     let cell = view / Vec2::new(13., 12.);
     let d = 0.7 * cell.min_element();
-    let u = progress(frame);
+
     let mut items = Vec::with_capacity(146);
     for i in 0..146 {
         let mut item = if i < 130 {

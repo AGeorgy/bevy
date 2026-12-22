@@ -160,3 +160,15 @@ George approved Moving lens and Dashed line, then authorized Codex to review the
 - Rechecked the 16 input reports, material reconstruction and reset bytes, neutral controls, independent nested images and stock comparison records. All 30 stock records reproduced the prior data, including the four documented exclusions. No excluded pair counts as a pass.
 - The coincident variant used a temporary copy of verification/features/src/nested.rs with the blue operand and CPU sample changed from (3, 0), radius 6.71, to (−3, 0), radius 6.37. The same change was made to the independent blue distance in compare_nested.py. The Forge-built macOS debug probe returned zero CPU mismatches. The f64 check found zero pixels above one sRGB code.
 - No cases were skipped within these replays. The earlier package tests and lint results remain the recorded source checks. Other devices, exhaustive full-resolution stress rendering and performance results remain outside this decision.
+
+## T086–T089 · Timing and O01
+
+The first synthetic timing and statistics runs failed the warm-up reset, timeout, invalid data and comparison assertions. After implementation, all 127 package checks and 12 example checks passed. Focused Clippy with warnings denied passed for the renderer library and tests, drawing examples and stress_live (with the workspace system-parameter allowances), and the isolated stock adapter. Rustfmt and whitespace checks passed. Native macOS debug, Forge, Apple M1 Pro Metal, existing target/debug only.
+
+The first stock profile stopped on Bevy's retryable shader state. The next timed out before sample collection. The diagnostic retry identified 131 phase entries for 130 fixtures including a layout node. The harness now waits for pending shader imports and counts distinct authored entities on ready pipelines. The 01, 04, 05 and 06 readiness probes passed. These preliminary records remain outside the timed series.
+
+All 24 eligible full-size paint captures (01–06, both renderers, both sizes) matched the gate C bytes at frame 150. The four scripts and the 1,000-item dense translucent animation at 800 × 420, frame 150, also matched the frozen executables. The latter crosses a submission boundary. The 16 independent audit cases at 256 × 256 frames 0 and 17 and 192 × 192 frame 31 had zero differing bytes. See [the controls](baseline.md) for hardware and limitations.
+
+## T092–T095 · Initial spatial experiments
+
+The selector test initially lacked the registry and schedule. A keep-all implementation failed the panning reference. The selector, schedule, argument and viewport tests passed after implementation. The renderer unit tests additionally exercise actual control restoration with offscreen geometry. Focused Clippy passed for the renderer library and tests, isolated drawing examples, stress_live and the stock adapter. The example harnesses passed 12 tests. The final focused library, argument and variant rerun passed 11 tests. See [the viewport evidence](variants.md) for image coverage and remaining formal comparisons.

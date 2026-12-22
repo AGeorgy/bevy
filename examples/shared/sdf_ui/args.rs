@@ -1,4 +1,4 @@
-//! Shared untimed input contract. A capture runs in its own application.
+//! Shared input contract. A capture runs in its own application.
 use std::{
     fs::OpenOptions,
     io::Write,
@@ -70,6 +70,7 @@ impl Case {
 }
 #[derive(Debug)]
 pub enum Request {
+    Bench(Bench),
     Interactive(usize),
     Capture {
         case: Case,
@@ -134,9 +135,38 @@ impl Request {
                     path,
                 })
             }
-            [flag, ..] if flag == "--bench-v1" => Err(
-                "Timing unavailable before correctness review. Use --verify-v1 for input checks.",
-            ),
+            [flag, id, s, size, r, repeat, out, path]
+                if flag == "--bench-v1"
+                    && s == "--size"
+                    && r == "--repeat"
+                    && out == "--report" =>
+            {
+                let path = PathBuf::from(path);
+                if !path.is_absolute() || path.exists() {
+                    return Err("Expected new absolute report path");
+                }
+                let case = Case::parse(id, show)?;
+                if matches!(case, Case::Matched(7..)) {
+                    return Err("Excluded by stock image review");
+                }
+                let repeat = repeat
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|x| (1..=3).contains(x))
+                    .ok_or("Expected repeat 1..3")?;
+                let size = if size == "native" {
+                    native()?
+                } else {
+                    dimensions(size)?
+                };
+                Ok(Self::Bench(Bench {
+                    case,
+                    id: id.clone(),
+                    size,
+                    repeat,
+                    path,
+                }))
+            }
             _ => Err(USAGE),
         }
     }
@@ -169,5 +199,60 @@ impl Controls {
     }
     pub fn cancel(&mut self) {
         self.cancelled = true;
+    }
+}
+
+#[derive(Debug)]
+pub struct Bench {
+    pub case: Case,
+    pub id: String,
+    pub size: [u32; 2],
+    pub repeat: u8,
+    pub path: PathBuf,
+}
+#[cfg(target_os = "macos")]
+pub fn native() -> Result<[u32; 2], &'static str> {
+    let output = std::process::Command::new("/usr/sbin/system_profiler")
+        .arg("SPDisplaysDataType")
+        .output()
+        .map_err(|_| "Display information unavailable")?;
+    let mut size = None;
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        if let Some(rest) = line.trim().strip_prefix("Resolution: ") {
+            let mut parts = rest.split_whitespace();
+            size = match (parts.next(), parts.next(), parts.next()) {
+                (Some(x), Some("x"), Some(y)) => x
+                    .parse::<u32>()
+                    .ok()
+                    .zip(y.parse::<u32>().ok())
+                    .map(|(x, y)| [x, y]),
+                _ => None,
+            };
+        }
+        if line.trim() == "Main Display: Yes" {
+            return size.ok_or("Native display dimensions unavailable");
+        }
+    }
+    Err("Main display not identified")
+}
+#[cfg(not(target_os = "macos"))]
+pub fn native() -> Result<[u32; 2], &'static str> {
+    Err("Supply explicit physical dimensions on this platform")
+}
+
+/// Only an explicit replay or timing run can opt into a single experiment.
+pub fn selection(args: &[String]) -> Result<(&[String], &str), &'static str> {
+    match args {
+        [request @ .., flag, name] if flag == "--variant" => {
+            if !matches!(
+                request.first().map(String::as_str),
+                Some("--capture-v1" | "--bench-v1")
+            ) || request.iter().any(|v| v == "--variant")
+            {
+                return Err("Expected one variant on a capture or trial");
+            }
+            Ok((request, name))
+        }
+        _ => Ok((args, "untuned")),
     }
 }

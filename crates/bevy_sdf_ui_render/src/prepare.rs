@@ -135,6 +135,7 @@ pub(crate) struct SurfacePass {
 }
 
 pub(crate) fn prepare(
+    profile: Option<Res<crate::diagnostics::FrameProfile>>,
     mut draws: ResMut<Draws>,
     scenes: Res<Scenes>,
     targets: Query<&ViewTarget>,
@@ -145,6 +146,7 @@ pub(crate) fn prepare(
     pipeline: Res<Pipeline>,
     mut variants: ResMut<SpecializedRenderPipelines<Pipeline>>,
 ) {
+    let started = profile.as_ref().map(|_| std::time::Instant::now());
     draws.0.clear();
     let limits = device.limits();
     for (&view, leaves) in &scenes.0 {
@@ -455,8 +457,16 @@ pub(crate) fn prepare(
             bevy_log::error_once!("SDF appearance data exceeds device storage limits");
             continue;
         }
+        let style_bytes = styles.len() as u64 * 16;
         let mut style_buffer = StorageBuffer::from(styles);
+        let write = profile.as_ref().map(|_| std::time::Instant::now());
         style_buffer.write_buffer(&device, &queue);
+        if let (Some(profile), Some(t)) = (&profile, write) {
+            profile.update(|s| {
+                s.upload_ns += t.elapsed().as_nanos() as u64;
+                s.bytes_uploaded += style_bytes;
+            });
+        }
         let sources = isolated_sources(&mut records);
         let capacity = capacity.min(u64::from(u32::MAX)) as usize;
         // A single large compound must remain indivisible. The smaller
@@ -472,8 +482,16 @@ pub(crate) fn prepare(
             continue;
         }
         let upload = |records: Vec<Record>| {
+            let bytes = records.len() as u64 * Record::min_size().get();
             let mut buffer = StorageBuffer::from(records);
+            let write = profile.as_ref().map(|_| std::time::Instant::now());
             buffer.write_buffer(&device, &queue);
+            if let (Some(profile), Some(t)) = (&profile, write) {
+                profile.update(|s| {
+                    s.upload_ns += t.elapsed().as_nanos() as u64;
+                    s.bytes_uploaded += bytes;
+                });
+            }
             device.create_bind_group(
                 "sdf scene",
                 &cache.get_bind_group_layout(&pipeline.layout),
@@ -567,6 +585,9 @@ pub(crate) fn prepare(
                 passes,
             },
         );
+    }
+    if let (Some(profile), Some(t)) = (profile, started) {
+        profile.update(|s| s.prepare_ns = t.elapsed().as_nanos() as u64);
     }
 }
 

@@ -6,7 +6,7 @@ use bevy::{
     prelude::*,
     render::RenderApp,
     sdf::Shape,
-    sdf_ui_render::{SdfSubmission, SdfUiCamera},
+    sdf_ui_render::{diagnostics::Experiment, SdfSubmission, SdfUiCamera},
     window::{MonitorSelection, PresentMode, WindowMode, WindowResolution},
 };
 #[path = "args.rs"]
@@ -53,7 +53,12 @@ fn root(world: &mut World, camera: Entity) -> Entity {
         .id()
 }
 
-fn capture(case: &Case, size: [u32; 2], frame: u32) -> Result<(), Box<dyn std::error::Error>> {
+fn capture(
+    variant: Experiment,
+    case: &Case,
+    size: [u32; 2],
+    frame: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
     let receipt = SdfSubmission::default();
     enum Scene {
         Matched(matched::Stimulus),
@@ -76,8 +81,18 @@ fn capture(case: &Case, size: [u32; 2], frame: u32) -> Result<(), Box<dyn std::e
     offscreen::capture(
         size,
         mask,
+        variant.requested() != "untuned",
         |app, target: RenderTarget| {
+            if variant.requested() != "untuned" {
+                app.sub_app_mut(RenderApp).insert_resource(variant);
+            }
             app.sub_app_mut(RenderApp).insert_resource(receipt.clone());
+            if std::env::var_os("SDF_BOUNDED_CAPTURE").is_some()
+                && matches!(case, Case::Stress { .. } | Case::Diagnostic(_))
+            {
+                app.sub_app_mut(RenderApp)
+                    .insert_resource(bevy::sdf_ui_render::diagnostics::IsolatedTrial);
+            }
             let world = app.world_mut();
             let camera = world.spawn((SdfUiCamera, target, Msaa::Off)).id();
             let root = root(world, camera);
@@ -89,45 +104,53 @@ fn capture(case: &Case, size: [u32; 2], frame: u32) -> Result<(), Box<dyn std::e
             }
             Ok(())
         },
-        |_| receipt.entries() == expected,
+        |app| {
+            let mode = app
+                .get_sub_app(RenderApp)
+                .and_then(|a| a.world().get_resource::<Experiment>());
+            if let Some(e) = mode {
+                println!(
+                    "requested={} actual={} rejected={} fallback={:?}",
+                    e.requested(),
+                    e.actual(),
+                    e.rejected(),
+                    e.fallback()
+                );
+            }
+            receipt.accounted(mode) == expected
+        },
     )?;
-    println!("Submitted {expected} entries at {size:?}, frame {frame}");
+    println!("Accounted for {expected} entries at {size:?}, frame {frame}");
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn native() -> fixtures::Result<[u32; 2]> {
-    let output = std::process::Command::new("/usr/sbin/system_profiler")
-        .arg("SPDisplaysDataType")
-        .output()
-        .map_err(|_| "Display information unavailable")?;
-    let mut size = None;
-    for line in String::from_utf8_lossy(&output.stdout).lines() {
-        if let Some(rest) = line.trim().strip_prefix("Resolution: ") {
-            let mut parts = rest.split_whitespace();
-            size = match (parts.next(), parts.next(), parts.next()) {
-                (Some(x), Some("x"), Some(y)) => x
-                    .parse::<u32>()
-                    .ok()
-                    .zip(y.parse::<u32>().ok())
-                    .map(|(x, y)| [x, y]),
-                _ => None,
-            };
-        }
-        if line.trim() == "Main Display: Yes" {
-            return size.ok_or("Native display dimensions unavailable");
-        }
-    }
-    Err("Main display not identified")
-}
-#[cfg(not(target_os = "macos"))]
-fn native() -> fixtures::Result<[u32; 2]> {
-    Err("Supply explicit physical dimensions on this platform")
-}
-
+#[path = "trial.rs"]
+mod trial;
+use args::native;
 pub fn run(args: &[String], show: bool) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some((flag, paths)) = args.split_first()
+        && flag == "--compare-v1"
+    {
+        return trial::compare_files(paths);
+    }
+    if let [flag, id] = args
+        && flag == "--schedule-v1"
+    {
+        let cases = trial::comparisons::cases(id).ok_or("Unknown comparison ID")?;
+        println!(
+            "v{} {} sweep={} {}",
+            trial::comparisons::VERSION,
+            id,
+            trial::comparisons::sweep(id),
+            cases.join(" ")
+        );
+        return Ok(());
+    }
+    let (args, mode) = args::selection(args)?;
+    let variant = Experiment::select(mode)?;
     match Request::parse(args, show)? {
-        Request::Capture { case, size, frame } => capture(&case, size, frame),
+        Request::Bench(input) => bench(&input, variant),
+        Request::Capture { case, size, frame } => capture(variant, &case, size, frame),
         Request::Verify { case, size, path } => verify::verify(
             &case,
             match size {
@@ -399,4 +422,110 @@ mod tests {
         step(&mut live, Escape);
         assert!(live.input.cancelled);
     }
+}
+
+fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::error::Error>> {
+    use bevy::sdf_ui::{SdfComposition, SdfShape};
+    use bevy::sdf_ui_render::diagnostics::FrameProfile;
+    use fixtures::Group;
+    let size = input.size;
+    let case = &input.case;
+    let expected = if let Case::Matched(n) = case {
+        matched::stimulus(*n, size, 0)?.items.len()
+    } else {
+        items(case, size, 0)?.len()
+    };
+    let receipt = SdfSubmission::default();
+    trial::run(
+        input,
+        variant.requested(),
+        expected,
+        |app, target, profile| {
+            if variant.requested() != "untuned" {
+                app.sub_app_mut(RenderApp).insert_resource(variant);
+            }
+            app.sub_app_mut(RenderApp).insert_resource(receipt.clone());
+            if matches!(case, Case::Stress { .. } | Case::Diagnostic(_)) {
+                app.sub_app_mut(RenderApp)
+                    .insert_resource(bevy::sdf_ui_render::diagnostics::IsolatedTrial);
+            }
+            if profile {
+                app.sub_app_mut(RenderApp).init_resource::<FrameProfile>();
+            }
+            let world = app.world_mut();
+            let camera = world.spawn((SdfUiCamera, target, Msaa::Off)).id();
+            let root = root(world, camera);
+            if let Case::Matched(n) = case {
+                draw::matched_scene(world, root, &matched::stimulus(*n, size, 0)?)?;
+                Ok(vec![])
+            } else {
+                draw::spawn(world, root, &items(case, size, 0)?)
+            }
+        },
+        |world, entities, t| {
+            let angle = core::f32::consts::TAU * (t.rem_euclid(10.) / 10.) as f32;
+            let u = (1. - Vec2::from_angle(angle).x) * 0.5;
+            let list = match case {
+                Case::Stress {
+                    count,
+                    distribution,
+                    animated: true,
+                } => fixtures::stress_pose(*count, *distribution, size, angle)?,
+                Case::Script(id) => scripts::scene_at(id, size, u)?,
+                Case::Diagnostic(id) if id != "diag-sparse" => {
+                    diagnostics::scene_at(id, size, u, angle)?
+                }
+                _ => return Ok(()),
+            };
+            if list.len() != entities.len() {
+                return Err("Lost scene entries");
+            }
+            for (i, (item, &entity)) in list.iter().zip(entities).enumerate() {
+                match case {
+                    Case::Script(id) if id == "radius" => {
+                        if i < 130 && i % 13 == 2 {
+                            world.get_mut::<SdfShape>(entity).unwrap().0 = item.shape.clone();
+                        }
+                    }
+                    Case::Script(id) if id == "smooth" => {
+                        if let Some(Group::Pair {
+                            cutoff,
+                            nested: true,
+                            ..
+                        }) = item.group
+                            && i >= 138
+                        {
+                            world.get_mut::<SdfComposition>(entity).unwrap().0.strength =
+                                (cutoff / 4.).try_into()?;
+                        }
+                    }
+                    Case::Diagnostic(id) if id == "diag-panels" => {
+                        if let Some(Group::Panel { hole }) = item.group
+                            && i == 0
+                        {
+                            let cutter = world.get::<Children>(entity).unwrap()[0];
+                            world.get_mut::<SdfShape>(cutter).unwrap().0 = Shape::circle(hole)?;
+                        }
+                    }
+                    _ => *world.get_mut::<UiTransform>(entity).unwrap() = draw::transform(item),
+                }
+            }
+            Ok(())
+        },
+        |app, _| {
+            let mode = app.sub_app(RenderApp).world().get_resource::<Experiment>();
+            trial::Observation {
+                count: receipt.accounted(mode),
+                mode: mode.map(|e| (e.actual(), e.fallback(), e.rejected())),
+            }
+        },
+        |app| {
+            let s = app
+                .sub_app(RenderApp)
+                .world()
+                .resource::<FrameProfile>()
+                .take();
+            serde_json::json!({"extract_ns":s.extract_ns,"prepare_ns":s.prepare_ns,"upload_ns":s.upload_ns,"bytes_uploaded":s.bytes_uploaded,"band_wait_ns":s.band_wait_ns,"encode_ns":s.encode_ns,"passes":s.passes,"draws":s.draws,"candidates":s.candidates,"entries":s.entries,"gpu_ns":s.gpu_ns,"evaluations":s.evaluations})
+        },
+    )
 }

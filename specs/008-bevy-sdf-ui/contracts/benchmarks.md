@@ -4,14 +4,14 @@ Planning disposition for [alignment CHK019 and CHK023](../checklists/alignment.m
 
 ## Entry points and identity
 
-Future example arguments, after the example argument separator:
+Example arguments, after the example argument separator:
 
 ```text
 sdf_ui_showcase --bench-v1 <scroll|zoom|radius|smooth> --size <1920x1080|native> --repeat <1|2|3> --report <absolute-new-file>
 sdf_ui_stress --bench-v1 <count-distribution-motion|match-NN|diag-ID> --size <1920x1080|native> --repeat <1|2|3> --report <absolute-new-file>
 ```
 
-Counts are positive decimal integers. Distribution is spread100, dense100 or dense50. Motion is static or animated. Example IDs include 100000-dense50-animated and match-03. Only 1000, 10000 and 100000 count toward the fixed matrix. Refuse invalid arguments, unavailable dimensions or overwriting evidence. Isolate benchmark selection, clock, camera and edits from interactive state on success, failure and cancellation. The present contract specifies behavior of future binaries. No additional build profile or target is authorized.
+Counts are positive decimal integers. Distribution is spread100, dense100 or dense50. Motion is static or animated. Example IDs include 100000-dense50-animated and match-03. Only 1000, 10000 and 100000 count toward the fixed matrix. Refuse invalid arguments, unavailable dimensions or overwriting evidence. Isolate benchmark selection, clock, camera and edits from interactive state on success, failure and cancellation. No additional build profile or target is authorized.
 
 Use one physical output of width W and height H. Native means actual physical drawable dimensions at the display’s native mode. Record both dimensions, backing scale and any mismatch. An unavailable native mode stays unverified. For equal dimensions reuse an identical report with both labels. Use top-left origin, x right, y down, clockwise degrees, centered pivots, one logical unit per output pixel after scale compensation, transparent UI over opaque linear RGB (0.03,0.03,0.03), one view, SDR, no postprocessing, no multisampling, edge antialiasing on. Hide diagnostic overlays. Record effective output format and actual antialias settings.
 
@@ -99,6 +99,12 @@ These are additional controls, separate from the 18 cases per size. Accept the f
 
 All diagnostic geometry stays on screen. Reject an unsupported size if the sparse cells cannot contain the 8 px shapes with a 1 px fringe or the panel cells cannot contain the stroked panels. Viewport crop of an effect fringe is allowed only in these supplementary scenes. Include the same crop in both controls.
 
+## Reduced gate B
+
+The initial baseline uses one shared 600-second wall-clock budget from the stop request, including setup, profiles, warm-ups, retries, waits and stalls. Keep the original deadline on interruption. Reuse earlier complete runs and the frozen controls. Use the existing 1080p scroll sequence plus one 1080p attempt each for diag-sparse and diag-dense first. Then sample representative primary scenes if time permits. Never shorten the 5 + 30 second intervals to fit. A single completed repeat is descriptive only.
+
+Record an interrupted attempt as cancelled and an unstarted repeat as deferred. A full 60 seconds without completion remains a timeout if it occurs before the shared deadline. None of these outcomes supports a performance claim. Preserve O01 attribution and all actual results. After this reduced gate proceed to the optimization tasks unless output or execution failed. Reserve exhaustive measurements, matched three-repeat decisions and full sweeps for later verification. The rules below describe that full protocol wherever it differs from this exception.
+
 ## Comparison schedule (A4)
 
 Minimum per implemented alternative: use every named case in its row below at 1920 × 1080 on the reference Mac. The short names sparse, dense, panels, lines and reduced mean the five diag IDs above. Scroll, zoom, radius and smooth are the four showcase scripts. H means 100000-dense50-animated. B4 uses all 18 primary cases at this size. In addition, run the distinguishing checks in the [catalogue](../coverage.md#optimization-coverage), including all branch alternatives and edge cases. If a selected scene never engages the variant, add a versioned activating case with identical inputs for its controls. An inactive comparison cannot establish a speedup.
@@ -113,7 +119,7 @@ Minimum per implemented alternative: use every named case in its row below at 19
 | B1–B3 | sparse, dense, lines, smooth |
 | B4 | All primary cases at 1920 × 1080, plus the moving-hole and removal correctness controls |
 
-Use the same three paired repeats per timed comparison against untuned and immediate controls. When they are identical one comparison suffices. Keep quality, build conditions and stimulus fixed. Include total pass cost. Label hardware limitations or unavailable timings explicitly. Run a full sweep with the cumulative correct configuration after O07, O20 and O34, then with the final selected configuration after B1–B4. A sweep covers both sizes, all 36 local stress combinations, eight showcase combinations and the ten stock pairs per size where equivalent. Repeat applicable visual acceptance before timing. Retain the five diagnostics in baseline and final comparisons at both sizes, separately from the sweep totals. No default selection solely from targeted results. Do not require a full sweep per individual alternative.
+Use the same three paired repeats per timed comparison against untuned and immediate controls. When they are identical one comparison suffices. Keep quality, build conditions and stimulus fixed. Include total pass cost. Label hardware limitations or unavailable timings explicitly. Run a full sweep with the cumulative correct configuration after O07, O20 and O34, then with the final selected configuration after B1–B4. A sweep covers both sizes, all 36 local stress combinations, eight showcase combinations and the ten stock pairs per size where equivalent. Repeat applicable visual acceptance before timing. Retain the five diagnostics in later full baseline and final comparisons at both sizes, separately from the sweep totals. No default selection solely from targeted results. Do not require a full sweep per individual alternative.
 
 ## Evidence and decision rules
 

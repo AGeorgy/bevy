@@ -15,6 +15,7 @@ use std::path::PathBuf;
 pub fn capture(
     size: [u32; 2],
     mask: bool,
+    experiment: bool,
     setup: impl FnOnce(&mut App, RenderTarget) -> Result<(), &'static str>,
     ready: impl Fn(&App) -> bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -23,18 +24,23 @@ pub fn capture(
         return Err("Expected a new absolute DUMP path".into());
     }
     let mut app = App::new();
+    let plugins = DefaultPlugins
+        .set(WindowPlugin {
+            primary_window: None,
+            exit_condition: ExitCondition::DontExit,
+            ..default()
+        })
+        .set(RenderPlugin {
+            synchronous_pipeline_compilation: true,
+            ..default()
+        })
+        .disable::<WinitPlugin>();
     app.add_plugins(
-        DefaultPlugins
-            .set(WindowPlugin {
-                primary_window: None,
-                exit_condition: ExitCondition::DontExit,
-                ..default()
-            })
-            .set(RenderPlugin {
-                synchronous_pipeline_compilation: true,
-                ..default()
-            })
-            .disable::<WinitPlugin>(),
+        if experiment || std::env::var_os("SDF_BOUNDED_CAPTURE").is_some() {
+            plugins.disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>()
+        } else {
+            plugins
+        },
     )
     .insert_resource(ClearColor(if mask {
         Color::BLACK

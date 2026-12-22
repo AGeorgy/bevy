@@ -16,6 +16,10 @@ use bevy_render::{
 #[derive(Resource, Default, Clone)]
 pub struct SdfSubmission(alloc::sync::Arc<core::sync::atomic::AtomicUsize>);
 impl SdfSubmission {
+    /// Count submitted entries plus proven rejections for a single-view trial.
+    pub fn accounted(&self, experiment: Option<&crate::diagnostics::Experiment>) -> usize {
+        self.entries() + experiment.map_or(0, crate::variants::Experiment::rejected)
+    }
     /// Number of complete entries submitted by the last SDF camera.
     pub fn entries(&self) -> usize {
         self.0.load(core::sync::atomic::Ordering::Acquire)
@@ -23,12 +27,17 @@ impl SdfSubmission {
 }
 
 pub(crate) fn draw(
+    profile: Option<Res<crate::diagnostics::FrameProfile>>,
+    trial: Option<Res<crate::diagnostics::IsolatedTrial>>,
+    device: Res<bevy_render::renderer::RenderDevice>,
+    queue: Res<bevy_render::renderer::RenderQueue>,
     receipt: Option<Res<SdfSubmission>>,
     view: ViewQuery<(&ViewTarget, &ExtractedCamera)>,
     draws: Res<Draws>,
     cache: Res<PipelineCache>,
     mut context: RenderContext,
 ) {
+    let started = profile.as_ref().map(|_| std::time::Instant::now());
     let scene = draws.0.get(&view.entity());
     let (target, camera) = view.into_inner();
     let ready = scene.filter(|draw| {
@@ -58,6 +67,67 @@ pub(crate) fn draw(
             pass.draw(0..3, 0..1);
         }
     }
+    // Only the standalone benchmark owns an unshared target. Queue its
+    // bands before Bevy submits the final copy. Poll between submissions
+    // so cancellation cannot leave the entire workload queued on Metal.
+    if trial.is_some()
+        && let Some(draw) = ready
+        && draw.passes.is_empty()
+        && camera.viewport.is_none()
+    {
+        let size = target.main_texture().size();
+        let rows = (300_000_000 / (size.width as usize * draw.entries.max(1))).max(1) as u32;
+        if rows < size.height {
+            use bevy_render::render_resource::{CommandEncoderDescriptor, PollType};
+            let mut waited = std::time::Duration::ZERO;
+            for y in (0..size.height).step_by(rows as usize) {
+                let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
+                    label: Some("isolated trial"),
+                });
+                {
+                    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some("bounded fullscreen scan"),
+                        color_attachments: &[Some(target.get_unsampled_color_attachment())],
+                        ..Default::default()
+                    });
+                    pass.set_scissor_rect(0, y, size.width, rows.min(size.height - y));
+                    pass.set_pipeline(cache.get_render_pipeline(draw.id).unwrap());
+                    if let Some(inputs) = &draw.inputs {
+                        pass.set_bind_group(1, &**inputs, &[]);
+                    }
+                    for group in &draw.groups {
+                        pass.set_bind_group(0, &**group, &[]);
+                        pass.draw(0..3, 0..1);
+                    }
+                }
+                let index = queue.submit([encoder.finish()]);
+                let before = std::time::Instant::now();
+                device
+                    .wgpu_device()
+                    .poll(PollType::Wait {
+                        submission_index: Some(index.expect("Metal trial submission failed")),
+                        timeout: None,
+                    })
+                    .expect("trial submission failed");
+                waited += before.elapsed();
+            }
+            if let (Some(profile), Some(t)) = (profile, started) {
+                profile.update(|s| {
+                    s.encode_ns = t.elapsed().saturating_sub(waited).as_nanos() as u64;
+                    s.band_wait_ns = waited.as_nanos() as u64;
+                    s.passes = size.height.div_ceil(rows) as usize;
+                    s.draws = s.passes * draw.groups.len();
+                    s.entries = draw.entries;
+                });
+            }
+            if let Some(stats) = receipt {
+                stats
+                    .0
+                    .store(draw.entries, core::sync::atomic::Ordering::Release);
+            }
+            return;
+        }
+    }
     // Even an empty or pending scene must honor this camera's clear operation.
     let mut pass = context.begin_tracked_render_pass(RenderPassDescriptor {
         label: Some("fullscreen SDF UI"),
@@ -83,6 +153,14 @@ pub(crate) fn draw(
     for group in &draw.groups {
         pass.set_bind_group(0, group, &[]);
         pass.draw(0..3, 0..1);
+    }
+    if let (Some(profile), Some(t)) = (profile, started) {
+        profile.update(|s| {
+            s.encode_ns = t.elapsed().as_nanos() as u64;
+            s.passes = 1 + draw.passes.len();
+            s.draws = draw.groups.len() + draw.passes.len();
+            s.entries = draw.entries;
+        });
     }
     if let Some(stats) = receipt {
         stats

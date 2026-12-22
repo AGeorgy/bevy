@@ -12,6 +12,8 @@ fn validate_modes() {
     };
     assert!(parse("", false).is_ok());
     for bad in [
+        "--bench-v1 match-07 --size 1920x1080 --repeat 1 --report /tmp/excluded.json",
+        "--bench-v1 match-01 --size 1920x1080 --repeat 4 --report /tmp/invalid.json",
         "--count 0",
         "--count +2",
         "--count -1",
@@ -89,4 +91,27 @@ fn routes_preserve_identity() {
     );
     assert_eq!(size, None);
     assert_eq!(path, dest);
+    let Request::Bench(b) = parse(&format!(
+        "--bench-v1 match-01 --size 1920x1080 --repeat 3 --report {}",
+        dest.display()
+    )) else {
+        panic!()
+    };
+    assert_eq!(
+        (b.id, b.case, b.size, b.repeat, b.path),
+        ("match-01".into(), Case::Matched(1), [1920, 1080], 3, dest)
+    );
+}
+#[test]
+fn variant_keeps_scene_and_phase() {
+    let mut argv: Vec<_> = "--capture-v1 scroll --size 1920x1080 --frame 150"
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    let original = argv.clone();
+    assert_eq!(selection(&argv).unwrap().1, "untuned");
+    argv.extend(["--variant".into(), "o02-grid".into()]);
+    assert_eq!(selection(&argv).unwrap(), (original.as_slice(), "o02-grid"));
+    argv.extend(["--variant".into(), "o02-tree".into()]);
+    assert!(selection(&argv).is_err());
 }

@@ -6,7 +6,7 @@
 
 ## Summary
 
-Build three feature-gated crates for fullscreen 2D shapes on existing UI layout. Deliver correct shapes, ordered groups, Boolean composition, gradients and effects in a text-free showcase. Supply a separate stress application. Verify appearance, measure the untuned baseline, then implement the full optimization catalogue. Spatial filtering is the leading proposal. No speed claim, performance test or source change is part of this planning phase.
+Build three feature-gated crates for fullscreen 2D shapes on existing UI layout. Deliver correct shapes, ordered groups, Boolean composition, gradients and effects in a text-free showcase. Supply a separate stress application. Verify appearance, measure the [time-limited untuned baseline](contracts/benchmarks.md#reduced-gate-b), then implement the full optimization catalogue. Spatial filtering is the leading proposal. No speed claim, performance test or source change is part of this planning phase.
 
 ### Decisions for task creation
 

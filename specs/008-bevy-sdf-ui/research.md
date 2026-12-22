@@ -19,3 +19,7 @@ This is local feature design. All new names and defaults below are proposals. No
 ## Evidence still owed
 
 All four planning questions have design contracts. Runtime evidence remains open. Check degenerate roots, effect reach, precision, target memory and fallback cost during implementation. If valid inputs exceed attainable precision or device limits, report the smallest reproducer and revisit feasibility. No silent scope cuts, loosened thresholds, speculative speed claims or alternative build targets.
+
+## O02 · Initial viewport experiments
+
+The [assessment register](../../.specify/assessments/bevy-sdf-ui/research.md) identifies broad-phase visibility, conservative bounds and ordered processing. The local geometry implementation at `770f45f8f` already projects shape contours using [transformed 2D bounds](https://iquilezles.org/articles/bboxes2d/). A box around the node itself can miss an outer stroke. The experiment bounds only supported independent shapes, includes a conservative fringe and retains unknown support. The [Vello binning shader](https://raw.githubusercontent.com/linebender/vello/main/vello_shaders/shader/binning.wgsl) and [rectangle discussion](https://github.com/linebender/vello/issues/187) give context for separating bounds from path evaluation. The shader link is a moving reference. No revision or transferable performance result was verified. O02 uses CPU broad phases and an authored-order mask. It does not import tile rasterization or assume that a bounded operand can be removed from a Boolean expression.

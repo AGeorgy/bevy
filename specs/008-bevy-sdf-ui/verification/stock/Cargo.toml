@@ -8,6 +8,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+serde_json = "1"
 bevy = { path = "upstream", default-features = false, features = ["default_app", "default_platform", "ui_api", "ui_bevy_render"] }
 
 [package.metadata.baseline]

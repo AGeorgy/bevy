@@ -1,31 +1,30 @@
-# Validation guide for the planned feature
+# SDF UI validation guide
 
-**Status** — Future acceptance guide. No SDF code or evidence is supplied by the plan. Commands referring to the proposed package, examples or baseline adapter become runnable after implementation. Run from the repository root. Do not start timings during planning.
+The working renderer has passed the local [correctness gate](evidence/correctness.md). The [reduced baseline](evidence/baseline.md) controls entry into optimization. Run commands from the repository root.
 
 ## Preparation
 
-Use George’s Mac with Metal, the checkout toolchain, the existing macOS debug target and the [mbx shim](../../docs/agents/rust-tools.md). No alternate target, profile, simulator or cache experiment. Existing debug builds may still consume space. Stop before a command that would change the target location. Keep evidence outside the target tree.
+Use George’s Mac with Metal, the checkout toolchain, the existing macOS debug target and the [SDF Forge wrapper](../../docs/agents/rust-tools.md). No alternate target, profile, simulator or cache experiment. Existing debug builds may still consume space. Stop before a command that would change the target location. Keep evidence outside the target tree.
 
 ```sh
-export PATH="$HOME/.local/share/bevy-tools/shims:$PATH"
-command -v cargo
-rustc -V
-cargo clippy --version
+export CARGO_TARGET_DIR="$PWD/target"
+docs/agents/sdf-forge doctor
+docs/agents/sdf-forge clippy --version
 git status --short --branch
 git rev-parse HEAD
 export WGPU_BACKEND=metal
 export EVIDENCE="$(mktemp -d "$HOME/Downloads/sdf-ui-evidence.XXXXXX")"
 ```
 
-Expect the Bevy shim, Rust compatible with 1.100.0 and a known revision. Use an existing writable evidence parent if Downloads is unavailable. Archive reviewed evidence before cleanup. Record any dirty build separately. Follow [focused verification](../../docs/agents/verification.md).
+Expect Forge with Rust 1.100.1 and a known revision. Use an existing writable evidence parent if Downloads is unavailable. Archive reviewed evidence before cleanup. Record any dirty build separately. Follow [focused verification](../../docs/agents/verification.md).
 
 ## Feature isolation
 
-Future commands for the agreed existing debug target. The feature names are planned, not installed. Use the same output directory sequentially.
+Use the same output directory sequentially.
 
 ```sh
-cargo tree -p bevy --no-default-features --features sdf_ui -e normal
-cargo run --features sdf_ui --example sdf_ui_showcase
+docs/agents/sdf-forge tree -p bevy --no-default-features --features sdf_ui -e normal
+docs/agents/sdf-forge run --features sdf_ui --example sdf_ui_showcase
 ```
 
 The first dependency tree must include layout and omit stock UI drawing. The second selects stock defaults as well, allowing the two-camera comparison. Inspect overlaid transparent regions, camera order and independent recovery on the same window. Timed SDF-only examples use the profile below.
@@ -35,14 +34,14 @@ The first dependency tree must include layout and omit stock UI drawing. The sec
 For each story first run its new assertion against the incomplete behavior, confirm the intended failure, then repeat against the change. Reject skipped or zero-test results. The planned integration test targets are listed in [the plan](plan.md#source-code-repository-root).
 
 ```sh
-cargo test -p bevy_sdf --test geometry
-cargo test -p bevy_sdf_ui --test composition
-cargo test -p bevy_sdf_ui_render --test views
-cargo test -p bevy_sdf_ui_render --test catalogue
-cargo test -p bevy_sdf_ui_render --test fixtures
-cargo clippy -p bevy_sdf -p bevy_sdf_ui -p bevy_sdf_ui_render --all-targets
-cargo run --no-default-features --features sdf_ui --example sdf_ui_showcase
-cargo run --no-default-features --features sdf_ui --example sdf_ui_stress -- --count 1000
+docs/agents/sdf-forge test -p bevy_sdf --test geometry
+docs/agents/sdf-forge test -p bevy_sdf_ui --test composition
+docs/agents/sdf-forge test -p bevy_sdf_ui_render --test views
+docs/agents/sdf-forge test -p bevy_sdf_ui_render --test catalogue
+docs/agents/sdf-forge test -p bevy_sdf_ui_render --test fixtures
+docs/agents/sdf-forge clippy -p bevy_sdf -p bevy_sdf_ui -p bevy_sdf_ui_render --all-targets
+docs/agents/sdf-forge run --no-default-features --features sdf_ui --example sdf_ui_showcase
+docs/agents/sdf-forge run --no-default-features --features sdf_ui --example sdf_ui_stress -- --count 1000
 ```
 
 - **Layout and views** — A stock camera remains unchanged beside a selected SDF view. Place one incompatible visual on each camera. Only those visuals are skipped and diagnosed. Correct targeting restores them without disrupting other content. Scroll nested clips, resize, rotate a 2× stretched ellipse by 45° and compare both stroke modes. Check fixed nodes and clip overrides.
@@ -52,14 +51,14 @@ cargo run --no-default-features --features sdf_ui --example sdf_ui_stress -- --c
 
 For the native macOS debug gallery, use the [editor controls, Forge commands and verification matrix](evidence/catalogue.md#native-debug-verification). The reference drawings and Metal captures use the same phase identifiers.
 
-See [the standalone stress application](evidence/fixtures.md) for the native debug controls, deterministic captures, input-only verification and stock adapter. The timing commands below remain reserved for the later measurement phase.
+See [the standalone stress application](evidence/fixtures.md) for the native debug controls, deterministic captures, input-only verification and stock adapter. Run the timing commands below only after the visual gate.
 
 ## Matched images
 
 Build sequentially and retain copies of the resulting executables with their actual revision IDs and asset directory identities. Never attribute a dirty binary to clean HEAD. Example for one candidate still after a clean candidate build:
 
 ```sh
-cargo build --no-default-features --features sdf_ui --example sdf_ui_showcase --example sdf_ui_stress
+docs/agents/sdf-forge build --no-default-features --features sdf_ui --example sdf_ui_showcase --example sdf_ui_stress
 tools=.agents/tools/render-verification
 python3 "$tools/capture.py" "$EVIDENCE/candidate" --revision HEAD --backend metal --scene audit-05-frame0 --size 256 256 --frames 1 -- target/debug/examples/sdf_ui_showcase --capture-v1 audit-05 --size 256x256 --frame 0
 ```
@@ -74,7 +73,7 @@ This generic diff is diagnostic. Compare coverage separately from paint and opac
 
 ## Measurement and optimization
 
-After visual acceptance, save the untuned revision and enable O01 measurement. Use [the complete scene definitions and procedure](contracts/benchmarks.md). These example invocations each cover just one repeat:
+After visual acceptance, save the untuned revision and enable O01 measurement. Follow [reduced gate B](contracts/benchmarks.md#reduced-gate-b) first. The three-repeat protocol below applies to later verification. Use [the complete scene definitions and procedure](contracts/benchmarks.md). These example invocations each cover just one repeat:
 
 ```sh
 target/debug/examples/sdf_ui_showcase --bench-v1 smooth --size 1920x1080 --repeat 1 --report "$EVIDENCE/smooth-1080-1.json"
@@ -82,6 +81,34 @@ target/debug/examples/sdf_ui_stress --bench-v1 100000-dense50-animated --size na
 target/debug/examples/sdf_ui_stress --bench-v1 match-02 --size 1920x1080 --repeat 1 --report "$EVIDENCE/match-02-1080-1.json"
 ```
 
-The proposed stock-only adapter accepts the same match arguments. Link it to the pinned clean stock sources with the same example inputs and without the SDF package. Build sequentially through mbx against the existing debug target. Do not create a second target or modify clean upstream. Retain the two binaries independently. If this is unavailable, stock parity stays open.
+The stock-only adapter accepts the same match arguments. Link it to the pinned clean stock sources with the same example inputs and without the SDF package. Build sequentially through the repository SDF wrapper against the existing debug target. Do not create a second target or modify clean upstream. Retain the two binaries independently. If this is unavailable, stock parity stays open.
 
-Each distinct size has four showcase, 18 stress and ten stock comparison cases. Use three repeats, five seconds warm-up then 30 seconds measured, matched AB pairs for comparisons. Require every showcase repeat to meet 60 FPS for at least 95% of frames. Stress measures scaling without an FPS floor. Hold incorrect output and crashes for correction. Record a 60-second stall as a timeout with no speedup claim. After attempting the available baselines, follow [the optimization contract](contracts/optimization.md) and repeat the same evidence collection. Use stock noise separately for median and p95. Report Mac debug results only, missing counters, unresolved stock equivalence and unavailable capabilities explicitly.
+For later exhaustive verification, each distinct size has four showcase, 18 stress and ten stock comparison cases. Use three repeats, five seconds warm-up then 30 seconds measured, matched AB pairs for comparisons. Require every showcase repeat to meet 60 FPS for at least 95% of frames. Stress measures scaling without an FPS floor. Hold incorrect output and crashes for correction. Record a 60-second stall as a timeout with no speedup claim. After attempting the available baselines, follow [the optimization contract](contracts/optimization.md) and repeat the same evidence collection. Use stock noise separately for median and p95. Report Mac debug results only, missing counters, unresolved stock equivalence and unavailable capabilities explicitly.
+
+### Serial Mac control run
+
+The exhaustive run is stopped. Preserve its evidence. For the shortened gate, `verification/short_baseline.py` consumes the existing runs directory with the original identity and budget.json. The latter records the start and deadline as Unix seconds. Never recreate the budget to retry. The runner reuses the saved scroll reports and skips existing cases. Do not restart the exhaustive command below until the later full verification phase.
+
+Use the verified stock export and the isolated drawing consumer from [the fixture guide](evidence/fixtures.md). Keep the same native debug target for both builds.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/target" WGPU_BACKEND=metal RUST_LOG=warn
+v=specs/008-bevy-sdf-ui/verification
+docs/agents/sdf-forge build --manifest-path "$v/features/Cargo.toml" --features drawing --example sdf_ui_showcase --example sdf_ui_stress
+docs/agents/sdf-forge build --manifest-path "$v/stock/Cargo.toml"
+# Compare the instrumented captures with gate C before collecting timings.
+export EVIDENCE="$(mktemp -d /private/tmp/sdf-baseline.XXXXXX)"
+python3 -B "$v/baseline.py" "$EVIDENCE/runs" > "$EVIDENCE/progress.log"
+```
+
+Use the same directory to resume between attempts. A changed identity or failed report requires investigation and a fresh directory. Keep the old directory. The runner captures O01 separately with `SDF_O01=1` before each untuned case and size. Leave this variable unset for production intervals. Only 01–06 currently qualify for the three alternating matched pairs. The runner invokes `sdf_ui_stress --compare-v1` with six paths in stock/untuned order and checks both metrics from raw samples. See [the control record](evidence/baseline.md) for limitations.
+
+### Isolated viewport experiments
+
+With the current drawing examples, `target/debug/examples/sdf_ui_stress --schedule-v1 O02` lists the A4 fixtures. Append exactly one `--variant o02-grid` or `--variant o02-tree` to an SDF capture or measurement. Omit the option or select `--variant untuned` to use the ordinary control. Use distinct report paths. The original control binaries remain archived separately. No selector is installed in normal interactive use.
+
+```sh
+DUMP="$EVIDENCE/scroll-grid.rgba" SDF_BOUNDED_CAPTURE=1 target/debug/examples/sdf_ui_showcase --capture-v1 scroll --size 1920x1080 --frame 150 --variant o02-grid
+```
+
+Check the actual mode, fallback and rejection count. A variant with no rejection supplies no evidence of saved work. A completed single run cannot justify a default change. See [initial comparisons](evidence/variants.md).

@@ -1,6 +1,9 @@
 //! Supplemental scenes. These do not replace the eighteen primary cases.
 use super::{fixtures::*, Shape, Vec2};
 pub fn scene(id: &str, size: [u32; 2], frame: u32) -> Result<Vec<Item>> {
+    scene_at(id, size, progress(frame), theta(frame))
+}
+pub fn scene_at(id: &str, size: [u32; 2], u: f32, angle: f32) -> Result<Vec<Item>> {
     let view = viewport(size)?;
     let count = match id {
         "diag-sparse" => 1000,
@@ -16,7 +19,7 @@ pub fn scene(id: &str, size: [u32; 2], frame: u32) -> Result<Vec<Item>> {
         Vec::with_capacity(count)
     };
     if id == "diag-zoom" {
-        let factor = 1. - 0.75 * progress(frame);
+        let factor = 1. - 0.75 * u;
         for item in &mut items {
             item.center = view * 0.5 + (item.center - view * 0.5) * factor;
             item.scale *= factor;
@@ -43,7 +46,7 @@ pub fn scene(id: &str, size: [u32; 2], frame: u32) -> Result<Vec<Item>> {
                     );
                     item.center = cell * (Vec2::new((i % 20) as f32, (i / 20) as f32) + 0.5);
                     item.group = Some(Group::Panel {
-                        hole: s * (0.1 + if i == 0 { 0.05 * progress(frame) } else { 0. }),
+                        hole: s * (0.1 + if i == 0 { 0.05 * u } else { 0. }),
                     });
                     item
                 }
@@ -59,13 +62,13 @@ pub fn scene(id: &str, size: [u32; 2], frame: u32) -> Result<Vec<Item>> {
                     }?;
                     let mut item = Item::new(shape, Vec2::new(29., 21.));
                     item.width = 2.;
-                    item.place(i, view, false, theta(frame));
+                    item.place(i, view, false, angle);
                     item
                 }
                 _ => {
                     let mut item = template(i % 13, 64.)?;
                     let normalization = item.scale;
-                    item.place(i, view, true, theta(frame));
+                    item.place(i, view, true, angle);
                     item.scale *= normalization;
                     item
                 }

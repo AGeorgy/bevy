@@ -57,12 +57,15 @@ pub(crate) enum Misplaced {
 }
 
 pub(crate) fn extract(
+    experiment: Option<ResMut<crate::variants::Experiment>>,
+    profile: Option<Res<crate::diagnostics::FrameProfile>>,
     mut commands: Commands,
     mut previous_conflicts: Local<EntityHashMap<Misplaced>>,
     cameras: Extract<Query<(RenderEntity, &Camera), With<SdfUiCamera>>>,
     visuals: Extract<Res<StockUiVisuals>>,
     nodes: Extract<Query<(LayoutNode, EntityRef)>>,
 ) {
+    let started = profile.as_ref().map(|_| std::time::Instant::now());
     let mut scenes = Scenes::default();
     let mut conflicts = EntityHashMap::default();
     let mut first_occurrence = |entity, kind| {
@@ -256,7 +259,27 @@ pub(crate) fn extract(
     for leaves in scenes.0.values_mut() {
         leaves.sort_by_key(|leaf| leaf.stack);
     }
+    if let Some(mut selection) = experiment {
+        selection.begin();
+        if let Ok((entity, camera)) = cameras.single()
+            && let Some(viewport) = SdfUiCamera::viewport(camera)
+            && let Some(leaves) = scenes.0.get_mut(&entity)
+        {
+            selection.filter(leaves, viewport.size().as_vec2());
+        }
+    }
     *previous_conflicts = conflicts;
+    if let (Some(profile), Some(t)) = (profile, started) {
+        profile.update(|s| {
+            s.extract_ns = t.elapsed().as_nanos() as u64;
+            s.candidates = scenes
+                .0
+                .values()
+                .flatten()
+                .filter(|l| matches!(l.geometry, Item::Shape(_)))
+                .count();
+        });
+    }
     commands.insert_resource(scenes);
 }
 

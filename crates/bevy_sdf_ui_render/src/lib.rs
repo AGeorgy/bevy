@@ -82,3 +82,5 @@ pub use pass::SdfSubmission;
 mod prepare;
 pub use extract::StockUiVisuals;
 pub mod capture;
+pub mod diagnostics;
+mod variants;
