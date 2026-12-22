@@ -17,6 +17,8 @@ pub(super) enum Control {
 #[derive(Default)]
 pub(super) struct Settings {
     ramp: usize,
+    inspection: usize,
+    modifier: usize,
     lights: bool,
     effects: bool,
     paused: bool,
@@ -214,6 +216,12 @@ pub(super) fn update(
                 })
             })
     };
+    if keys.just_pressed(KeyCode::KeyD) {
+        settings.inspection = (settings.inspection + 1) % 8;
+    }
+    if keys.just_pressed(KeyCode::KeyM) {
+        settings.modifier = (settings.modifier + 1) % 6;
+    }
     if active(Control::Ramp, KeyCode::KeyG) {
         settings.ramp = (settings.ramp + 1) % 6;
     }
@@ -236,6 +244,58 @@ pub(super) fn update(
         .or_else(|| window.cursor_position());
     for (id, swatch, shape, transform, node) in &shapes {
         let mut item = commands.entity(id);
+        use bevy::sdf::modifiers::{Modifier, Repetition};
+        use SdfInspection::*;
+        let mode = [
+            Paint, Bands, Distance, Maximum, Direction, Magnitude, Bounds, Probe,
+        ][settings.inspection];
+        item.insert(mode);
+        item.remove::<SdfProbe>();
+        if mode == Probe
+            && let Some(pos) = cursor
+            && let Some(point) = bevy::sdf_ui_render::local_sample(
+                pos * window.scale_factor(),
+                Vec2::ZERO,
+                transform,
+                node.inverse_scale_factor(),
+                None,
+            )
+            && point.abs().max_element() <= 60.
+            && let Some(probe) = SdfProbe::new(point)
+        {
+            item.insert(probe);
+        }
+        item.remove::<(SdfCopies, SdfModifiers)>();
+        match settings.modifier {
+            1 => {
+                item.insert(SdfModifiers(vec![
+                    Modifier::offset(3.).unwrap(),
+                    Modifier::shell(3.).unwrap(),
+                ]));
+            }
+            2 => {
+                item.insert(SdfModifiers(vec![Modifier::bands(
+                    14.,
+                    2.,
+                    settings.phase * 2.,
+                )
+                .unwrap()]));
+            }
+            3 => {
+                item.insert(SdfModifiers(vec![
+                    Modifier::wave(7., 42., settings.phase).unwrap()
+                ]));
+            }
+            4 => {
+                item.insert(SdfModifiers(vec![Modifier::twist(0.018).unwrap()]));
+            }
+            5 => {
+                let copies =
+                    Repetition::grid([42.; 2], [-1, 1], [-1, 1], true, [true, false]).unwrap();
+                item.insert(SdfCopies(copies));
+            }
+            _ => {}
+        }
         if settings.ramp == 5 {
             item.remove::<SdfGradients>();
         } else {

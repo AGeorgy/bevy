@@ -33,12 +33,12 @@ Set SDF_CAPTURE to a separate absolute PNG path per run for optional image outpu
 
 ## Still open
 
-These are development probes. The CPU and GPU fields share mathematical assumptions. Independent reference images, tolerance review, all parameter extremes, full motion replay and other platforms remain unverified. A passing hard-coverage grid cannot establish distance or derivative accuracy everywhere. The full gallery editing matrix, analytic field diagnostics, fixed-axis maximum metric, painted bounds, finite and variable repetition, decorative combinations, general implicit-boundary refinement and reference capture runner remain incomplete.
+See [the follow-up visual audit](visual-audit.md) for the independent images, inspection modes, modifier checks and dedicated effect passes. The original catalogue comparison still shares field assumptions with the shader. Full parameter extremes, motion replay, the complete editing matrix and other platforms remain unverified. Analytic CPU probes cover the named base cases. The direction display also uses sampled derivatives, and implicit boundary certification has limited domain support.
 
-The current effect filter samples the surface directly in a single fullscreen shader. Large radii can reveal sampling structure. Separate full-resolution effect passes remain pending. Occlusion uses explicit disk blockers in receiver-local space. Arbitrary scene geometry is not automatically a blocker. Masks use supplied normalized RGBA texels. The expanded page exposes representative controls, with further settings currently available through ECS only. Gate W is still open.
+Occlusion uses explicit disk blockers in receiver-local space. Arbitrary scene geometry is not automatically a blocker. Masks use supplied normalized RGBA texels. The expanded page exposes representative controls, with further settings currently available through ECS only. Gate W is still open.
 
-## Last verification pass
+## Original verification pass
 
-The final window capture showed all 44 reset entries with lighting and effects enabled. The reduced filter spacing softened the previously visible bloom steps. A faint residual near the axis tips of Q38 under blur still needs comparison against an independent contour reference. The clipped parabola and wave deliberately continue beyond the preview tile. The oversize-frame shutdown workaround applies to verification fixtures only.
+The final window capture showed all 44 reset entries with lighting and effects enabled. The reduced filter spacing softened the previously visible bloom steps. This run exposed a faint residual near the Q38 axis tips. The subsequent folded-interval correction passed the analytic test and four gallery pixel checks. The clipped parabola and wave deliberately continue beyond the preview tile. The oversize-frame shutdown workaround applies to verification fixtures only.
 
 All 12 native fixtures passed on the updated shader. In addition to the four described above, the original circle, catalogue, strokes, compound, contours, layers, live and overlays probes passed. No other platform or build profile was tested.

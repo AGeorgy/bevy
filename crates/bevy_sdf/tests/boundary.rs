@@ -104,3 +104,59 @@ fn ring_cutter_has_two_closed_contours() {
     assert_eq!(result.signed_distance(Vec2::ZERO), Some(-3.));
     assert_eq!(result.signed_distance(Vec2::new(3.5, 0.)), Some(0.5));
 }
+
+#[test]
+fn maximum_axis_compound_uses_only_exposed_spans() {
+    let joined = disk(-3., 5.).apply(disk(3., 5.), Boolean::Union);
+    // At the origin the crossings (0,+/-4) attain the minimum L-infinity radius.
+    assert!((joined.maximum_distance(Vec2::ZERO).unwrap() + 4.).abs() < 1e-4);
+    let cancel = disk(-3., 5.).apply(disk(-3., 5.), Boolean::Xor);
+    assert_eq!(cancel.maximum_distance(Vec2::ZERO), None);
+    let cut = joined.apply(disk(0., 1.), Boolean::Subtract);
+    assert!(
+        (cut.maximum_distance(Vec2::ZERO).unwrap() - core::f32::consts::FRAC_1_SQRT_2).abs()
+            < 0.0001
+    );
+}
+
+#[test]
+fn refine_warped_contour_and_enclosed_island() {
+    use bevy_sdf::{boundary::PrecisionError, modifiers::Modifier};
+    let disk = Shape::circle(2.).unwrap();
+    let wave = [Modifier::wave(4., 12., core::f32::consts::FRAC_PI_2).unwrap()];
+    // The disk lies strictly inside the search box. Corner-only tests miss it.
+    let point = Vec2::new(0., 8.);
+    let hit = disk.refine_distance(point, &wave, 12., 0.01).unwrap();
+    assert!((hit.distance - 2.).abs() < 0.01);
+    assert!((hit.point - point).length() > 1.99);
+    assert!(
+        disk.modified_distance(hit.point.into(), &wave)
+            .unwrap()
+            .abs()
+            < 0.01
+    );
+    let point = Vec2::new(1.7, 4.);
+    let hit = disk.refine_distance(point, &wave, 8., 0.01).unwrap();
+    let reference = (0..20000)
+        .map(|i| {
+            let p = Vec2::from_angle(TAU * i as f32 / 20000.) * 2.;
+            point.distance(p + Vec2::Y * 4. * bevy_math::ops::cos(TAU * p.x / 12.))
+        })
+        .fold(f32::INFINITY, f32::min);
+    assert!((hit.distance.abs() - reference).abs() <= 0.01);
+    assert_eq!(
+        disk.refine_distance(Vec2::splat(100.), &wave, 1., 0.01)
+            .unwrap_err(),
+        PrecisionError::Unresolved
+    );
+    assert_eq!(
+        disk.refine_distance(
+            point,
+            &[Modifier::grid([10.; 2], [0.; 2]).unwrap()],
+            8.,
+            0.01
+        )
+        .unwrap_err(),
+        PrecisionError::Unsupported
+    );
+}

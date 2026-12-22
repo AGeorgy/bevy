@@ -210,13 +210,16 @@ impl Primitive {
             BlobbyCross => {
                 let x = (q.x - q.y).abs() / a * FRAC_1_SQRT_2;
                 let y = (1. - (q.x + q.y) / a) * FRAC_1_SQRT_2;
+                // Clip the parabola to the first axis crossing. Beyond it
+                // the folded continuation cannot bound the filled region.
+                let end = (0.5 / b - FRAC_1_SQRT_2).clamp(0., FRAC_1_SQRT_2);
                 let d = quadratic(
                     Vec2::new(x, y),
                     Vec2::Y * b,
-                    Vec2::new(FRAC_1_SQRT_2 * 0.5, b),
-                    Vec2::X * FRAC_1_SQRT_2,
+                    Vec2::new(end * 0.5, b),
+                    Vec2::new(end, b * (1. - 2. * end * end)),
                 ) * a;
-                if x < FRAC_1_SQRT_2 && y > b * (1. - 2. * x * x) {
+                if x < end && y > b * (1. - 2. * x * x) {
                     -d
                 } else {
                     d

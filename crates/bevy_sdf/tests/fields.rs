@@ -116,3 +116,225 @@ fn domains_repeat_without_moving_the_source() {
         Some(-5.)
     );
 }
+
+use bevy_math::{Affine2, Vec2};
+use core::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
+#[test]
+fn screen_axes_survive_rotation_and_anisotropic_scale() {
+    let square = Shape::rectangle(20., 20.).unwrap();
+    let rotation = Affine2::from_angle(FRAC_PI_4);
+    let point = rotation.transform_point2(Vec2::new(11., 0.));
+    let distance = square.maximum_distance(point, rotation).unwrap();
+    assert!((distance - FRAC_1_SQRT_2).abs() < 0.0001, "{distance}");
+    assert_eq!(
+        square.maximum_distance(Vec2::new(13., 14.), Affine2::IDENTITY),
+        Some(4.)
+    );
+    let ellipse = Shape::circle(5.).unwrap();
+    let scale = Affine2::from_scale(Vec2::new(2., 1.));
+    assert!((ellipse.maximum_distance(Vec2::ZERO, scale).unwrap() + 20_f32.sqrt()).abs() < 0.001);
+    assert_eq!(ellipse.maximum_distance(Vec2::ONE, Affine2::ZERO), None);
+}
+#[test]
+fn quadratic_tie_and_zero_have_no_direction() {
+    let q = Shape::quadratic([-1., 0.], [0., 2.], [1., 0.], 0.).unwrap();
+    assert!((q.distance([0.; 2]).unwrap() - 3_f32.sqrt() / 2.).abs() < 1e-5);
+    assert_eq!(q.gradient([0.; 2]), None);
+    assert_eq!(q.gradient([0., 1.]), None);
+    let a = q.gradient([-0.01, 0.]).unwrap();
+    let b = q.gradient([0.01, 0.]).unwrap();
+    assert!((a[0] + b[0]).abs() < 0.001 && (a[1] - b[1]).abs() < 0.001);
+}
+#[test]
+fn tight_curve_and_sweep_bounds() {
+    let curve = Shape::quadratic([0., 0.], [50., 100.], [100., 0.], 0.).unwrap();
+    let b = curve.geometric_bounds(Affine2::IDENTITY).unwrap();
+    assert_eq!(b.min, Vec2::ZERO);
+    assert_eq!(b.max, Vec2::new(100., 50.));
+    let pie = Shape::pie(10., 0., FRAC_PI_4).unwrap();
+    let b = pie.geometric_bounds(Affine2::IDENTITY).unwrap();
+    assert!((b.max.y - 10. * FRAC_1_SQRT_2).abs() < 0.001);
+    assert!(Shape::parabola(0.02)
+        .unwrap()
+        .geometric_bounds(Affine2::IDENTITY)
+        .is_none());
+}
+#[test]
+fn analytic_normals_match_independent_slopes() {
+    for s in [
+        Shape::ellipse(6., 4.).unwrap(),
+        Shape::triangle([[-4., -4.], [4., -4.], [0., 6.]]).unwrap(),
+        Shape::pie(5., 0., 2.).unwrap(),
+        Shape::arc(5., 1., 0., 2.).unwrap(),
+        Shape::segment([0., 0.], [1., 1.], 0.).unwrap(),
+        Shape::moon(6., 4., [4., 0.]).unwrap(),
+        Shape::vesica(10., 5.).unwrap(),
+        Shape::parabola(0.1).unwrap(),
+        Shape::cross(9., 2., 0.).unwrap(),
+        Shape::heart(9.).unwrap(),
+    ] {
+        let p = Vec2::new(3.2, 2.1);
+        let n = s
+            .gradient(p.into())
+            .unwrap_or_else(|| panic!("missing normal for {s:?}"));
+        for (axis, d) in [(Vec2::X, n[0]), (Vec2::Y, n[1])] {
+            let value = |x: f32| s.distance((p + axis * x).into()).unwrap();
+            let slope = (value(0.002) - value(-0.002)) / 0.004;
+            assert!((slope - d).abs() < 0.001, "{s:?} {d} vs {slope}");
+        }
+    }
+}
+
+#[test]
+fn distant_cell_can_own_the_contour() {
+    use bevy_sdf::modifiers::{CopyTransform, Repetition};
+    let disk = Shape::circle(1.).unwrap();
+    for sign in [-1., 1.] {
+        let copies = Repetition::new(
+            [1., 1., 14.]
+                .into_iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    CopyTransform::new([sign * 10. * i as f32, 0.], 0., r, false).unwrap()
+                })
+                .collect(),
+        );
+        assert!((copies.distance(&disk, Vec2::new(sign * 4., 0.)).unwrap() - 2.).abs() < 1e-5);
+    }
+}
+#[test]
+fn perimeter_does_not_duplicate_corners_or_rows() {
+    use bevy_sdf::modifiers::Repetition;
+    for (x, y, n) in [
+        ([0, 6], [0, 3], 18),
+        ([-2, 2], [0, 0], 5),
+        ([0, 0], [1, 1], 1),
+    ] {
+        let copies = Repetition::grid([10.; 2], x, y, true, [true, false]).unwrap();
+        assert_eq!(copies.copies().len(), n);
+    }
+    assert!(Repetition::grid([10.; 2], [3, 1], [0, 0], false, [false; 2]).is_err());
+}
+
+#[test]
+fn decorative_joins_and_details() {
+    use bevy_sdf::composition::{Boolean, Decoration, Treatment::*};
+    let d = |kind| {
+        Decoration::new(kind, 4., 3., 4)
+            .unwrap()
+            .distance(Boolean::Union, 0., 0.)
+    };
+    assert!((d(Chamfer) + 4. * FRAC_1_SQRT_2).abs() < 1e-5);
+    assert!((d(Round) + 4. * (core::f32::consts::SQRT_2 - 1.)).abs() < 1e-5);
+    assert_eq!(d(Pipe), -4.);
+    assert_eq!(d(Groove), 3.);
+    assert_eq!(d(Tongue), -3.);
+    assert!(Decoration::new(Columns, 1., 0., 1).is_err());
+    assert!(Decoration::new(Stairs, 1., 0., 0).is_err());
+    for kind in [Round, Chamfer, Soft, Columns, Stairs] {
+        let j = Decoration::new(kind, 0., 0., 3).unwrap();
+        assert_eq!(j.distance(Boolean::Subtract, -5., -2.), 2.);
+    }
+}
+
+#[test]
+fn one_sided_and_folded_cells() {
+    use bevy_sdf::modifiers::Modifier;
+    let disk = Shape::circle(2.).unwrap();
+    let row = Modifier::row(10., 0., true).unwrap();
+    assert_eq!(disk.modified_distance([-10., 0.], &[row]), Some(8.));
+    assert_eq!(disk.modified_distance([10., 0.], &[row]), Some(-2.));
+    assert_eq!(disk.modified_distance([10., 10.], &[row]), Some(8.));
+    let s = Shape::segment([2., 1.], [3., 1.], 0.).unwrap();
+    assert!(
+        s.modified_distance([1., -2.], &[Modifier::octants()])
+            .unwrap()
+            < 1e-5
+    );
+    assert!(
+        s.modified_distance([8., 1.], &[Modifier::mirrored_grid([10., 10.]).unwrap()])
+            .unwrap()
+            < 1e-5
+    );
+}
+
+#[test]
+fn smooth_join_gradient_retains_magnitude() {
+    use bevy_sdf::{composition::Join, FieldSample};
+    let circle = Shape::circle(1.).unwrap();
+    let a = FieldSample::at(&circle, Vec2::X).unwrap();
+    let b = FieldSample::at(&circle, Vec2::Y).unwrap();
+    let join = Join {
+        strength: 0.25_f32.try_into().unwrap(),
+        ..Default::default()
+    };
+    let result = a.union(b, join);
+    assert_eq!(result.gradient, Some(Vec2::splat(0.5)));
+    assert!((result.gradient.unwrap().length() - FRAC_1_SQRT_2).abs() < 0.001);
+    assert!(a.union(b, Join::default()).gradient.is_none());
+}
+
+#[test]
+fn wave_reaches_beyond_original_bounds() {
+    use bevy_sdf::modifiers::Modifier;
+    let disk = Shape::circle(10.).unwrap();
+    let modified = disk
+        .modified_bounds(
+            Affine2::IDENTITY,
+            &[
+                Modifier::shell(2.).unwrap(),
+                Modifier::wave(4., 12., 0.).unwrap(),
+            ],
+        )
+        .unwrap();
+    assert_eq!(modified.max, Vec2::new(12., 16.));
+    assert!(disk
+        .modified_bounds(
+            Affine2::IDENTITY,
+            &[Modifier::grid([30., 30.], [0.; 2]).unwrap()]
+        )
+        .is_none());
+}
+
+#[test]
+fn folded_cross_does_not_leave_zeroes_on_detached_axis_tips() {
+    let shape = Shape::blobby_cross(50., 0.5).unwrap();
+    // In the folded domain the first intersection with y=0 occurs at
+    // x = sqrt(2)-1. The continuation to x=1 lies outside the quadrant.
+    let tip = (core::f32::consts::SQRT_2 - 1.) * 50.;
+    let outside = shape.distance([50., 0.]).unwrap();
+    assert!((outside - (50. - tip)).abs() < 0.001, "{outside}");
+    assert!(shape.distance([tip, 0.]).unwrap().abs() < 0.001);
+}
+
+#[test]
+fn regular_zeroes_and_undefined_corners() {
+    let s = Shape::rectangle(8., 4.).unwrap();
+    assert_eq!(s.gradient([4., 0.]), Some([1., 0.]));
+    assert_eq!(s.gradient([4., 2.]), None);
+    let p = Shape::triangle([[0., 0.], [8., 0.], [0., 8.]]).unwrap();
+    assert_eq!(p.gradient([4., 0.]), Some([0., -1.]));
+    assert_eq!(p.gradient([0., 0.]), None);
+}
+
+#[test]
+fn transformed_bounds_enclose_internal_extrema() {
+    let t = Affine2::from_scale_angle_translation(Vec2::new(1.5, 0.75), 0.7, Vec2::new(-8., 3.));
+    let circle = Shape::circle(10.).unwrap();
+    let bounds = circle.geometric_bounds(t).unwrap();
+    let reach = Vec2::new(t.matrix2.row(0).length(), t.matrix2.row(1).length()) * 10.;
+    assert!(bounds.min.abs_diff_eq(t.translation - reach, 1e-4));
+    assert!(bounds.max.abs_diff_eq(t.translation + reach, 1e-4));
+    let egg = Shape::egg(60., 16., 30., 0.8).unwrap();
+    let egg_bounds = egg.geometric_bounds(Affine2::IDENTITY).unwrap();
+    assert!((egg_bounds.min.y + 46.).abs() < 1e-4);
+    assert!((egg_bounds.max.y - 60.).abs() < 1e-4);
+    let lens = Shape::oriented_vesica([0., -50.], [0., 50.], 60.).unwrap();
+    let l = lens.geometric_bounds(Affine2::IDENTITY).unwrap();
+    assert!(l.max.abs_diff_eq(Vec2::new(30., 50.), 1e-4));
+    let cut = Shape::cut_disk(5., -3.)
+        .unwrap()
+        .geometric_bounds(Affine2::IDENTITY)
+        .unwrap();
+    assert!(cut.max.abs_diff_eq(Vec2::new(4., -3.), 1e-4));
+}

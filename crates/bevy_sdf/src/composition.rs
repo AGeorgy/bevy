@@ -224,3 +224,116 @@ impl Join {
         Some(if a <= b { weight } else { 1. - weight })
     }
 }
+
+/// Boundary treatments for an explicit pair of fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Treatment {
+    /// Circular fillet.
+    Round = 1,
+    /// Straight bevel.
+    Chamfer,
+    /// Circular columns along the bevel.
+    Columns,
+    /// Equal steps along the bevel.
+    Stairs,
+    /// Finite soft join.
+    Soft,
+    /// Tube along the intersection.
+    Pipe,
+    /// V-shaped cut.
+    Engrave,
+    /// Rectangular channel.
+    Groove,
+    /// Raised rib.
+    Tongue,
+}
+/// Parameters shared between the scalar and fragment evaluators.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Decoration {
+    kind: Treatment,
+    span: f32,
+    depth: f32,
+    count: u32,
+}
+impl Decoration {
+    /// Span is the bevel radius or detail half-width. Depth applies to grooves and tongues.
+    pub fn new(kind: Treatment, span: f32, depth: f32, count: u32) -> Result<Self, &'static str> {
+        Length::try_from(span)?;
+        Length::try_from(depth)?;
+        if (kind == Treatment::Stairs && count == 0) || (kind == Treatment::Columns && count < 2) {
+            return Err("Expected at least one stair or two columns");
+        }
+        if span == 0.
+            && matches!(
+                kind,
+                Treatment::Pipe | Treatment::Engrave | Treatment::Groove | Treatment::Tongue
+            )
+        {
+            return Err("Details need positive width");
+        }
+        if matches!(kind, Treatment::Groove | Treatment::Tongue) && depth == 0. {
+            return Err("Expected positive detail depth");
+        }
+        Ok(Self {
+            kind,
+            span,
+            depth,
+            count,
+        })
+    }
+    /// Return the treatment and its local parameters.
+    pub fn parameters(self) -> (Treatment, f32, f32, u32) {
+        (self.kind, self.span, self.depth, self.count)
+    }
+    /// Combine a base and the next operand in evaluation order.
+    pub fn distance(self, op: Boolean, base: f32, next: f32) -> f32 {
+        use bevy_math::{ops, Vec2};
+        use core::f32::consts::FRAC_1_SQRT_2 as C;
+        use Treatment::*;
+        let r = self.span;
+        match self.kind {
+            Pipe => return ops::hypot(base, next) - r,
+            Engrave => return base.max((base - next.abs() + r) * C),
+            Groove => return base.max((base + self.depth).min(r - next.abs())),
+            Tongue => return base.min((base - self.depth).max(next.abs() - r)),
+            _ => {}
+        }
+        let (a, b, sign) = match op {
+            Boolean::Union => (base, next, 1.),
+            Boolean::Intersection => (-base, -next, -1.),
+            Boolean::Subtract => (-base, next, -1.),
+            Boolean::Xor => return base.max(-next).min(next.max(-base)),
+        };
+        let m = a.min(b);
+        if r == 0. {
+            return sign * m;
+        }
+        let d = match self.kind {
+            Round => m.max(r) - Vec2::new(r - a, r - b).max(Vec2::ZERO).length(),
+            Chamfer => m.min((a + b - r) * C),
+            Soft => {
+                let h = (r - (a - b).abs()).max(0.);
+                m - h * h / (4. * r)
+            }
+            Stairs => {
+                let step = r / self.count as f32;
+                let wave = ops::rem_euclid(b - r - a + step, 2. * step) - step;
+                m.min((a + b - r + wave.abs()) * 0.5)
+            }
+            Columns => {
+                let half = r * C;
+                let radius = half / self.count as f32;
+                let along = (a - b) * C;
+                let across = (a + b) * C - half;
+                let i =
+                    ops::floor((along + half) / (2. * radius)).clamp(0., self.count as f32 - 1.);
+                let center = (2. * i + 1.) * radius - half;
+                m.min(across)
+                    .min(ops::hypot(along - center, across) - radius)
+            }
+            _ => unreachable!(),
+        };
+        d * sign
+    }
+}

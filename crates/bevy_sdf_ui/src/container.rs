@@ -105,3 +105,9 @@ pub struct SdfOpacity(pub bevy_sdf::Fraction);
 /// Fixed-width strokes always use the exposed contour.
 #[derive(Component, Default)]
 pub struct ApproximateInterior;
+
+/// Replace the geometry rule at this composition. Fill ownership stays with
+/// the parent operation. Decorative joins are intended for hard operations.
+#[derive(Component, Clone, Copy, Debug)]
+#[require(SdfComposition)]
+pub struct SdfDecoration(pub bevy_sdf::composition::Decoration);

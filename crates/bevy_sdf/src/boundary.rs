@@ -354,3 +354,159 @@ impl Boundary {
         stack.pop().flatten()
     }
 }
+impl Boundary {
+    /// Signed maximum distance to exposed contours in the current frame.
+    pub fn maximum_distance(&self, p: Vec2) -> Option<f32> {
+        let distance = self
+            .exposed()
+            .into_iter()
+            .map(|edge| crate::Trace::from_span(edge, Affine2::IDENTITY).maximum_distance(p))
+            .reduce(f32::min)?;
+        Some(if self.inside(p) { -distance } else { distance })
+    }
+}
+
+/// A nearest-point query whose requested precision cannot be guaranteed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrecisionError {
+    /// This field has no certified variation bound.
+    Unsupported,
+    /// The query or error bound is invalid.
+    Invalid,
+    /// The search domain does not contain a verified closest point.
+    Unresolved,
+}
+/// Witness and signed distance for a bounded field query.
+#[derive(Clone, Copy, Debug)]
+pub struct Projection {
+    /// A point within tolerance of a zero crossing.
+    pub point: Vec2,
+    /// Distance from the sample, negative inside.
+    pub distance: f32,
+}
+impl Shape {
+    /// Look for the nearest contour within a square centered on the sample.
+    pub fn refine_distance(
+        &self,
+        p: Vec2,
+        edits: &[crate::modifiers::Modifier],
+        radius: f32,
+        tolerance: f32,
+    ) -> Result<Projection, PrecisionError> {
+        use crate::modifiers::Operation;
+        use PrecisionError::*;
+        if !p.is_finite()
+            || !radius.is_finite()
+            || !tolerance.is_finite()
+            || radius <= 0.
+            || tolerance <= 0.
+        {
+            return Err(Invalid);
+        }
+        // Restrict certification to base fields whose variation is bounded
+        // by Euclidean displacement. Folding at a grid seam may be discontinuous.
+        if !matches!(
+            self,
+            Shape::Circle(_)
+                | Shape::Rectangle(..)
+                | Shape::Polygon(_)
+                | Shape::Ellipse(..)
+                | Shape::Sweep(_)
+                | Shape::Path(_)
+                | Shape::Polyline(_)
+        ) {
+            return Err(Unsupported);
+        }
+        let mut reach = p.length() + core::f32::consts::SQRT_2 * radius;
+        let mut bound = 1.;
+        for edit in edits.iter().rev() {
+            let (op, v) = edit.parameters();
+            match op {
+                Operation::Twist | Operation::Bend => bound *= 1. + v.x.abs() * reach,
+                Operation::Wave => {
+                    bound *= 1. + v.x.abs() * TAU / v.y;
+                    reach += v.x.abs();
+                }
+                Operation::Grid
+                | Operation::MirroredGrid
+                | Operation::Row
+                | Operation::Polar
+                | Operation::Octants => return Err(Unsupported),
+                _ => {}
+            }
+        }
+        if !bound.is_finite() {
+            return Err(Unresolved);
+        }
+        let field = |q: Vec2| {
+            self.modified_distance(q.into(), edits)
+                .filter(|x| x.is_finite())
+                .ok_or(Unresolved)
+        };
+        let sample = field(p)?;
+        if sample == 0. {
+            return Ok(Projection {
+                point: p,
+                distance: 0.,
+            });
+        }
+        let mut best = Projection {
+            point: p,
+            distance: f32::INFINITY,
+        };
+        let mut pending = vec![(p, radius)];
+        let mut uncertain = f32::INFINITY;
+        while let Some((mid, h)) = pending.pop() {
+            let lower = ((p - mid).abs() - h).max(Vec2::ZERO).length();
+            if lower >= best.distance - tolerance {
+                continue;
+            }
+            let d = field(mid)?;
+            if d.abs() > bound * (core::f32::consts::SQRT_2 * h + reach * f32::EPSILON * 8.) {
+                continue;
+            }
+            if d == 0. || d.is_sign_negative() != sample.is_sign_negative() {
+                // Keep a bracket; no monotonicity assumption is needed.
+                let (mut a, mut b) = (p, mid);
+                while a.distance(b) * bound > tolerance * 0.25 {
+                    let c = a.lerp(b, 0.5);
+                    if c == a || c == b {
+                        return Err(Unresolved);
+                    }
+                    let v = field(c)?;
+                    if v == 0. || v.is_sign_negative() != sample.is_sign_negative() {
+                        b = c;
+                    } else {
+                        a = c;
+                    }
+                }
+                let distance = p.distance(b);
+                if distance < best.distance {
+                    best = Projection { point: b, distance };
+                }
+            }
+            if lower >= best.distance - tolerance {
+                continue;
+            }
+            let half = 0.5 * h;
+            if half * bound < tolerance / 32. || half <= mid.abs().max_element() * f32::EPSILON {
+                uncertain = uncertain.min(lower);
+                continue;
+            }
+            let mut children = [
+                Vec2::ONE,
+                Vec2::NEG_ONE,
+                Vec2::new(1., -1.),
+                Vec2::new(-1., 1.),
+            ]
+            .map(|s| mid + s * half);
+            children.sort_by(|a, b| b.distance_squared(p).total_cmp(&a.distance_squared(p)));
+            pending.extend(children.map(|center| (center, half)));
+        }
+        if best.distance > radius || best.distance > uncertain + tolerance {
+            return Err(Unresolved);
+        }
+        best.distance *= sample.signum();
+        Ok(best)
+    }
+}

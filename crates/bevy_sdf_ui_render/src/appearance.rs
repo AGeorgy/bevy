@@ -186,3 +186,147 @@ pub(crate) fn mask(data: &mut Vec<Vec4>, leaf: &Leaf) -> u32 {
     data.extend(texels.iter().map(|&c| color(c, Space::LinearRgba)));
     position
 }
+
+pub(crate) fn diagnostics(
+    data: &mut Vec<Vec4>,
+    leaf: &Leaf,
+    spans: Option<&[bevy_sdf::boundary::Span]>,
+) -> UVec4 {
+    use bevy_math::Affine2;
+    use bevy_sdf::Trace;
+    use bevy_sdf_ui::{Influence, SdfInspection};
+    let mut result = UVec4::ZERO;
+    if let Some(copies) = &leaf.copies {
+        result.z = data.len() as u32;
+        result.w = copies.0.copies().len() as u32;
+        for placement in copies.0.copies() {
+            let (t, s) = placement.parameters();
+            data.extend([
+                t.matrix2.row(0).extend(t.translation.x).extend(s),
+                t.matrix2.row(1).extend(t.translation.y).extend(0.),
+            ]);
+        }
+    }
+    if leaf.inspection == SdfInspection::Paint {
+        return result;
+    }
+    result.x = leaf.inspection as u32;
+    result.y = data.len() as u32;
+    let t = Affine2::from_translation(leaf.origin) * leaf.inverse.inverse();
+    let mut traces = Vec::new();
+    let shape = if let crate::extract::Item::Shape(s) = &leaf.geometry {
+        Some(s)
+    } else {
+        None
+    };
+    if leaf.inspection == SdfInspection::Maximum && leaf.edits.is_none() && leaf.copies.is_none() {
+        traces = if let Some(spans) = spans {
+            spans
+                .iter()
+                .map(|&s| Trace::from_span(s, Affine2::IDENTITY))
+                .collect()
+        } else {
+            shape.and_then(|s| s.traces(t)).unwrap_or_default()
+        };
+    }
+    let bounds = shape
+        .and_then(|s| {
+            let changes = leaf
+                .edits
+                .as_ref()
+                .map_or(&[][..], |edits| edits.0.as_slice());
+            let mut r = if let Some(repetition) = &leaf.copies {
+                let mut all = None;
+                for copy in repetition.0.copies() {
+                    let b = s.modified_bounds(t * copy.parameters().0.inverse(), changes)?;
+                    all = Some(all.map_or(b, |previous: bevy_math::Rect| previous.union(b)));
+                }
+                all?
+            } else {
+                s.modified_bounds(t, changes)?
+            };
+            if let Some(mask) = &leaf.mask {
+                let (_, _, [x, y, d]) = mask.data();
+                let m = t.matrix2;
+                let extent = m.x_axis.abs() * x.abs()
+                    + m.y_axis.abs() * y.abs()
+                    + Vec2::new(m.row(0).length(), m.row(1).length()) * d.abs();
+                r.min -= extent;
+                r.max += extent;
+            }
+            Some(r)
+        })
+        .map(|r| Influence::new(r, t, leaf.aa, leaf.stroke, leaf.effects));
+    data.push(Vec4::new(
+        leaf.size.x * 0.5,
+        leaf.size.y * 0.5,
+        f32::from_bits(traces.len() as u32),
+        if bounds.is_some() { 1. } else { 0. },
+    ));
+    if let Some(b) = bounds {
+        for r in [b.geometry, b.painted] {
+            data.push(Vec4::new(r.min.x, r.min.y, r.max.x, r.max.y));
+        }
+    } else {
+        data.extend([Vec4::ZERO; 2]);
+    }
+    let mut point = Vec4::ZERO;
+    let mut closest = Vec4::ZERO;
+    if let Some(probe) = leaf.probe
+        && let Some(s) = shape
+    {
+        let q = probe.position();
+        let screen = t.transform_point2(q);
+        point = screen.extend(1.).extend(0.);
+        if leaf.edits.is_none()
+            && leaf.copies.is_none()
+            && leaf.mask.is_none()
+            && let Some(sample) = bevy_sdf::FieldSample::at(s, q)
+            && let Some(n) = sample.gradient
+        {
+            closest = t
+                .transform_point2(q - sample.distance * n)
+                .extend(1.)
+                .extend(sample.distance);
+        } else if let Some(edits) = &leaf.edits
+            && leaf.copies.is_none()
+            && leaf.mask.is_none()
+        {
+            let scale = t.matrix2.x_axis.length() + t.matrix2.y_axis.length();
+            match s.refine_distance(q, &edits.0, leaf.size.length(), 0.01 / scale) {
+                Ok(hit) => {
+                    closest = t
+                        .transform_point2(hit.point)
+                        .extend(2.)
+                        .extend(hit.distance);
+                }
+                Err(_) => closest.z = -1.,
+            }
+        }
+    }
+    data.extend([point, closest]);
+    for trace in traces {
+        let record = match trace {
+            Trace::Line(a, b) => [a.extend(0.).extend(0.), b.extend(0.).extend(0.), Vec4::ZERO],
+            Trace::Harmonic {
+                center,
+                u,
+                v,
+                start,
+                sweep,
+            } => [
+                center.extend(1.).extend(start),
+                u.extend(sweep).extend(0.),
+                v.extend(0.).extend(0.),
+            ],
+            Trace::Polynomial([a, b, c], interval) => [
+                a.extend(if interval.is_some() { 2. } else { 3. })
+                    .extend(0.),
+                b.extend(0.).extend(0.),
+                c.extend(0.).extend(0.),
+            ],
+        };
+        data.extend(record);
+    }
+    result
+}

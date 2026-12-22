@@ -31,6 +31,17 @@ fn domain(point:vec2<f32>,edits:vec2<u32>)->vec2<f32>{
                     p=rotate_point(p,-v.y-sector*turn);
                 }
             }
+            case 9u:{
+                let x=p.x-v.y;
+                let cell=floor(x/v.x+0.5);
+                p.x=x-v.x*select(cell,max(cell,0.0),v.z>0.0);
+            }
+            case 10u:{p=vec2(max(abs(p.x),abs(p.y)),min(abs(p.x),abs(p.y)));}
+            case 11u:{
+                let cell=floor(p/v.xy+0.5);
+                p=(p-cell*v.xy)*select(vec2(1.0),vec2(-1.0),abs(cell%vec2(2.0))>vec2(0.0));
+            }
+            case 12u:{p=rotate_point(p,-v.x);}
             default:{}
         }
     }

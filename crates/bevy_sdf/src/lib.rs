@@ -24,6 +24,7 @@ pub use shape::*;
 pub mod boundary;
 pub mod composition;
 mod fields;
+pub use fields::Trace;
 
 mod primitives;
 pub use primitives::{CornerProfile, Formula, PolygonRadius, Primitive};
@@ -34,3 +35,4 @@ pub use bounds::{cubic_bounds, quadratic_bounds};
 pub use paths::Polyline;
 
 pub mod modifiers;
+pub use fields::FieldSample;

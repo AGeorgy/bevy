@@ -361,6 +361,11 @@ fn check(event: On<ScreenshotCaptured>, mut commands: Commands, mut scene: ResMu
         assert_eq!(at(2, 70, 50), Vec3::Z);
         assert_eq!(at(2, 50, 50), Vec3::ONE);
         assert!(at(3, 86, 50).x > 0.01);
+        let falloff: Vec<_> = (82..89).map(|x| at(3, x, 50).x).collect();
+        assert!(
+            falloff.windows(2).all(|pair| pair[0] > pair[1]),
+            "stepped bloom {falloff:?}"
+        );
         assert_eq!(at(4, 86, 50), Vec3::ONE);
         assert_eq!(at(4, 22, 50), Vec3::ZERO);
         for &id in &scene.ids {

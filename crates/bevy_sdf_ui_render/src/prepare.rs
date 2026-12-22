@@ -16,6 +16,7 @@ use bevy_shader::{Shader, ShaderDefVal};
 #[derive(Resource)]
 pub(crate) struct Pipeline {
     layout: BindGroupLayoutDescriptor,
+    surfaces: BindGroupLayoutDescriptor,
     vertex: FullscreenShader,
     fragment: Handle<Shader>,
 }
@@ -36,24 +37,49 @@ pub(crate) fn init(
                 ),
             ),
         ),
+        surfaces: BindGroupLayoutDescriptor::new(
+            "SDF effects",
+            &BindGroupLayoutEntries::sequential(
+                ShaderStages::FRAGMENT,
+                (
+                    binding_types::texture_2d_array(TextureSampleType::Float { filterable: true }),
+                    binding_types::sampler(SamplerBindingType::Filtering),
+                ),
+            ),
+        ),
         vertex: vertex.clone(),
         fragment: load_embedded_asset!(assets.as_ref(), "shaders/shape.wesl"),
     });
 }
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) enum Stage {
+    Direct,
+    Source,
+    Composite,
+}
 impl SpecializedRenderPipeline for Pipeline {
-    type Key = (TextureFormat, u32);
-    fn specialize(&self, (format, depth): Self::Key) -> RenderPipelineDescriptor {
+    type Key = (TextureFormat, u32, Stage);
+    fn specialize(&self, (format, depth, stage): Self::Key) -> RenderPipelineDescriptor {
         RenderPipelineDescriptor {
             label: Some("fullscreen SDF UI".into()),
-            layout: vec![self.layout.clone()],
+            layout: if stage == Stage::Composite {
+                vec![self.layout.clone(), self.surfaces.clone()]
+            } else {
+                vec![self.layout.clone()]
+            },
             vertex: self.vertex.to_vertex_state(),
             fragment: Some(FragmentState {
                 shader: self.fragment.clone(),
-                shader_defs: vec![ShaderDefVal::UInt("SDF_DEPTH".into(), depth)],
+                shader_defs: vec![
+                    ShaderDefVal::UInt("SDF_DEPTH".into(), depth),
+                    ShaderDefVal::Bool("SDF_SOURCE".into(), stage == Stage::Source),
+                    ShaderDefVal::Bool("SDF_COMPOSITE".into(), stage == Stage::Composite),
+                ],
                 targets: vec![Some(ColorTargetState {
                     format,
-                    blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    blend: (stage != Stage::Source)
+                        .then_some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: ColorWrites::ALL,
                 })],
                 ..Default::default()
@@ -65,7 +91,7 @@ impl SpecializedRenderPipeline for Pipeline {
 
 // One leaf followed by its inherited clip rectangles. The shader walks this
 // stream in paint order, evaluating every leaf for every sample.
-#[derive(ShaderType, Default)]
+#[derive(ShaderType, Default, Clone)]
 struct Record {
     x: Vec4,
     y: Vec4,
@@ -78,6 +104,8 @@ struct Record {
     info: UVec4,
     style: UVec4,
     edits: UVec4,
+    inspect: UVec4,
+    filter: UVec4,
 }
 impl Record {
     fn transform(t: Affine2) -> Self {
@@ -91,12 +119,24 @@ impl Record {
 }
 
 #[derive(Resource, Default)]
-pub(crate) struct Draws(pub EntityHashMap<(CachedRenderPipelineId, BindGroup)>);
+pub(crate) struct Draws(pub EntityHashMap<ViewDraw>);
+pub(crate) struct ViewDraw {
+    pub id: CachedRenderPipelineId,
+    pub group: BindGroup,
+    pub inputs: Option<BindGroup>,
+    pub passes: Vec<SurfacePass>,
+}
+pub(crate) struct SurfacePass {
+    pub view: TextureView,
+    pub id: CachedRenderPipelineId,
+    pub group: BindGroup,
+}
 
 pub(crate) fn prepare(
     mut draws: ResMut<Draws>,
     scenes: Res<Scenes>,
     targets: Query<&ViewTarget>,
+    mut textures: ResMut<bevy_render::texture::TextureCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
@@ -165,6 +205,20 @@ pub(crate) fn prepare(
                 }
             }
             record.edits.w = crate::appearance::mask(&mut styles, leaf);
+            record.inspect = crate::appearance::diagnostics(&mut styles, leaf, contour.as_deref());
+            if let Some(copies) = &leaf.copies
+                && copies.0.copies().is_empty()
+            {
+                record.edits.z = 1;
+            }
+            if leaf.effects.is_some_and(|fx| {
+                fx.blur.get() > 0.
+                    || fx
+                        .bloom
+                        .is_some_and(|b| b.radius.get() > 0. && b.intensity.get() > 0.)
+            }) {
+                record.filter.x = 1;
+            }
             record.style = crate::appearance::encode(&mut styles, leaf);
             record.info.y = clips.len() as u32;
             let scale = leaf.inverse.matrix2.x_axis.length().recip();
@@ -183,7 +237,16 @@ pub(crate) fn prepare(
                         join.strength.get() * scale,
                         if leaf.hard_paint { 1. } else { 0. },
                     );
-                    (11, Vec4::ZERO)
+                    let detail = leaf.decoration.map_or(Vec4::ZERO, |d| {
+                        let (kind, span, depth, count) = d.0.parameters();
+                        Vec4::new(
+                            kind as u32 as f32,
+                            span * scale,
+                            depth * scale,
+                            count as f32,
+                        )
+                    });
+                    (11, detail)
                 }
                 Item::Finish => {
                     if !leaf.operand {
@@ -337,15 +400,95 @@ pub(crate) fn prepare(
         }
         let mut style_buffer = StorageBuffer::from(styles);
         style_buffer.write_buffer(&device, &queue);
-        let mut buffer = StorageBuffer::from(records);
-        buffer.write_buffer(&device, &queue);
-        let id = variants.specialize(&cache, &pipeline, (target.main_texture_format(), peak));
-        let group = device.create_bind_group(
-            "sdf scene",
-            &cache.get_bind_group_layout(&pipeline.layout),
-            &BindGroupEntries::sequential((&buffer, &style_buffer)),
+        let sources = isolated_sources(&mut records);
+        let upload = |records: Vec<Record>| {
+            let mut buffer = StorageBuffer::from(records);
+            buffer.write_buffer(&device, &queue);
+            device.create_bind_group(
+                "sdf scene",
+                &cache.get_bind_group_layout(&pipeline.layout),
+                &BindGroupEntries::sequential((&buffer, &style_buffer)),
+            )
+        };
+        let filtered = !sources.is_empty();
+        let mut passes = Vec::new();
+        let inputs = if filtered {
+            let Ok(count) = u32::try_from(sources.len()) else {
+                continue;
+            };
+            if count > limits.max_texture_array_layers {
+                bevy_log::error_once!("SDF effect layer count exceeds device limits");
+                continue;
+            }
+            let size = Extent3d {
+                depth_or_array_layers: count,
+                ..target.main_texture().size()
+            };
+            let format = TextureFormat::Rgba16Float;
+            let surface = textures.get(
+                &device,
+                TextureDescriptor {
+                    label: Some("SDF isolated shaded surfaces"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format,
+                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                },
+            );
+            let id = variants.specialize(&cache, &pipeline, (format, peak, Stage::Source));
+            for (layer, items) in sources.into_iter().enumerate() {
+                let view = surface.texture.create_view(&TextureViewDescriptor {
+                    dimension: Some(TextureViewDimension::D2),
+                    base_array_layer: layer as u32,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                });
+                passes.push(SurfacePass {
+                    view,
+                    id,
+                    group: upload(items),
+                });
+            }
+            let array = surface.texture.create_view(&TextureViewDescriptor {
+                dimension: Some(TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+            let sampler = device.create_sampler(&SamplerDescriptor {
+                mag_filter: FilterMode::Linear,
+                min_filter: FilterMode::Linear,
+                ..Default::default()
+            });
+            Some(device.create_bind_group(
+                "SDF filter inputs",
+                &cache.get_bind_group_layout(&pipeline.surfaces),
+                &BindGroupEntries::sequential((&array, &sampler)),
+            ))
+        } else {
+            None
+        };
+        let stage = if filtered {
+            Stage::Composite
+        } else {
+            Stage::Direct
+        };
+        let id = variants.specialize(
+            &cache,
+            &pipeline,
+            (target.main_texture_format(), peak, stage),
         );
-        draws.0.insert(view, (id, group));
+        draws.0.insert(
+            view,
+            ViewDraw {
+                id,
+                group: upload(records),
+                inputs,
+                passes,
+            },
+        );
     }
 }
 
@@ -360,7 +503,8 @@ fn prepare_contours(items: &[Leaf]) -> Vec<Option<Vec<Span>>> {
             Item::Shape(s) if item.operand => {
                 let transform = Affine2::from_translation(item.origin) * item.inverse.inverse();
                 stack.push(
-                    if item.edits.is_some()
+                    if item.copies.is_some()
+                        || item.edits.is_some()
                         || item.mask.as_ref().is_some_and(|m| m.data().2 != [0.; 3])
                     {
                         None
@@ -373,7 +517,7 @@ fn prepare_contours(items: &[Leaf]) -> Vec<Option<Vec<Span>>> {
             Item::Combine(join) => {
                 let b = stack.pop().flatten();
                 let a = stack.pop().flatten();
-                stack.push(if join.strength.get() == 0. {
+                stack.push(if join.strength.get() == 0. && item.decoration.is_none() {
                     a.zip(b).map(|(a, b)| a.apply(b, join.operation))
                 } else {
                     None
@@ -408,5 +552,60 @@ fn change_layers(records: &mut Vec<Record>, previous: &[(Entity, f32)], next: &[
             info: UVec4::new(13, 0, 0, 0),
             ..Default::default()
         });
+    }
+}
+
+// A source pass gets precisely one postfix expression, with the original
+// operand coordinates, no ancestor clipping and no final opacity.
+fn isolated_sources(records: &mut [Record]) -> Vec<Vec<Record>> {
+    let mut sources = Vec::new();
+    let mut index = 0;
+    let mut program = Vec::new();
+    while index < records.len() {
+        let info = records[index].info;
+        let end = index + 1 + info.w as usize;
+        if !matches!(info.x, 13 | 14) {
+            if info.z == 2 || matches!(info.x, 10 | 11) {
+                program.extend_from_slice(&records[index..end]);
+            } else {
+                if records[index].filter.x != 0 {
+                    records[index].filter.x = sources.len() as u32 + 1;
+                    let root = program.len();
+                    program.extend_from_slice(&records[index..end]);
+                    program[root].info.y = 0;
+                    program[root].y.w = 1.;
+                    program[root].inspect.x = 0;
+                    sources.push(core::mem::take(&mut program));
+                }
+                program.clear();
+            }
+        }
+        index = end + info.y as usize;
+    }
+    sources
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn isolated_surface_keeps_operands_and_drops_final_clip_and_opacity() {
+        let mut scene = vec![Record::default(); 7];
+        scene[0].info.x = 1;
+        scene[1].info.z = 2;
+        scene[2].info.z = 2;
+        scene[3].info.x = 11;
+        scene[4].info = UVec4::new(12, 1, 0, 1);
+        scene[4].y.w = 0.5;
+        scene[4].filter.x = 1;
+        let surfaces = isolated_sources(&mut scene);
+        assert_eq!(surfaces.len(), 1);
+        let source = &surfaces[0];
+        assert_eq!(source.len(), 5);
+        assert_eq!(source[0].info.z, 2);
+        assert_eq!(source[2].info.x, 11);
+        assert_eq!(source[3].info.y, 0);
+        assert_eq!(source[3].y.w, 1.);
+        assert_eq!(scene[4].y.w, 0.5);
     }
 }

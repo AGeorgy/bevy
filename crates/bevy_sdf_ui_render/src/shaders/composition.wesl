@@ -64,3 +64,49 @@ fn combine(a: Sample,b: Sample,style: vec4<f32>) -> Sample {
     let blend=smooth_union(x,y,style);
     return Sample(blend.x,mix(a.color,b.color,blend.y),false);
 }
+
+fn combine_decorated(a:Sample,b:Sample,style:vec4<f32>,detail:vec4<f32>)->Sample{
+    var value=combine(a,b,style);
+    if a.empty || b.empty || detail.x==0.0 {return value;}
+    let kind=u32(detail.x);
+    let r=detail.y;
+    let c=0.70710678118;
+    switch kind{
+        case 6u:{value.d=length(vec2(a.d,b.d))-r;}
+        case 7u:{value.d=max(a.d,(a.d-abs(b.d)+r)*c);}
+        case 8u:{value.d=max(a.d,min(a.d+detail.z,r-abs(b.d)));}
+        case 9u:{value.d=min(a.d,max(a.d-detail.z,abs(b.d)-r));}
+        default:{
+            if style.x==3.0{return value;}
+            let flip=select(1.0,-1.0,style.x!=0.0);
+            let x=a.d*flip;
+            let y=select(b.d,-b.d,style.x==1.0);
+            var d=min(x,y);
+            if r>0.0 {
+                switch kind {
+                    case 1u:{d=max(r,d)-length(max(vec2(0.0),r-vec2(x,y)));}
+                    case 2u:{d=min(d,(x+y-r)*c);}
+                    case 3u:{
+                        let half_span=r*c;
+                        let radius=half_span/detail.w;
+                        let u=(x-y)*c;
+                        let v=(x+y)*c-half_span;
+                        let i=clamp(floor((u+half_span)/(2.0*radius)),0.0,detail.w-1.0);
+                        d=min(min(d,v),length(vec2(u+half_span-(2.0*i+1.0)*radius,v))-radius);
+                    }
+                    case 4u:{
+                        let h=r/detail.w;
+                        let wave=fract((y-r-x+h)/(2.0*h))*2.0*h-h;
+                        d=min(d,(x+y-r+abs(wave))*0.5);
+                    }
+                    default:{
+                        let h=max(r-abs(x-y),0.0);
+                        d-=h*h/(4.0*r);
+                    }
+                }
+            }
+            value.d=d*flip;
+        }
+    }
+    return value;
+}

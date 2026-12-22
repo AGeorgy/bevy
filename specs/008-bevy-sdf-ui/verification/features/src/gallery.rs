@@ -33,8 +33,13 @@ fn main() -> AppExit {
         .run()
 }
 fn toggle_appearance(progress: Res<Progress>, mut keys: ResMut<ButtonInput<KeyCode>>) {
-    if progress.stage == 3 {
-        for key in [KeyCode::KeyG, KeyCode::KeyL, KeyCode::KeyE, KeyCode::Space] {
+    if matches!(progress.stage, 3 | 4) {
+        let keys_to_press = if progress.stage == 3 {
+            [KeyCode::KeyG, KeyCode::KeyL, KeyCode::KeyE, KeyCode::Space]
+        } else {
+            [KeyCode::KeyD, KeyCode::KeyE, KeyCode::KeyL, KeyCode::KeyM]
+        };
+        for key in keys_to_press {
             if progress.frame == 1 {
                 keys.press(key);
             }
@@ -51,7 +56,7 @@ fn capture(
 ) {
     progress.frame += 1;
     assert!(progress.frame < 300);
-    if progress.stage == 4 {
+    if progress.stage == 5 {
         if progress.frame == 4 {
             device
                 .wgpu_device()
@@ -64,7 +69,7 @@ fn capture(
         }
         return;
     }
-    if progress.frame == if progress.stage == 3 { 8 } else { 30 } {
+    if progress.frame == if progress.stage >= 3 { 8 } else { 30 } {
         let mut shot = commands.spawn(Screenshot::primary_window());
         match progress.stage {
             0 => {
@@ -76,8 +81,11 @@ fn capture(
             2 => {
                 shot.observe(check_expanded);
             }
-            _ => {
+            3 => {
                 shot.observe(check_lit);
+            }
+            _ => {
+                shot.observe(check_fields);
             }
         }
     }
@@ -202,7 +210,6 @@ fn check_expanded(
 fn check_lit(
     event: On<ScreenshotCaptured>,
     mut progress: ResMut<Progress>,
-    mut cameras: Query<&mut Camera>,
     lit: Query<&bevy::sdf_ui::SdfLighting>,
     effects: Query<&bevy::sdf_ui::SdfEffects>,
 ) {
@@ -219,10 +226,48 @@ fn check_lit(
             .unwrap();
     }
     println!("Lighting and effects enabled on all 44 shapes");
+    let image = &event.image;
+    for (x, y) in [(597, 420), (597, 480), (567, 450), (627, 450)] {
+        let pixel = image
+            .get_color_at(x * image.width() / 900, y * image.height() / 636)
+            .unwrap()
+            .to_linear();
+        assert!(
+            pixel.red < 0.015 && pixel.blue < 0.055,
+            "detached Q38 tip {pixel:?}"
+        );
+    }
+    progress.stage = 4;
+    progress.frame = 0;
+}
+fn check_fields(
+    event: On<ScreenshotCaptured>,
+    mut progress: ResMut<Progress>,
+    mut cameras: Query<&mut Camera>,
+    diagnostics: Query<(&bevy::sdf_ui::SdfInspection, &bevy::sdf_ui::SdfModifiers)>,
+) {
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|(mode, _)| **mode == bevy::sdf_ui::SdfInspection::Bands)
+            .count(),
+        44
+    );
+    if let Some(path) = std::env::var_os("SDF_FIELDS_CAPTURE") {
+        event
+            .image
+            .clone()
+            .try_into_dynamic()
+            .unwrap()
+            .to_rgb8()
+            .save(path)
+            .unwrap();
+    }
+    println!("Field diagnostics and shell edits active on all 44 shapes");
     // Stop submitting new scene work before draining the last Metal frame.
     for mut camera in &mut cameras {
         camera.is_active = false;
     }
-    progress.stage = 4;
+    progress.stage = 5;
     progress.frame = 0;
 }

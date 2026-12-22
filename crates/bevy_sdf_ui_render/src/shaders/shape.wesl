@@ -2,7 +2,7 @@ import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import package::shaders::paint::{coverage, coats};
 
 import package::shaders::boundary::span_distance;
-import package::shaders::composition::{Sample,sample_field,combine};
+import package::shaders::composition::{Sample,sample_field,combine_decorated};
 
 import package::shaders::boxes::{corner_distance,disk_hull};
 import package::shaders::radial::radial_field;
@@ -13,6 +13,7 @@ import package::shaders::lights::illuminated;
 import package::shaders::effects::{softness,finish_surface,decorate,mask_at};
 
 import package::shaders::modifiers::{domain,distance_edits};
+import package::shaders::fields::inspect_field;
 const STACK_DEPTH: u32 = constants::SDF_DEPTH;
 
 struct Record {
@@ -26,9 +27,16 @@ struct Record {
     info: vec4<u32>,
     style: vec4<u32>,
     edits: vec4<u32>,
+    inspect: vec4<u32>,
+    filter_info: vec4<u32>,
 }
 
 @group(0) @binding(0) var<storage, read> scene: array<Record>;
+
+@if(SDF_COMPOSITE)
+@group(1) @binding(0) var surfaces: texture_2d_array<f32>;
+@if(SDF_COMPOSITE)
+@group(1) @binding(1) var surface_sampler: sampler;
 
 fn local_point(item: Record, pixel: vec2<f32>) -> vec2<f32> {
     let p = vec3(pixel, 1.0);
@@ -231,8 +239,9 @@ fn primitive_distance(leaf: Record, p: vec2<f32>, start: u32) -> f32 {
         case 26u:{
             let q=abs(p)/b.x;
             let t=vec2(abs(q.x-q.y),1.0-q.x-q.y)*0.707106781;
-            let d=b.x*bezier_distance(t,vec2(0.0,b.y),vec2(0.353553391,b.y),vec2(0.707106781,0.0));
-            return select(d,-d,t.x<0.707106781 && t.y>b.y*(1.0-2.0*t.x*t.x));
+            let tip=clamp(0.5/b.y-0.707106781,0.0,0.707106781);
+            let d=b.x*bezier_distance(t,vec2(0.0,b.y),vec2(0.5*tip,b.y),vec2(tip,b.y*(1.0-2.0*tip*tip)));
+            return select(d,-d,t.x<tip && t.y>b.y*(1.0-2.0*t.x*t.x));
         }
         case 28u:{
             let q=abs(p)/b.x;
@@ -256,7 +265,20 @@ fn field(leaf:Record,p:vec2<f32>,start:u32)->f32{
         displacement=(2.0*mask_at(leaf.edits.w,p).rgb-1.0)*styles[leaf.edits.w+1u].xyz;
     }
     let q=domain(p-displacement.xy,leaf.edits.xy);
-    return distance_edits(primitive_distance(leaf,q,start),leaf.edits.xy)-displacement.z;
+    var d=1e30;
+    if leaf.inspect.w==0u {
+        d=primitive_distance(leaf,q,start);
+    }else{
+        for(var i=0u;i<leaf.inspect.w;i++){
+            let base=leaf.inspect.z+i*2u;
+            let x=styles[base];
+            let y=styles[base+1u];
+            let point=vec3(q,1.0);
+            let local=vec2(dot(x.xyz,point),dot(y.xyz,point));
+            d=min(d,x.w*primitive_distance(leaf,local,start));
+        }
+    }
+    return distance_edits(d,leaf.edits.xy)-displacement.z;
 }
 
 // Re-evaluate the ordered expression for an offset sample. Only the finished
@@ -270,7 +292,7 @@ fn compound_sample(start:u32,finish:u32,pixel:vec2<f32>,normal:vec2<f32>)->Sampl
         let k=item.info.x;
         if k==11u {
             depth-=1u;
-            operands[depth-1u]=combine(operands[depth-1u],operands[depth],item.params);
+            operands[depth-1u]=combine_decorated(operands[depth-1u],operands[depth],item.params,item.bounds);
         } else if k==12u {
             var value=operands[depth-1u];
             if item.params.x!=0.0 {
@@ -304,22 +326,33 @@ fn screen_vector(item:Record,v:vec2<f32>)->vec2<f32>{
     return vec2(item.y.y*v.x-item.x.y*v.y,item.x.x*v.y-item.y.x*v.x)/det;
 }
 
-// Binomial kernel with a user-controlled local support radius. Integrate
+// Gaussian kernel with a user-controlled local support radius. Integrate
 // premultiplied samples before applying the layer opacity and parent clip.
 fn filter_surface(leaf:Record,first:u32,start:u32,pixel:vec2<f32>,normal:vec2<f32>,
                   radius:f32,edge_spread:f32,open:bool)->vec4<f32>{
     // Each tap represents the area around it, including when a large
     // filter radius separates adjacent taps by several render pixels.
     let units=select(1.0,leaf.x.w,leaf.info.x==12u || leaf.info.z==1u);
-    let spacing=radius/2.75;
+    let spacing=radius/8.5;
     let spread=max(edge_spread,spacing*1.5*units);
-    let weights=array(1.0,4.0,6.0,4.0,1.0);
     var result=vec4(0.0);
-    for(var tap=0u;tap<25u;tap++){
-        let ix=tap%5u;
-        let iy=tap/5u;
-        let delta=(vec2(f32(ix),f32(iy))-2.0)*spacing;
+    var total=0.0;
+    for(var tap=0u;tap<289u;tap++){
+        let cell=vec2(f32(tap%17u),f32(tap/17u))-8.0;
+        let delta=cell*spacing;
+        let weight=exp(-0.0625*dot(cell,cell));
+        total+=weight;
         let at=pixel+screen_vector(leaf,delta);
+        @if(SDF_COMPOSITE) {
+            let size=vec2<f32>(textureDimensions(surfaces));
+            if all(at>=vec2(0.5)) && all(at<=size-0.5) {
+                let sample_color=textureSampleLevel(surfaces,surface_sampler,at/size,i32(leaf.filter_info.x)-1,0.0);
+                result+=sample_color*weight;
+                continue;
+            }
+        }
+        // Keep off-target samples analytic so a blur crossing the viewport
+        // does not clamp its values to the nearest visible pixel.
         let p=local_point(leaf,at);
         var fill=leaf.color;
         var stroke=leaf.stroke;
@@ -359,9 +392,9 @@ fn filter_surface(leaf:Record,first:u32,start:u32,pixel:vec2<f32>,normal:vec2<f3
         let source=coats(fill,stroke,coverage(d,spread),inner,outer);
         var rgb=source.rgb;
         if leaf.style.z!=0u {rgb=illuminated(leaf.style.z,p,rgb);}
-        result+=vec4(rgb,source.a)*(weights[ix]*weights[iy]/256.0);
+        result+=vec4(rgb,source.a)*weight;
     }
-    return result;
+    return result/total;
 }
 
 @fragment
@@ -401,7 +434,7 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         }
         if kind==11u {
             depth-=1u;
-            stack[depth-1u]=combine(stack[depth-1u],stack[depth],leaf.params);
+            stack[depth-1u]=combine_decorated(stack[depth-1u],stack[depth],leaf.params,leaf.bounds);
             index+=1u;
             continue;
         }
@@ -457,7 +490,7 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         }
         visible = visible && !empty;
         if visible && (kind<10u || kind>=15u) && leaf.info.z == 1u {
-            if leaf.edits.y==0u && leaf.edits.w==0u && (kind<=2u || kind==4u || (kind>=7u && kind<10u && leaf.edges.w==0.0)) {distance = screen_distance(leaf, p, d, index+1u);}
+            if leaf.inspect.w==0u && leaf.edits.y==0u && leaf.edits.w==0u && (kind<=2u || kind==4u || (kind>=7u && kind<10u && leaf.edges.w==0.0)) {distance = screen_distance(leaf, p, d, index+1u);}
             else {distance = d/slope;}
             spread = leaf.edges.z;
         }
@@ -489,6 +522,9 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             if leaf.style.z!=0u {
                 paint=vec4(illuminated(leaf.style.z,p,surface.rgb),surface.a);
             }
+            @if(SDF_SOURCE) {
+                if leaf.filter_info.x>0u {return paint;}
+            }
             if leaf.style.w!=0u {
                 let blur=styles[leaf.style.w].x;
                 if blur>0.0 {paint=filter_surface(leaf,first,group_start,in.position.xy,normal,blur,spread,open);}
@@ -515,6 +551,19 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             if leaf.edits.w!=0u {
                 let tint=mix(vec4(1.0),mask_at(leaf.edits.w,p),styles[leaf.edits.w+1u].w);
                 paint=vec4(paint.rgb*tint.rgb,paint.a)*tint.a;
+            }
+            if leaf.inspect.x!=0u && all(abs(p)<=styles[leaf.inspect.y].xy) {
+                var gradient=normal;
+                if (leaf.inspect.x==3u || leaf.inspect.x==4u) && kind!=12u {
+                    let h=0.001;
+                    let dx=vec2(h,0.0);
+                    let dy=vec2(0.0,h);
+                    let pos=vec2(field(leaf,p+dx,first),field(leaf,p+dy,first));
+                    let neg=vec2(field(leaf,p-dx,first),field(leaf,p-dy,first));
+                    gradient=(pos-neg)/(2.0*h);
+                    if any(abs(pos+neg-2.0*d)>vec2(0.1*h)){gradient=vec2(0.0);}
+                }
+                paint=inspect_field(leaf.inspect.x,leaf.inspect.y,in.position.xy,local_d,gradient,paint);
             }
             paint*=leaf.y.w;
             result = paint + result * (1.0 - paint.a);

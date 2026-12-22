@@ -82,3 +82,44 @@ fn edge_tolerance_never_relaxes_color_or_gradient_limits() {
         assert!(!compare(&bad, &reference), "bad sample {edit}");
     }
 }
+
+#[test]
+fn capture_contract() {
+    use bevy_sdf_ui_render::capture::Capture;
+    let args = |case: &str, size: &str| {
+        ["--capture-v1", case, "--size", size, "--frame", "61"].map(String::from)
+    };
+    let valid = Capture::parse(&args("audit-04a", "2x1")).unwrap();
+    assert_eq!(valid.frame, 61);
+    for (case, size) in [
+        ("audit-04", "1x1"),
+        ("audit-16", "2x2"),
+        ("audit-05", "0x1"),
+        ("audit-04b", "4294967295x4294967295"),
+    ] {
+        assert!(Capture::parse(&args(case, size)).is_err());
+    }
+    let file =
+        std::env::temp_dir().join(format!("sdf-capture-{}-contract.rgba", std::process::id()));
+    assert!(valid.write(&file, &[0; 7]).is_err());
+    valid.write(&file, &[1; 8]).unwrap();
+    assert!(valid.write(&file, &[2; 8]).is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), [1; 8]);
+    std::fs::remove_file(file).unwrap();
+}
+#[path = "support/oracle.rs"]
+mod oracle;
+#[test]
+fn analytic_reference_anchors() {
+    let white = [1.; 4];
+    let black = [0., 0., 0., 1.];
+    assert_eq!(oracle::reference("audit-05", 0., 0., 1., 0.), black);
+    assert_eq!(oracle::reference("audit-05", 0., 2., 1., 0.), white);
+    assert_eq!(oracle::reference("audit-04a", 4., 0., 1., 0.), black);
+    assert_eq!(oracle::reference("audit-04a", 7., 0., 1., 0.), white);
+    assert_eq!(oracle::reference("audit-08", -0.5, 0., 1., 0.)[0], 0.75);
+    assert_eq!(oracle::reference("audit-08", 0., 0., 1., 0.)[0], 0.5);
+    assert_eq!(oracle::reference("audit-08", 0.5, 0., 1., 0.)[0], 0.25);
+    assert_eq!(oracle::reference("audit-09", 0., 0., 1., 0.)[0], 1. / 255.);
+    assert_eq!(oracle::reference("audit-11", 0., 0., 1., 0.)[0], 0.5);
+}

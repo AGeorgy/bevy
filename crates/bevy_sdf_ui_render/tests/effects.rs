@@ -59,3 +59,72 @@ fn groups_keep_all_lights_and_never_schedule_empty_work() {
     assert_eq!(groups.groups(2), 2);
     assert_eq!(groups.groups(0), 0);
 }
+
+#[test]
+fn separate_painted_bounds() {
+    use bevy_math::{Affine2, Rect, Vec2};
+    use bevy_sdf_ui::{Influence, SdfEffects, SdfStroke, Shadow, StrokeAlignment, StrokeWidth};
+    let geom = Rect::new(0., 0., 100., 50.);
+    let shadow = Shadow::new([4., -3.], SdfFill::default(), 2_f32.try_into().unwrap()).unwrap();
+    let stroke = SdfStroke {
+        alignment: StrokeAlignment::Outer,
+        width: StrokeWidth::Fixed(3_f32.try_into().unwrap()),
+        ..Default::default()
+    };
+    let b = Influence::new(
+        geom,
+        Affine2::from_scale(Vec2::new(2., 1.)),
+        Default::default(),
+        Some(stroke),
+        Some(SdfEffects {
+            shadow: Some(shadow),
+            ..Default::default()
+        }),
+    );
+    assert_eq!(b.geometry, geom);
+    assert_eq!(b.painted, Rect::new(-3.5, -8.5, 115.5, 53.5));
+}
+
+#[test]
+fn audit_04a_repeated_geometry_keeps_the_distant_winner() {
+    use bevy_math::Vec2;
+    use bevy_sdf::{
+        modifiers::{CopyTransform, Repetition},
+        Shape,
+    };
+    let field = Shape::circle(1.).unwrap();
+    let placements = Repetition::new(
+        [1., 1., 14.]
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| CopyTransform::new([10. * i as f32, 0.], 0., r, false).unwrap())
+            .collect(),
+    );
+    for x in -12..=140 {
+        let x = x as f32 / 4.;
+        let expected = (x.abs() - 1.)
+            .min((x - 10.).abs() - 1.)
+            .min((x - 20.).abs() - 14.);
+        assert!(
+            (placements.distance(&field, Vec2::new(x, 0.)).unwrap() - expected).abs() < 0.00001
+        );
+    }
+}
+
+#[test]
+fn audit_04b_displaced_shell_keeps_its_hole() {
+    use bevy_sdf::{modifiers::Modifier, Shape};
+    use core::f32::consts::TAU;
+    let field = Shape::circle(4.).unwrap();
+    for frame in 0..=60 {
+        let phase = frame as f32 * TAU / 60.;
+        let edits = [
+            Modifier::shell(0.75).unwrap(),
+            Modifier::grid([12.; 2], [0.; 2]).unwrap(),
+            Modifier::wave(4., 12., phase).unwrap(),
+        ];
+        let y = 4. * bevy_math::ops::sin(phase);
+        assert!(field.modified_distance([0., y], &edits).unwrap() > 3.);
+        assert!(field.modified_distance([0., y + 4.], &edits).unwrap() < -0.7);
+    }
+}

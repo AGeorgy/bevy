@@ -10,6 +10,9 @@
 
 //! V or the four-square icon opens the expanded catalogue. G changes gradient,
 //! L toggles lights, E toggles effects and Space pauses the moving source.
+//! D cycles bands, local distance, screen-axis maximum distance, direction,
+//! magnitude, bounds and a pointer probe. Magenta indicates an undefined or unavailable field.
+//! M cycles shells, repeated bands, waves, twists and a mirrored perimeter.
 
 #[path = "sdf_ui_showcase/booleans.rs"]
 pub(crate) mod booleans;
@@ -51,7 +54,18 @@ fn paint(hex: u32) -> SdfFill {
     SdfFill::solid(Color::srgb_u8(r, g, b).to_linear()).unwrap()
 }
 
+#[path = "../shared/sdf_ui/capture.rs"]
+mod capture;
+
 fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        if let Err(e) = capture::run(&args) {
+            eprintln!("SDF capture failed: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     App::new()
         .add_plugins(DefaultPlugins)
         .add_plugins(gallery)

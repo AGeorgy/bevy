@@ -27,6 +27,7 @@ impl Plugin for SdfUiRenderPlugin {
         bevy_shader::load_shader_library!(app, "shaders/lights.wesl");
         bevy_shader::load_shader_library!(app, "shaders/effects.wesl");
         bevy_shader::load_shader_library!(app, "shaders/modifiers.wesl");
+        bevy_shader::load_shader_library!(app, "shaders/fields.wesl");
         bevy_shader::load_shader_library!(app, "shaders/boxes.wesl");
         bevy_shader::load_shader_library!(app, "shaders/radial.wesl");
         bevy_shader::load_shader_library!(app, "shaders/curves.wesl");
@@ -79,3 +80,4 @@ mod extract;
 mod pass;
 mod prepare;
 pub use extract::StockUiVisuals;
+pub mod capture;

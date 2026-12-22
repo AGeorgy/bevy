@@ -149,19 +149,31 @@ pub(crate) fn path(p: Vec2, path: Path) -> Option<f32> {
 // Stationary squared distances are roots of a cubic. Its derivative partitions
 // [0,1] into monotone intervals, including for a reversing collinear curve.
 pub(crate) fn quadratic(p: Vec2, a: Vec2, c: Vec2, b: Vec2) -> f32 {
+    let mut d = f32::INFINITY;
+    quadratic_points(p, a, c, b, |q| d = d.min(p.distance(q)));
+    d
+}
+pub(crate) fn quadratic_points(p: Vec2, a: Vec2, c: Vec2, b: Vec2, mut emit: impl FnMut(Vec2)) {
     let u = a - 2. * c + b;
     let v = c - a;
     let w = a - p;
     let aa = u.length_squared();
     if aa == 0. {
-        return segment(p, a, b);
+        let t = if a == b {
+            0.
+        } else {
+            ((p - a).dot(b - a) / a.distance_squared(b)).clamp(0., 1.)
+        };
+        emit(a.lerp(b, t));
+        return;
     }
     let bb = 3. * u.dot(v);
     let cc = u.dot(w) + 2. * v.length_squared();
     let dd = v.dot(w);
     let f = |t: f32| ((aa * t + bb) * t + cc) * t + dd;
     let root = ops::sqrt((bb * bb - 3. * aa * cc).max(0.));
-    let mut d = p.distance(a).min(p.distance(b));
+    emit(a);
+    emit(b);
     let mut from = 0.;
     for to in [(-bb - root) / (3. * aa), (-bb + root) / (3. * aa), 1.] {
         let to = to.clamp(0., 1.);
@@ -175,9 +187,8 @@ pub(crate) fn quadratic(p: Vec2, a: Vec2, c: Vec2, b: Vec2) -> f32 {
                     hi = t;
                 }
             }
-            d = d.min((w + hi * (2. * v + hi * u)).length());
+            emit(a + hi * (2. * v + hi * u));
         }
         from = to;
     }
-    d
 }

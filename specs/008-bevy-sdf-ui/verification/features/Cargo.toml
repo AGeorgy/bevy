@@ -80,3 +80,8 @@ required-features = ["drawing"]
 name = "ramps"
 path = "src/ramps.rs"
 required-features = ["drawing"]
+
+[[bin]]
+name = "fields"
+path = "src/fields.rs"
+required-features = ["drawing"]

@@ -21,7 +21,7 @@ pub use layout::{LayoutNode, SdfNode};
 mod paint;
 mod shape;
 pub use paint::{SdfAntialias, SdfFill, SdfStroke, StrokeAlignment, StrokeWidth};
-pub use shape::{SdfModifiers, SdfShape};
+pub use shape::{SdfCopies, SdfInspection, SdfModifiers, SdfProbe, SdfShape};
 
 mod container;
 pub use container::*;
@@ -36,3 +36,6 @@ pub use gradients::*;
 
 mod effects;
 pub use effects::*;
+
+mod influence;
+pub use influence::Influence;
