@@ -1,6 +1,6 @@
 # Metal image index · T082
 
-Native macOS debug, Apple M1 Pro. The [stock review](stock.md) contains the mask, paint and independent coverage comparisons. Numerical anchors are in [numeric.md](numeric.md). Human motion sign-off is pending. This index covers the local captures only.
+Native macOS debug, Apple M1 Pro. The [stock review](stock.md) contains the mask, paint and independent coverage comparisons. Numerical anchors are in [numeric.md](numeric.md). The [gate record](correctness.md) separates George’s two playback approvals from the remaining delegated visual review. This index covers the local captures only.
 
 ## Archive convention
 
@@ -21,7 +21,7 @@ For the live material sweep, cases 0–497 visit each of the 166 non-geometry co
 
 ## Independent drawings and motion
 
-The [independent comparison](../verification/compare_audits.py) produced 216 pairs. Each of the 16 cases passed at frames 0 and 17 at 256² and 31 at 192². Six moving cases (04a, 04b, 10, 12, 13, 14) passed at eight phases from 0 to 105 in steps of 15, at 128². Lens and dash cases also passed every consecutive frame from 0 through 59 at 128². All raw channels matched exactly. These results do not replace review of playback for flicker or temporal discontinuities.
+The [independent comparison](../verification/compare_audits.py) produced 216 pairs. Each of the 16 cases passed at frames 0 and 17 at 256² and 31 at 192². Six moving cases (04a, 04b, 10, 12, 13, 14) passed at eight phases from 0 to 105 in steps of 15, at 128². Lens and dash cases also passed every consecutive frame from 0 through 59 at 128². All raw channels matched exactly. The subsequent T084 review filled in frames 0–105 for 04a, 04b, 12 and 13, including the eight earlier samples. See the gate record for the visual findings and coincident-operand check.
 
 ## Reproduce
 

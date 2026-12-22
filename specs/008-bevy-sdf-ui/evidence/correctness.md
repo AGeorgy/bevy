@@ -1,6 +1,28 @@
-# Correctness gate C · Pending
+# Correctness gate C · Passed for macOS debug
 
-**Do not start baseline measurement or optimization.** This macOS debug review establishes a local correction and a bounded evidence set. T084 and T085 remain open pending human motion review and acceptance of the local visual catalogue. No baseline is frozen.
+**T084 and T085 closed.** George reviewed two sequences and explicitly delegated the remaining sequences and catalogue to Codex. The local review found no unresolved SDF rendering defect. This decision covers the agreed Apple M1 Pro Metal fixtures. It freezes the untuned identities only. No timing data was collected and no optimization work started.
+
+## Human motion review
+
+- **Moving lens (audit-10)** — George approved playback of the macOS debug capture. He saw no flicker or disappearing details.
+- **Dashed line (audit-14)** — George approved playback. He saw no flickering or detached dots.
+
+## Delegated visual review
+
+Codex inspected the four remaining sequences as ordered frame sheets and compared every raw RGBA8 frame with its independent f64 drawing. The original viewer contained eight phases per sequence. The follow-up replay covered every frame from 0 through 105 at 128 × 128. All 424 pairs matched exactly, including all 32 earlier samples. Together with the two user-reviewed 60-frame sequences, this covers 544 distinct scene/frame pairs. The loop restart is outside the simulated sequence.
+
+| Scene | Visual finding | Identical adjacent pairs |
+|---|---|---:|
+| 04a · Repeated disks | The small disk retained its contour as the larger disk moved across the viewport edge. No ownership seam. | 10 |
+| 04b · Displaced shell | The wave carried the crests and hollow interiors continuously across cells. No filled holes or clipped crests. | 0 |
+| 12 · Oblique join | The bevel stayed attached through translation and reversal. No cracks or detached pixels. | 5 |
+| 13 · Remote shadow | The blocker moved the shadow boundary and exposed the lit surface without trails. | 1 |
+
+Every hold also appeared in the corresponding reference. No unexplained discontinuity, missing frame or stale result was found. This is a review of rendered sequences, not a test of live presentation cadence.
+
+Codex reviewed the ordinary, illuminated, field and Boolean gallery captures, the three geometry poses, nested joins, material edits and resets, appearance stages and twelve camera states. The clipped unbounded paths, empty limits and intentionally unavailable field markers agree with their specified behavior. The [image index](images.md) identifies the finite sets. The 846 live material edits matched their reconstructed images, and all resets returned the original source. Camera order, incompatible visual isolation and retargeting agreed with the recorded states.
+
+An additional verification-only copy of the nested fixture put both inner disks at (−3, 0) with radius 6.37, retaining different paint. The independent f64 input received the same geometry. Codex visually checked coincident and nested XOR across the operator grid. Both the original and coincident 1,600-expression grids passed independently, each with a maximum difference of one sRGB code over 640,000 samples.
 
 ## Reproduction and correction
 
@@ -13,8 +35,14 @@ The independent border test now has zero coverage error. The transformed rectang
 ## Scope of the conclusion
 
 - [Numeric anchors](numeric.md) and [input manifest](scene-manifest.md) passed their automated checks.
-- [Image evidence](images.md) records catalogue edits, independent frames, camera isolation and motion sampling. Manual inspection of stills and automated motion comparisons do not constitute human playback approval.
+- [Image evidence](images.md) records catalogue edits, independent frames, camera isolation and motion sampling. The two human approvals and the delegated review are recorded separately above.
 - [Stock comparisons](stock.md) support 01–06 on the checked Mac. Exclude 07–10 for the documented center, shadow and raster-boundary differences. No stock code changed. The SDF masks match the analytic coverage reference within one code at the checked dimensions. No tolerances were widened.
 - The four other target platforms remain unverified. Full-resolution stress readback of every workload is not claimed. Neither a timing run nor an optimization experiment is part of this evidence.
 
-Before closing the gate, record the human review and any failures with scene and frame identity, correct confirmed local defects and rerun their checks. Freeze source, binary and input identities only after acceptance.
+## Frozen untuned identities
+
+The reviewed source is **fix(sdf-ui): preserve antialiasing width at borders and corners** (`ddbe75e6007def5cdcf6f1f73b31fb634b50f3cf`, Git tree `a8d231550faa87ad31bb56d7cd33d1122b4532a3`). The stock export is pinned to `addd6a4822e8ef2cb462c224a9007d3fd555cf95`. Only review records changed after the reviewed commit. The scratch coincident probe used the existing debug directory and did not modify the renderer.
+
+[The SHA-256 manifest](gate-c.sha256) identifies the version-one inputs, contracts, dependency locks, scalar oracle and four retained binaries. All 39 entries verified against the workspace and the local snapshot. All four binary hashes also matched the earlier final rebuild record in [stock.md](stock.md). From the repository root, run `shasum -a 256 -c specs/008-bevy-sdf-ui/evidence/gate-c.sha256` before using these inputs again. A mismatch requires investigation before reusing the evidence.
+
+Local evidence root on the review Mac is `/private/tmp/sdf-correctness.KwE3uj`. The `gate-c` subdirectory holds local copies, `continuous.html` packages the replay, `gate-check.log` records comparisons and `coincident` contains the extra fixture. These temporary files may be cleared by macOS. The manifest and Git identities are the durable records.
