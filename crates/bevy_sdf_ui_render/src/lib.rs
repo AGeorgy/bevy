@@ -23,6 +23,8 @@ impl Plugin for SdfUiRenderPlugin {
         );
         bevy_asset::embedded_asset!(app, "shaders/shape.wesl");
         bevy_shader::load_shader_library!(app, "shaders/paint.wesl");
+        bevy_shader::load_shader_library!(app, "shaders/boundary.wesl");
+        bevy_shader::load_shader_library!(app, "shaders/composition.wesl");
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             use bevy_render::{
                 render_resource::SpecializedRenderPipelines, ExtractSchedule, Render,

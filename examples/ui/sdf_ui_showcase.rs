@@ -3,6 +3,13 @@
 //! thickness, rotation, opacity or edge softness. The last two large tiles toggle fixed width and
 //! reset the selection. Arrow keys edit, F toggles width, R resets, Home fits.
 
+//! B or the two-circle icon opens the Boolean board. P cycles profiles,
+//! C toggles shared paint, M toggles paint mixing, O reverses ordinary layers
+//! and Space pauses motion. G toggles grouping in the lower left. Up and
+//! Down adjust the smooth strength, and R restores automatic variation.
+
+#[path = "sdf_ui_showcase/booleans.rs"]
+pub(crate) mod booleans;
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     prelude::*,
@@ -47,7 +54,8 @@ fn main() {
 pub(crate) fn gallery(app: &mut App) {
     app.insert_resource(ClearColor(Color::srgb(0.035, 0.055, 0.10)))
         .add_systems(Startup, setup)
-        .add_systems(Update, navigate);
+        .init_resource::<booleans::Page>()
+        .add_systems(Update, (booleans::update, navigate).chain());
 }
 
 fn centered(w: f32, h: f32) -> Node {
@@ -105,6 +113,7 @@ fn setup(mut commands: Commands) {
             },
         ))
         .id();
+    booleans::spawn(&mut commands, root, canvas);
     for i in 0..COUNT + 2 {
         let tile = commands
             .spawn((
@@ -198,6 +207,7 @@ fn setup(mut commands: Commands) {
 }
 
 fn navigate(
+    page: Res<booleans::Page>,
     mut view: Local<Navigation>,
     mut gallery: Local<Gallery>,
     mut canvas: Single<&mut UiTransform, With<Canvas>>,
@@ -256,6 +266,12 @@ fn navigate(
             MouseScrollUnit::Pixel => 0.002,
         };
         view.zoom_at(cursor - center, bevy::math::ops::exp(scroll.delta.y * rate));
+    }
+    if page.visible {
+        view.pan(delta);
+        canvas.translation = Val2::px(view.offset.x, view.offset.y);
+        canvas.scale = Vec2::splat(view.zoom * fit);
+        return;
     }
     let mut toggle = keys.just_pressed(KeyCode::KeyF);
     let mut reset = keys.just_pressed(KeyCode::KeyR);

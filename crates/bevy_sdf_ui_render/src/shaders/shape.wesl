@@ -1,6 +1,11 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import package::shaders::paint::{coverage, coats};
 
+import package::shaders::boundary::span_distance;
+import package::shaders::composition::{Sample,sample_field,combine};
+
+const STACK_DEPTH: u32 = constants::SDF_DEPTH;
+
 struct Record {
     x: vec4<f32>,
     y: vec4<f32>,
@@ -216,12 +221,70 @@ fn field(leaf: Record, p: vec2<f32>, start: u32) -> f32 {
 @fragment
 fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var result = vec4(0.0);
+    var stack: array<Sample,STACK_DEPTH>;
+    var depth = 0u;
+    var layers: array<vec4<f32>,STACK_DEPTH>;
+    var layer_depth=0u;
     var index = 0u;
     while index < arrayLength(&scene) {
         let leaf = scene[index];
         let p = local_point(leaf, in.position.xy);
         let kind = leaf.info.x;
-        let d = field(leaf,p,index+1u);
+        if kind==13u {
+            layers[layer_depth]=result;
+            layer_depth+=1u;
+            result=vec4(0.0);
+            index+=1u;
+            continue;
+        }
+        if kind==14u {
+            layer_depth-=1u;
+            let group=result*leaf.params.x;
+            result=group+layers[layer_depth]*(1.0-group.a);
+            index+=1u;
+            continue;
+        }
+        if kind==10u {
+            stack[depth]=Sample(0.0,vec4(0.0),true);
+            depth+=1u;
+            index+=1u;
+            continue;
+        }
+        if kind==11u {
+            depth-=1u;
+            stack[depth-1u]=combine(stack[depth-1u],stack[depth],leaf.params);
+            index+=1u;
+            continue;
+        }
+        var d=0.0;
+        var fill=leaf.color;
+        var empty=false;
+        if kind==12u {
+            let finished=stack[depth-1u];
+            d=finished.d;
+            empty=finished.empty;
+            if leaf.params.x==0.0 {
+                fill=vec4(0.0);
+                if finished.color.a>0.0 {fill=vec4(finished.color.rgb/finished.color.a,finished.color.a);}
+            }
+            if leaf.info.z==2u {
+                stack[depth-1u].color=sample_field(d,fill).color*leaf.y.w;
+                index+=1u;
+                continue;
+            }
+            depth-=1u;
+            if leaf.params.y>0.0 {
+                empty = leaf.info.w==0u;
+                var nearest=1e30;
+                for (var i=0u; i<leaf.info.w; i++) {
+                    let span=scene[index+1u+i];
+                    nearest=min(nearest,span_distance(in.position.xy,span.bounds,span.params.x));
+                }
+                if leaf.params.y==1.0 || d>=0.0 {d=select(nearest,-nearest,d<=0.0);}
+            }
+        } else {
+            d=field(leaf,p,index+1u);
+        }
         let slope = max(length(vec2(dpdx(d), dpdy(d))), 0.000001);
         var distance = d;
         var spread = slope * leaf.edges.z;
@@ -229,7 +292,17 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         if kind==5u || kind==6u {
             visible = leaf.bounds.y>0.0 && (kind==6u || leaf.bounds.w>0.0);
         }
-        if visible && leaf.info.z == 1u {
+        if leaf.info.z==2u {
+            var operand=sample_field(d*leaf.x.w,fill);
+            operand.empty=!visible;
+            operand.color*=leaf.y.w;
+            stack[depth]=operand;
+            depth+=1u;
+            index+=1u+leaf.info.w;
+            continue;
+        }
+        visible = visible && !empty;
+        if visible && kind<10u && leaf.info.z == 1u {
             if kind<=2u || kind==4u || (kind>=7u && leaf.edges.w==0.0) {distance = screen_distance(leaf, p, d, index+1u);}
             else {distance = d/slope;}
             spread = leaf.edges.z;
@@ -244,12 +317,12 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         if visible {
             var inner = coverage(distance - leaf.edges.x, spread);
             var outer = coverage(distance - leaf.edges.y, spread);
-            if kind>=7u && leaf.edges.w==0.0 {
+            if kind>=7u && kind<10u && leaf.edges.w==0.0 {
                 inner = 0.0;
                 let half_width = 0.5*(leaf.edges.y-leaf.edges.x);
                 outer = select(0.0, coverage(distance-half_width,spread), half_width>0.0);
             }
-            let paint = coats(leaf.color, leaf.stroke, coverage(distance, spread), inner, outer);
+            let paint = coats(fill, leaf.stroke, coverage(distance, spread), inner, outer)*leaf.y.w;
             result = paint + result * (1.0 - paint.a);
         }
     }

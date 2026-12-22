@@ -45,3 +45,23 @@ required-features = ["drawing"]
 name = "gallery"
 path = "src/gallery.rs"
 required-features = ["drawing"]
+
+[[bin]]
+name = "compound"
+path = "src/compound.rs"
+required-features = ["drawing"]
+
+[[bin]]
+name = "contours"
+path = "src/contours.rs"
+required-features = ["drawing"]
+
+[[bin]]
+name = "layers"
+path = "src/layers.rs"
+required-features = ["drawing"]
+
+[[bin]]
+name = "live"
+path = "src/live.rs"
+required-features = ["drawing"]

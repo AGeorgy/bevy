@@ -21,3 +21,5 @@ pub use validation::*;
 mod distance;
 mod shape;
 pub use shape::*;
+pub mod boundary;
+pub mod composition;

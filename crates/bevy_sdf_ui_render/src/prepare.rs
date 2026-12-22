@@ -1,4 +1,4 @@
-use crate::extract::Scenes;
+use crate::extract::{Item, Leaf, Scenes};
 use bevy_asset::{load_embedded_asset, AssetServer, Handle};
 use bevy_core_pipeline::FullscreenShader;
 use bevy_ecs::{entity::EntityHashMap, prelude::*};
@@ -8,9 +8,10 @@ use bevy_render::{
     renderer::{RenderDevice, RenderQueue},
     view::ViewTarget,
 };
+use bevy_sdf::boundary::{Boundary, Span};
 use bevy_sdf::{PathKind, Shape};
 use bevy_sdf_ui::{StrokeAlignment, StrokeWidth};
-use bevy_shader::Shader;
+use bevy_shader::{Shader, ShaderDefVal};
 
 #[derive(Resource)]
 pub(crate) struct Pipeline {
@@ -38,14 +39,15 @@ pub(crate) fn init(
 }
 
 impl SpecializedRenderPipeline for Pipeline {
-    type Key = TextureFormat;
-    fn specialize(&self, format: TextureFormat) -> RenderPipelineDescriptor {
+    type Key = (TextureFormat, u32);
+    fn specialize(&self, (format, depth): Self::Key) -> RenderPipelineDescriptor {
         RenderPipelineDescriptor {
             label: Some("fullscreen SDF UI".into()),
             layout: vec![self.layout.clone()],
             vertex: self.vertex.to_vertex_state(),
             fragment: Some(FragmentState {
                 shader: self.fragment.clone(),
+                shader_defs: vec![ShaderDefVal::UInt("SDF_DEPTH".into(), depth)],
                 targets: vec![Some(ColorTargetState {
                     format,
                     blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
@@ -102,15 +104,21 @@ pub(crate) fn prepare(
         let Ok(target) = targets.get(view) else {
             continue;
         };
-        let count = leaves.iter().try_fold(0usize, |n, leaf| {
-            let points = match &leaf.geometry {
-                Shape::Polygon(v) => v.vertices().len(),
-                _ => 0,
-            };
-            n.checked_add(1)?
-                .checked_add(leaf.clips.rects()?.len())?
-                .checked_add(points)
-        });
+        let contours = prepare_contours(leaves);
+        let count = leaves
+            .iter()
+            .zip(&contours)
+            .try_fold(0usize, |n, (leaf, contour)| {
+                let points = match &leaf.geometry {
+                    Item::Shape(Shape::Polygon(v)) => v.vertices().len(),
+                    _ => 0,
+                };
+                n.checked_add(contour.as_ref().map_or(0, Vec::len))?
+                    .checked_add(1)?
+                    .checked_add(leaf.clips.rects()?.len())?
+                    .checked_add(leaf.layers.len().checked_mul(2)?)?
+                    .checked_add(points)
+            });
         let capacity = limits
             .max_storage_buffer_binding_size
             .min(limits.max_buffer_size)
@@ -122,59 +130,107 @@ pub(crate) fn prepare(
             continue;
         }
         let mut records = Vec::new();
-        for leaf in leaves {
+        let mut depth = 0u32;
+        let mut peak = 1u32;
+        let mut layers: &[(Entity, f32)] = &[];
+        for (leaf, contour) in leaves.iter().zip(contours) {
+            if !leaf.operand {
+                change_layers(&mut records, layers, &leaf.layers);
+                layers = &leaf.layers;
+                peak = peak.max(layers.len() as u32);
+            }
             let clips = leaf.clips.rects().unwrap_or_default();
             let offset = Affine2::from_translation(-leaf.origin);
             let mut record = Record::transform(leaf.inverse * offset);
             let mut points = &[][..];
             record.info.y = clips.len() as u32;
+            let scale = leaf.inverse.matrix2.x_axis.length().recip();
+            record.x.w = scale;
+            record.y.w = leaf.opacity;
+            if leaf.operand {
+                record.info.z = 2;
+            }
             let (kind, bounds) = match &leaf.geometry {
-                Shape::Circle(r) => (0, Vec4::splat(r.get())),
-                Shape::Rectangle(w, h) => (1, Vec4::new(w.get() * 0.5, h.get() * 0.5, 0., 0.)),
-                Shape::Ellipse(x, y) => (2, Vec4::new(x.get(), y.get(), 0., 0.)),
-                Shape::RoundedBox(r) => {
-                    record.params = Vec4::from_array(r.radii());
-                    (3, (r.size() * 0.5).extend(0.).extend(0.))
+                Item::Empty => (10, Vec4::ZERO),
+                Item::Combine(join) => {
+                    depth -= 1;
+                    record.params = Vec4::new(
+                        join.operation as u32 as f32,
+                        join.profile as u32 as f32,
+                        join.strength.get() * scale,
+                        if leaf.hard_paint { 1. } else { 0. },
+                    );
+                    (11, Vec4::ZERO)
                 }
-                Shape::Polygon(v) => {
-                    if v.is_collinear() {
-                        continue;
+                Item::Finish => {
+                    if !leaf.operand {
+                        depth -= 1;
                     }
-                    points = v.vertices();
-                    record.info.w = points.len() as u32;
-                    (4, Vec4::ONE)
+                    if leaf.fill.is_some() {
+                        record.params.x = 1.;
+                    }
+                    (12, Vec4::ZERO)
                 }
-                Shape::Sweep(s) => (
-                    if s.round() { 6 } else { 5 },
-                    Vec4::new(s.radius(), s.width(), s.start(), s.angle()),
-                ),
-                Shape::Path(path) => {
-                    record.edges.w = path.radius();
-                    let [a, b] = path.endpoints();
-                    let kind = match path.kind() {
-                        PathKind::Line => 7,
-                        PathKind::Dashed(dash, gap, phase) => {
-                            record.params = Vec4::new(dash, gap, phase, 0.);
-                            8
+                Item::Shape(shape) => match shape {
+                    Shape::Circle(r) => (0, Vec4::splat(r.get())),
+                    Shape::Rectangle(w, h) => (1, Vec4::new(w.get() * 0.5, h.get() * 0.5, 0., 0.)),
+                    Shape::Ellipse(x, y) => (2, Vec4::new(x.get(), y.get(), 0., 0.)),
+                    Shape::RoundedBox(r) => {
+                        record.params = Vec4::from_array(r.radii());
+                        (3, (r.size() * 0.5).extend(0.).extend(0.))
+                    }
+                    Shape::Polygon(v) => {
+                        if !v.is_collinear() {
+                            points = v.vertices();
                         }
-                        PathKind::Quadratic(c) => {
-                            record.params = c.extend(0.).extend(0.);
-                            9
-                        }
-                    };
-                    (kind, Vec4::new(a.x, a.y, b.x, b.y))
-                }
+                        record.info.w = points.len() as u32;
+                        (if points.is_empty() { 10 } else { 4 }, Vec4::ONE)
+                    }
+                    Shape::Sweep(s) => (
+                        if s.round() { 6 } else { 5 },
+                        Vec4::new(s.radius(), s.width(), s.start(), s.angle()),
+                    ),
+                    Shape::Path(path) => {
+                        record.edges.w = path.radius();
+                        let [a, b] = path.endpoints();
+                        let kind = match path.kind() {
+                            PathKind::Line => 7,
+                            PathKind::Dashed(dash, gap, phase) => {
+                                record.params = Vec4::new(dash, gap, phase, 0.);
+                                8
+                            }
+                            PathKind::Quadratic(c) => {
+                                record.params = c.extend(0.).extend(0.);
+                                9
+                            }
+                        };
+                        (kind, Vec4::new(a.x, a.y, b.x, b.y))
+                    }
+                },
             };
+            if leaf.operand && kind <= 10 {
+                depth += 1;
+                peak = peak.max(depth);
+            }
+            if !leaf.operand && kind == 10 {
+                continue;
+            }
             record.info.x = kind;
             record.bounds = bounds;
-            let c = leaf.fill.color();
-            if !leaf.geometry.is_open() {
+            let c = leaf.fill.unwrap_or_default().color();
+            if !matches!(&leaf.geometry,Item::Shape(s) if s.is_open()) {
                 record.color = Vec4::new(c.red, c.green, c.blue, c.alpha);
             }
             record.edges.z = leaf.aa.0.get();
             if let Some(stroke) = leaf.stroke {
                 let width = match stroke.width {
-                    StrokeWidth::Scaled(w) => w.get(),
+                    StrokeWidth::Scaled(w) => {
+                        if kind == 12 {
+                            w.get() * scale
+                        } else {
+                            w.get()
+                        }
+                    }
                     StrokeWidth::Fixed(w) => {
                         record.info.z = 1;
                         w.get()
@@ -190,7 +246,31 @@ pub(crate) fn prepare(
                 let paint = stroke.paint.color();
                 record.stroke = Vec4::new(paint.red, paint.green, paint.blue, paint.alpha);
             }
+            if let Some(spans) = &contour {
+                record.params.y = if leaf.approximate && record.info.z == 0 {
+                    2.
+                } else {
+                    1.
+                };
+                record.info.w = spans.len() as u32;
+            }
             records.push(record);
+            for span in contour.into_iter().flatten() {
+                let (bounds, sweep) = match span {
+                    Span::Line(a, b) => (Vec4::new(a.x, a.y, b.x, b.y), -1.),
+                    Span::Arc {
+                        center,
+                        radius,
+                        start,
+                        sweep,
+                    } => (Vec4::new(center.x, center.y, radius, start), sweep),
+                };
+                records.push(Record {
+                    bounds,
+                    params: Vec4::splat(sweep),
+                    ..Default::default()
+                });
+            }
             for point in points {
                 records.push(Record {
                     bounds: point.extend(0.).extend(0.),
@@ -208,17 +288,72 @@ pub(crate) fn prepare(
                 records.push(record);
             }
         }
+        change_layers(&mut records, layers, &[]);
         if records.is_empty() {
             continue;
         }
         let mut buffer = StorageBuffer::from(records);
         buffer.write_buffer(&device, &queue);
-        let id = variants.specialize(&cache, &pipeline, target.main_texture_format());
+        let id = variants.specialize(&cache, &pipeline, (target.main_texture_format(), peak));
         let group = device.create_bind_group(
             "sdf scene",
             &cache.get_bind_group_layout(&pipeline.layout),
             &BindGroupEntries::single(&buffer),
         );
         draws.0.insert(view, (id, group));
+    }
+}
+
+// Keep the full expression until the outer finish. An internal join can
+// change the exposed spans of a later intersection or subtraction.
+fn prepare_contours(items: &[Leaf]) -> Vec<Option<Vec<Span>>> {
+    let mut stack: Vec<Option<Boundary>> = Vec::new();
+    let mut contours = Vec::with_capacity(items.len());
+    for item in items {
+        let mut spans = None;
+        match &item.geometry {
+            Item::Shape(s) if item.operand => {
+                let transform = Affine2::from_translation(item.origin) * item.inverse.inverse();
+                stack.push(Boundary::new(s, transform));
+            }
+            Item::Empty => stack.push(Some(Boundary::empty())),
+            Item::Combine(join) => {
+                let b = stack.pop().flatten();
+                let a = stack.pop().flatten();
+                stack.push(if join.strength.get() == 0. {
+                    a.zip(b).map(|(a, b)| a.apply(b, join.operation))
+                } else {
+                    None
+                });
+            }
+            Item::Finish if !item.operand => {
+                spans = stack.pop().flatten().map(|b| b.exposed());
+            }
+            _ => {}
+        }
+        contours.push(spans);
+    }
+    contours
+}
+
+// Close inner layers first. Adjacent siblings share the same accumulated color.
+fn change_layers(records: &mut Vec<Record>, previous: &[(Entity, f32)], next: &[(Entity, f32)]) {
+    let common = previous
+        .iter()
+        .zip(next)
+        .take_while(|(a, b)| a.0 == b.0)
+        .count();
+    for &(_, alpha) in previous[common..].iter().rev() {
+        records.push(Record {
+            info: UVec4::new(14, 0, 0, 0),
+            params: Vec4::splat(alpha),
+            ..Default::default()
+        });
+    }
+    for _ in &next[common..] {
+        records.push(Record {
+            info: UVec4::new(13, 0, 0, 0),
+            ..Default::default()
+        });
     }
 }

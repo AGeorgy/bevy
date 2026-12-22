@@ -22,3 +22,8 @@ mod paint;
 mod shape;
 pub use paint::{SdfAntialias, SdfFill, SdfStroke, StrokeAlignment, StrokeWidth};
 pub use shape::SdfShape;
+
+mod container;
+pub use container::*;
+mod references;
+pub use references::{SdfUse, Step};

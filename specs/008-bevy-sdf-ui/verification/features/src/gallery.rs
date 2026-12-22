@@ -27,9 +27,14 @@ fn capture(mut commands: Commands, mut frame: Local<u32>) {
     if *frame == 30 {
         commands.spawn(Screenshot::primary_window()).observe(check);
     }
+    if *frame == 60 {
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(check_boolean);
+    }
     assert!(*frame < 300);
 }
-fn check(event: On<ScreenshotCaptured>, mut commands: Commands) {
+fn check(event: On<ScreenshotCaptured>, mut page: ResMut<showcase::booleans::Page>) {
     let image = &event.image;
     if let Some(path) = std::env::var_os("SDF_CAPTURE") {
         image
@@ -58,6 +63,44 @@ fn check(event: On<ScreenshotCaptured>, mut commands: Commands) {
         }
         println!("tile {i}: {bright} bright samples");
         assert!(bright > 60, "missing sample {i}");
+    }
+    page.visible = true;
+}
+
+fn check_boolean(
+    event: On<ScreenshotCaptured>,
+    mut commands: Commands,
+    page: Res<showcase::booleans::Page>,
+) {
+    assert!(page.visible);
+    let image = &event.image;
+    if let Some(path) = std::env::var_os("SDF_BOOLEAN_CAPTURE") {
+        image
+            .clone()
+            .try_into_dynamic()
+            .unwrap()
+            .to_rgb8()
+            .save(path)
+            .unwrap();
+    }
+    for i in 0..8 {
+        let mut count = 0;
+        for x in 0..160 {
+            for y in 0..120 {
+                let c = image
+                    .get_color_at(
+                        (70 + 200 * (i % 4) + x) * image.width() / 900,
+                        (60 + 146 * (i / 4) + y) * image.height() / 636,
+                    )
+                    .unwrap()
+                    .to_linear();
+                if c.red.max(c.green).max(c.blue) > 0.42 {
+                    count += 1;
+                }
+            }
+        }
+        println!("Boolean tile {i}: {count} bright samples");
+        assert!(count > 100);
     }
     commands.write_message(AppExit::Success);
 }

@@ -4,7 +4,8 @@ use bevy_color::Alpha;
 use bevy_ecs::{entity::EntityHashMap, prelude::*};
 use bevy_math::{Affine2, Vec2};
 use bevy_render::{sync_world::RenderEntity, Extract};
-use bevy_sdf::Shape;
+use bevy_sdf::{composition::Join, Shape};
+use bevy_sdf_ui::{CompositionGraph, HardPaint, SdfComposition, SdfOpacity, Step};
 use bevy_sdf_ui::{LayoutNode, SdfAntialias, SdfFill, SdfShape, SdfStroke};
 use bevy_ui::{
     widget::{ImageNode, Text},
@@ -14,12 +15,24 @@ use bevy_ui::{
 #[derive(Resource, Default)]
 pub(crate) struct Scenes(pub EntityHashMap<Vec<Leaf>>);
 
+pub(crate) enum Item {
+    Shape(Shape),
+    Empty,
+    Combine(Join),
+    Finish,
+}
+
 pub(crate) struct Leaf {
     pub stack: u32,
+    pub layers: Vec<(Entity, f32)>,
     pub inverse: Affine2,
     pub origin: Vec2,
-    pub geometry: Shape,
-    pub fill: SdfFill,
+    pub geometry: Item,
+    pub operand: bool,
+    pub hard_paint: bool,
+    pub approximate: bool,
+    pub opacity: f32,
+    pub fill: Option<SdfFill>,
     pub stroke: Option<SdfStroke>,
     pub aa: SdfAntialias,
     pub clips: CalculatedClip,
@@ -44,13 +57,16 @@ pub(crate) fn extract(
         conflicts.insert(entity, kind);
         previous_conflicts.get(&entity) != Some(&kind)
     };
+    let graph = CompositionGraph::from_nodes(nodes.iter().map(|(_, node)| node));
     for (layout, node) in &nodes {
         let shape = node.get::<SdfShape>().zip(node.get::<SdfFill>());
         let Some(camera) = layout.camera.get() else {
             continue;
         };
         let Ok((view, camera)) = cameras.get(camera) else {
-            if shape.is_some() && first_occurrence(layout.entity, Misplaced::Sdf) {
+            if (shape.is_some() || node.contains::<SdfComposition>())
+                && first_occurrence(layout.entity, Misplaced::Sdf)
+            {
                 bevy_log::warn!(
                     "Ignoring SDF visual {:?} without an SDF camera",
                     layout.entity
@@ -64,7 +80,9 @@ pub(crate) fn extract(
                 layout.entity
             );
         }
-        let Some((shape, fill)) = shape else { continue };
+        if !graph.draws(layout.entity) || (shape.is_none() && !node.contains::<SdfComposition>()) {
+            continue;
+        }
         let Some(viewport) = SdfUiCamera::viewport(camera) else {
             continue;
         };
@@ -74,24 +92,102 @@ pub(crate) fn extract(
         if !layout.visibility.get() || layout.clip.is_some_and(CalculatedClip::is_fully_clipped) {
             continue;
         }
-        let Some(inverse) = layout.transform.try_inverse() else {
-            continue;
+        let steps = match graph.program(layout.entity) {
+            Ok(steps) => steps,
+            Err(error) => {
+                bevy_log::warn_once!("Invalid SDF group: {error:?}");
+                continue;
+            }
         };
-        scenes.0.entry(view).or_default().push(Leaf {
-            stack,
-            origin: viewport.min.as_vec2(),
-            inverse: Affine2::from_scale(Vec2::splat(layout.node.inverse_scale_factor())) * inverse,
-            geometry: shape.0.clone(),
-            fill: *fill,
-            stroke: node.get::<SdfStroke>().copied().or_else(|| {
-                shape.0.is_open().then_some(SdfStroke {
-                    paint: SdfFill::default(),
-                    ..Default::default()
-                })
-            }),
-            aa: node.get::<SdfAntialias>().copied().unwrap_or_default(),
-            clips: layout.clip.cloned().unwrap_or_default(),
-        });
+        let items = scenes.0.entry(view).or_default();
+        let checkpoint = items.len();
+        for step in steps {
+            let id = match step {
+                Step::Shape(id) | Step::Combine(id) | Step::Finish(id) => id,
+                Step::Empty => layout.entity,
+            };
+            let Ok((source, entity)) = nodes.get(id) else {
+                items.truncate(checkpoint);
+                bevy_log::warn_once!("SDF operand {id:?} has no resolved layout");
+                break;
+            };
+            if source.camera.get() != layout.camera.get() {
+                items.truncate(checkpoint);
+                bevy_log::warn_once!("SDF operand {id:?} belongs to another camera");
+                break;
+            }
+            let operand = id != layout.entity || matches!(step, Step::Empty | Step::Combine(_));
+            let inverse = source.transform.try_inverse();
+            let geometry = match step {
+                Step::Shape(_) => {
+                    let Some(shape) = entity.get::<SdfShape>() else {
+                        items.truncate(checkpoint);
+                        break;
+                    };
+                    if !source.visibility.get()
+                        || inverse.is_none()
+                        || (operand && shape.0.is_open())
+                    {
+                        if !operand {
+                            break;
+                        }
+                        Item::Empty
+                    } else {
+                        Item::Shape(shape.0.clone())
+                    }
+                }
+                Step::Combine(_) => Item::Combine(entity.get::<SdfComposition>().unwrap().0),
+                Step::Finish(_) => Item::Finish,
+                Step::Empty => Item::Empty,
+            };
+            let open = matches!(&geometry,Item::Shape(s) if s.is_open());
+            let mut layers = Vec::new();
+            if !operand {
+                let mut ancestor = layout.parent;
+                while let Some(parent) = ancestor {
+                    let Ok((outer, n)) = nodes.get(parent.parent()) else {
+                        break;
+                    };
+                    if !n.contains::<SdfComposition>()
+                        && !n.contains::<SdfShape>()
+                        && let Some(alpha) = n.get::<SdfOpacity>()
+                    {
+                        layers.push((outer.entity, alpha.0.get()));
+                    }
+                    ancestor = outer.parent;
+                }
+                layers.reverse();
+            }
+            items.push(Leaf {
+                layers,
+                stack,
+                origin: viewport.min.as_vec2(),
+                inverse: Affine2::from_scale(Vec2::splat(source.node.inverse_scale_factor()))
+                    * inverse.unwrap_or(Affine2::IDENTITY),
+                geometry,
+                operand,
+                fill: entity.get::<SdfFill>().copied(),
+                hard_paint: entity.contains::<HardPaint>(),
+                approximate: entity.contains::<bevy_sdf_ui::ApproximateInterior>(),
+                opacity: entity.get::<SdfOpacity>().map_or(1., |o| o.0.get()),
+                stroke: if operand {
+                    None
+                } else {
+                    entity.get::<SdfStroke>().copied().or_else(|| {
+                        open.then_some(SdfStroke {
+                            paint: SdfFill::default(),
+                            ..Default::default()
+                        })
+                    })
+                },
+                aa: entity.get::<SdfAntialias>().copied().unwrap_or_default(),
+                clips: if operand {
+                    CalculatedClip::default()
+                } else {
+                    layout.clip.cloned().unwrap_or_default()
+                },
+            });
+        }
     }
     for leaves in scenes.0.values_mut() {
         leaves.sort_by_key(|leaf| leaf.stack);
