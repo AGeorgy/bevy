@@ -1,0 +1,21 @@
+[package]
+name = "bevy_sdf_ui"
+version = "0.20.0-dev"
+edition = "2024"
+description = "UI authoring for signed distance shapes"
+homepage = "https://bevy.org"
+repository = "https://github.com/bevyengine/bevy"
+license = "MIT OR Apache-2.0"
+keywords = ["bevy"]
+
+[dependencies]
+bevy_reflect = { path = "../bevy_reflect", version = "0.20.0-dev" }
+bevy_app = { path = "../bevy_app", version = "0.20.0-dev" }
+bevy_ecs = { path = "../bevy_ecs", version = "0.20.0-dev" }
+bevy_ui = { path = "../bevy_ui", version = "0.20.0-dev" }
+bevy_sdf = { path = "../bevy_sdf", version = "0.20.0-dev" }
+bevy_camera = { path = "../bevy_camera", version = "0.20.0-dev" }
+bevy_color = { path = "../bevy_color", version = "0.20.0-dev" }
+
+[lints]
+workspace = true

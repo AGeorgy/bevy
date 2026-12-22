@@ -108,6 +108,12 @@ pub use bevy_tasks as tasks;
 pub use bevy_text as text;
 pub use bevy_time as time;
 pub use bevy_transform as transform;
+#[cfg(feature = "bevy_sdf")]
+pub use bevy_sdf as sdf;
+#[cfg(feature = "bevy_sdf_ui")]
+pub use bevy_sdf_ui as sdf_ui;
+#[cfg(feature = "bevy_sdf_ui_render")]
+pub use bevy_sdf_ui_render as sdf_ui_render;
 #[cfg(feature = "bevy_ui")]
 pub use bevy_ui as ui;
 #[cfg(feature = "bevy_ui_render")]

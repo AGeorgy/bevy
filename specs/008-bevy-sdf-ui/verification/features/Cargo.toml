@@ -1,0 +1,32 @@
+[workspace]
+
+[package]
+name = "sdf-feature-probe"
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[dependencies]
+bevy = { path = "../../../..", default-features = false }
+
+[features]
+drawing = ["bevy/sdf_ui"]
+mixed = ["drawing", "bevy/bevy_ui_render"]
+stock = ["bevy/default"]
+math = ["bevy/bevy_sdf"]
+layout = ["bevy/bevy_sdf_ui"]
+
+[[bin]]
+name = "circle"
+path = "src/circle.rs"
+required-features = ["drawing"]
+
+[[bin]]
+name = "overlays"
+path = "src/overlays.rs"
+required-features = ["mixed"]
+
+[[example]]
+name = "sdf_ui_showcase"
+path = "../../../../examples/ui/sdf_ui_showcase.rs"
+required-features = ["drawing"]

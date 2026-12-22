@@ -71,6 +71,10 @@ plugin_group! {
         bevy_text:::TextPlugin,
         #[cfg(feature = "bevy_ui")]
         bevy_ui:::UiPlugin,
+        #[cfg(feature = "bevy_sdf_ui")]
+        bevy_sdf_ui:::SdfUiPlugin,
+        #[cfg(feature = "bevy_sdf_ui_render")]
+        bevy_sdf_ui_render:::SdfUiRenderPlugin,
         #[cfg(feature = "bevy_ui_render")]
         bevy_ui_render:::UiRenderPlugin,
         #[cfg(feature = "bevy_gltf")]

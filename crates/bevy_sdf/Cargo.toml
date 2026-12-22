@@ -1,0 +1,15 @@
+[package]
+name = "bevy_sdf"
+version = "0.20.0-dev"
+edition = "2024"
+description = "Signed distance geometry"
+homepage = "https://bevy.org"
+repository = "https://github.com/bevyengine/bevy"
+license = "MIT OR Apache-2.0"
+keywords = ["bevy"]
+
+[dependencies]
+bevy_math = { path = "../bevy_math", version = "0.20.0-dev" }
+
+[lints]
+workspace = true

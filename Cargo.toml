@@ -144,6 +144,18 @@ default = ["2d", "3d", "ui", "audio"]
 # PROFILE: The default 3D Bevy experience. This includes the core Bevy framework, 3D functionality, scenes and picking.
 3d = ["default_app", "default_platform", "3d_bevy_render", "scene", "picking"]
 
+# Signed distance geometry
+bevy_sdf = ["bevy_internal/bevy_sdf"]
+
+# Layout and authoring for signed distance UI
+bevy_sdf_ui = ["bevy_internal/bevy_sdf_ui"]
+
+# Fullscreen rendering for signed distance UI
+bevy_sdf_ui_render = ["bevy_internal/bevy_sdf_ui_render"]
+
+# PROFILE: Fullscreen signed distance UI with Bevy layout and platform support.
+sdf_ui = ["default_app", "default_platform", "ui_api", "bevy_sdf_ui_render"]
+
 # PROFILE: The default Bevy UI experience. This includes the core Bevy framework, Bevy UI, scenes, and picking.
 ui = [
   "default_app",
@@ -4316,6 +4328,18 @@ name = "Virtual Keyboard"
 description = "Example demonstrating a virtual keyboard widget"
 category = "UI (User Interface)"
 wasm = true
+
+[[example]]
+name = "sdf_ui_showcase"
+path = "examples/ui/sdf_ui_showcase.rs"
+required-features = ["sdf_ui"]
+doc-scrape-examples = true
+
+[package.metadata.example.sdf_ui_showcase]
+name = "Fullscreen SDF UI"
+description = "Inspect signed distance geometry inside a clipped Flexbox layout"
+category = "UI (User Interface)"
+wasm = false
 
 [[example]]
 name = "ui_scaling"

@@ -1,0 +1,27 @@
+[package]
+name = "bevy_sdf_ui_render"
+version = "0.20.0-dev"
+edition = "2024"
+description = "Fullscreen rendering for signed distance UI"
+homepage = "https://bevy.org"
+repository = "https://github.com/bevyengine/bevy"
+license = "MIT OR Apache-2.0"
+keywords = ["bevy"]
+
+[dependencies]
+bevy_log = { path = "../bevy_log", version = "0.20.0-dev" }
+bevy_app = { path = "../bevy_app", version = "0.20.0-dev" }
+bevy_ecs = { path = "../bevy_ecs", version = "0.20.0-dev" }
+bevy_ui = { path = "../bevy_ui", version = "0.20.0-dev" }
+bevy_sdf = { path = "../bevy_sdf", version = "0.20.0-dev" }
+bevy_sdf_ui = { path = "../bevy_sdf_ui", version = "0.20.0-dev" }
+bevy_math = { path = "../bevy_math", version = "0.20.0-dev" }
+bevy_camera = { path = "../bevy_camera", version = "0.20.0-dev" }
+bevy_color = { path = "../bevy_color", version = "0.20.0-dev" }
+bevy_render = { path = "../bevy_render", version = "0.20.0-dev" }
+bevy_core_pipeline = { path = "../bevy_core_pipeline", version = "0.20.0-dev" }
+bevy_shader = { path = "../bevy_shader", version = "0.20.0-dev" }
+bevy_asset = { path = "../bevy_asset", version = "0.20.0-dev" }
+
+[lints]
+workspace = true
