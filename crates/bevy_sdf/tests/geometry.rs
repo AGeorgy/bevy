@@ -36,3 +36,88 @@ fn signed_distance_at_circle_and_box_edges() {
     assert_eq!(rect.distance([0., 0.]), Some(-3.));
     assert_eq!(Shape::rectangle(0., 6.).unwrap().distance([0., 0.]), None);
 }
+
+use bevy_sdf::Shape;
+use core::f32::consts::{PI, TAU};
+
+fn near(shape: &Shape, p: [f32; 2], d: f32) {
+    let value = shape.distance(p).unwrap();
+    assert!(
+        (value - d).abs() < 0.0001,
+        "{shape:?} at {p:?}: {value} vs {d}"
+    );
+}
+
+#[test]
+fn ellipse_and_asymmetric_corners() {
+    let ellipse = Shape::ellipse(6., 3.).unwrap();
+    near(&ellipse, [0., 0.], -3.);
+    near(&ellipse, [7., 0.], 1.);
+    near(&ellipse, [0., 3.], 0.);
+    assert_eq!(Shape::ellipse(0., 3.).unwrap().distance([0.; 2]), None);
+    let rect = Shape::rounded_box(10., 8., [7., 2., 1., 1.]).unwrap();
+    near(&rect, [-5., -4.], 7. * (core::f32::consts::SQRT_2 - 1.));
+    near(&rect, [5., 4.], core::f32::consts::SQRT_2 - 1.);
+    assert!(Shape::rounded_box(10., 8., [7., 2., 1., 2.]).is_err());
+}
+
+#[test]
+fn polygon_winding_concavity_and_star() {
+    let mut vertices = [[-4., -3.], [4., -3.], [1., 0.], [4., 3.], [-4., 3.]];
+    for _ in 0..2 {
+        let shape = Shape::polygon(&vertices).unwrap();
+        near(&shape, [0., 0.], -1.);
+        assert!(shape.distance([3., 0.]).unwrap() > 0.);
+        vertices.reverse();
+    }
+    assert!(Shape::polygon(&vertices[..2]).is_err());
+    let triangle = Shape::triangle([[0., 0.], [4., 0.], [0., 4.]]).unwrap();
+    near(&triangle, [1., 1.], -1.);
+    assert_eq!(
+        Shape::triangle([[0., 0.], [1., 1.], [2., 2.]])
+            .unwrap()
+            .distance([0.; 2]),
+        None
+    );
+    near(&Shape::star(5, 5., 2.).unwrap(), [5., 0.], 0.);
+    assert!(Shape::star(2, 5., 2.).is_err());
+}
+
+#[test]
+fn directed_sweeps_and_empty_bands() {
+    let ring = Shape::ring(10., 2., 0., TAU).unwrap();
+    near(&ring, [0., 0.], 8.);
+    near(&ring, [9., 0.], -1.);
+    near(&Shape::pie(10., 0., PI).unwrap(), [0., -2.], 2.);
+    near(&Shape::arc(5., 2., 0., 0.).unwrap(), [5., 0.], -1.);
+    assert_eq!(Shape::pie(10., 0., 0.).unwrap().distance([1., 0.]), None);
+    assert_eq!(
+        Shape::ring(4., 0., 0., TAU).unwrap().distance([4., 0.]),
+        None
+    );
+    assert!(Shape::arc(2., 2., 0., TAU + 1.).is_err());
+}
+
+#[test]
+fn open_paths_and_point_strokes() {
+    let a = [0., 0.];
+    let b = [10., 0.];
+    near(&Shape::capsule(a, b, 2.).unwrap(), [5., 0.], -2.);
+    near(&Shape::segment(a, a, 0.).unwrap(), [3., 4.], 5.);
+    near(&Shape::segment(a, b, 1.).unwrap(), [11., 0.], 0.);
+    near(&Shape::dashed(a, b, 2., 3., 1., 0.).unwrap(), [0., 0.], 1.);
+    near(&Shape::dashed(a, b, 2., 3., 1., 0.).unwrap(), [10., 0.], 2.);
+    assert!(Shape::dashed(a, b, 0., 1., 0., 0.).is_err());
+    near(&Shape::quadratic(a, b, a, 0.).unwrap(), [6., 0.], 1.);
+    near(&Shape::quadratic(a, a, a, 0.).unwrap(), [3., 4.], 5.);
+    near(&Shape::quadratic(a, [5., 8.], b, 0.).unwrap(), [5., 4.], 0.);
+}
+
+#[test]
+fn sharp_corner_does_not_flatten_the_interior_field() {
+    near(
+        &Shape::rounded_box(10., 8., [1., 0., 1., 0.]).unwrap(),
+        [0., 0.],
+        -4.,
+    );
+}

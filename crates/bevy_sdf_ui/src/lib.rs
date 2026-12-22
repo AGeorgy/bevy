@@ -20,5 +20,5 @@ pub use layout::{LayoutNode, SdfNode};
 
 mod paint;
 mod shape;
-pub use paint::SdfFill;
+pub use paint::{SdfAntialias, SdfFill, SdfStroke, StrokeAlignment, StrokeWidth};
 pub use shape::SdfShape;

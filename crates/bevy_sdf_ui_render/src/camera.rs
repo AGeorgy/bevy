@@ -1,6 +1,6 @@
-use bevy_camera::{Camera, OrthographicProjection, Projection};
-use bevy_ecs::{component::Component, schedule::ScheduleLabel};
-use bevy_math::URect;
+use bevy_camera::{Camera, OrthographicProjection, Projection, RenderTarget};
+use bevy_ecs::{prelude::*, schedule::ScheduleLabel};
+use bevy_math::{URect, UVec2};
 use bevy_render::render_resource::CachedPipelineState;
 
 /// A dedicated camera for fullscreen signed distance UI.
@@ -18,9 +18,24 @@ impl SdfUiCamera {
         if !camera.is_active {
             return None;
         }
-        let target = camera.physical_target_size()?;
-        let rect = camera.physical_viewport_rect()?;
-        (!rect.is_empty() && rect.max.cmple(target).all()).then_some(rect)
+        let target = camera.computed.target_info.as_ref()?;
+        if !target.scale_factor.is_finite() || target.scale_factor <= 0. {
+            return None;
+        }
+        let min = camera
+            .viewport
+            .as_ref()
+            .map_or(UVec2::ZERO, |v| v.physical_position);
+        let size = camera.physical_viewport_size()?;
+        // Check the remaining extent before adding the origin. A viewport
+        // inherited from another target can exceed the new dimensions.
+        if size.min_element() == 0 || size.cmpgt(target.physical_size.saturating_sub(min)).any() {
+            return None;
+        }
+        Some(URect {
+            min,
+            max: min + size,
+        })
     }
 }
 
@@ -42,5 +57,16 @@ impl SdfViewState {
             CachedPipelineState::Err(_) => Self::Unsupported,
             CachedPipelineState::Ok(_) => Self::Ready,
         }
+    }
+}
+
+// Bevy refreshes camera dimensions on projection or target asset changes.
+// Switching between two already loaded targets need not change either.
+pub(crate) fn refresh_target(
+    mut cameras: Query<(&mut Camera, &mut Projection), (With<SdfUiCamera>, Changed<RenderTarget>)>,
+) {
+    for (mut camera, mut projection) in &mut cameras {
+        camera.computed.target_info = None;
+        projection.set_changed();
     }
 }

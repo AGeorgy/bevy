@@ -31,16 +31,30 @@ fn setup(mut commands: Commands) {
             overflow: Overflow::clip(),
             ..default()
         },
-        children![(
-            Node {
-                width: px(200),
-                height: px(200),
-                ..default()
-            },
-            UiTransform::from_xy(px(70), px(0)),
-            SdfShape(Shape::circle(60.).unwrap()),
-            SdfFill::solid(LinearRgba::new(0., 1., 0., 1.)).unwrap()
-        )],
+        children![
+            (
+                Node {
+                    width: px(200),
+                    height: px(200),
+                    ..default()
+                },
+                UiTransform::from_xy(px(70), px(0)),
+                SdfShape(Shape::circle(60.).unwrap()),
+                SdfFill::solid(LinearRgba::new(0., 1., 0., 1.)).unwrap()
+            ),
+            (
+                FixedNode,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(260),
+                    top: px(40),
+                    width: px(40),
+                    height: px(40),
+                    ..default()
+                },
+                SdfShape(Shape::circle(16.).unwrap()),
+            )
+        ],
     ));
 }
 
@@ -56,10 +70,19 @@ fn capture(mut commands: Commands, mut frame: Local<u32>) {
 fn check(
     event: On<ScreenshotCaptured>,
     mut commands: Commands,
-    mut leaf: Single<(&mut SdfShape, &mut SdfFill)>,
+    mut leaf: Single<(&mut SdfShape, &mut SdfFill), Without<FixedNode>>,
     mut parent: Single<&mut UiTransform, With<UiTargetCamera>>,
 ) {
     let image = &event.image;
+    // A fixed descendant escapes both the 200px clip and the later rotation.
+    let fixed = image
+        .get_color_at(image.width() * 280 / 400, image.height() * 60 / 300)
+        .unwrap()
+        .to_linear();
+    assert!(
+        fixed.red > 0.98 && fixed.green > 0.98 && fixed.blue > 0.98,
+        "{fixed:?}"
+    );
     if matches!(leaf.0 .0, Shape::Rectangle(..)) {
         // The parent pivot is (100,100). After the quarter turn the box
         // is centered at (100,170) and the clip ends at y = 200.

@@ -1,6 +1,7 @@
 //! Fullscreen rendering for signed distance UI.
 
-use bevy_app::{App, Plugin};
+use bevy_app::{App, Plugin, PostUpdate};
+use bevy_ecs::schedule::IntoScheduleConfigs;
 
 /// Fullscreen rendering for signed distance UI.
 #[derive(Default)]
@@ -9,16 +10,20 @@ pub struct SdfUiRenderPlugin;
 impl Plugin for SdfUiRenderPlugin {
     fn build(&self, app: &mut App) {
         use bevy_render::{camera::CameraRenderGraph, RenderApp};
+        app.init_resource::<StockUiVisuals>();
         app.register_required_components_with::<SdfUiCamera, CameraRenderGraph>(|| {
             CameraRenderGraph::new(SdfUiSchedule)
         });
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
+        app.add_systems(
+            PostUpdate,
+            camera::refresh_target.before(bevy_camera::CameraUpdateSystems),
+        );
         bevy_asset::embedded_asset!(app, "shaders/shape.wesl");
         bevy_shader::load_shader_library!(app, "shaders/paint.wesl");
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
-            use bevy_ecs::schedule::IntoScheduleConfigs;
             use bevy_render::{
                 render_resource::SpecializedRenderPipelines, ExtractSchedule, Render,
                 RenderStartup, RenderSystems,
@@ -63,3 +68,4 @@ pub fn local_sample(
 mod extract;
 mod pass;
 mod prepare;
+pub use extract::StockUiVisuals;

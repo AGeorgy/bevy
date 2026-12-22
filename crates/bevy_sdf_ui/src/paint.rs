@@ -27,3 +27,62 @@ impl Default for SdfFill {
         Self(LinearRgba::WHITE)
     }
 }
+
+use bevy_sdf::{Length, ScreenPixels};
+
+/// Position of the stroke relative to the contour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StrokeAlignment {
+    /// Entirely inside the contour.
+    Inner,
+    /// Half the width on either side.
+    #[default]
+    Center,
+    /// Entirely outside the contour.
+    Outer,
+}
+
+/// Scale the artwork or measure perpendicular to the transformed contour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StrokeWidth {
+    /// Shape-local logical pixels.
+    Scaled(Length),
+    /// Physical render pixels.
+    Fixed(ScreenPixels),
+}
+
+/// Optional outline drawn over the shape's fill.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct SdfStroke {
+    /// Independent stroke paint.
+    pub paint: SdfFill,
+    /// Full thickness.
+    pub width: StrokeWidth,
+    /// Offset from the contour.
+    pub alignment: StrokeAlignment,
+}
+
+impl Default for SdfStroke {
+    fn default() -> Self {
+        Self {
+            paint: SdfFill(LinearRgba::BLACK),
+            width: StrokeWidth::Scaled(Length::try_from(2.).unwrap()),
+            alignment: StrokeAlignment::Center,
+        }
+    }
+}
+
+/// Edge transition width. A zero width selects a hard threshold.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct SdfAntialias(pub ScreenPixels);
+
+impl Default for SdfAntialias {
+    fn default() -> Self {
+        Self(ScreenPixels::try_from(1.).unwrap())
+    }
+}
+
+impl SdfFill {
+    /// Disable this coat without changing the underlying geometry.
+    pub const NONE: Self = Self(LinearRgba::NONE);
+}

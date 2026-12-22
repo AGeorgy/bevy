@@ -28,9 +28,11 @@ before expanding. Keep read-only reviews read-only.
 
 ## Implementation and review
 
-- All agents and scripts use Mr Boxington (mbx) for local Bevy Cargo commands.
-  Verify activation, preserve toolchain and flags, and report any bypass per
-  [Rust tools](docs/agents/rust-tools.md). Pass this rule to fresh-context agents.
+- For native SDF UI development and tests on this Mac, use
+  `docs/agents/sdf-forge` in place of `cargo`, including for the showcase.
+  Keep LLVM with Mr Boxington (mbx) for release builds and other Bevy work.
+  Follow [Rust tools](docs/agents/rust-tools.md) and pass the backend choice
+  and original flags to fresh-context agents.
 - Before handing off Rust changes follow [focused verification](docs/agents/verification.md).
   For rendering or performance claims use [rendering checks](docs/agents/rendering-verification.md).
 - Delegate Rust edits and tests to `rust_dev` when delegating. Give it file

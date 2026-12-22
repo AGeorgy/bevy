@@ -1,9 +1,21 @@
 # Focused Rust verification
 
 Run from the checkout being tested with Python 3.10+ and the project's Rust
-toolchain. Check [mbx activation](rust-tools.md) first. On a clean PR checkout
+toolchain. Check the [backend selection](rust-tools.md) first. On a clean PR checkout
 invoke the script by absolute path from a development checkout. Keep private
 tooling off the PR branch.
+
+For native SDF UI work on this Mac, run the focused Clippy and test commands
+directly through `docs/agents/sdf-forge`. The verification script below selects
+mbx internally. Keep the same rustfmt, test selection and result checks.
+For example, to verify the SDF camera integration tests, run
+
+```sh
+docs/agents/sdf-forge clippy --no-deps -p bevy_sdf_ui_render --test views -- -D warnings
+docs/agents/sdf-forge test -p bevy_sdf_ui_render --test views
+```
+
+For the default mbx workflow, use
 
 ```sh
 python3 .agents/tools/verify-changes.py --dry-run

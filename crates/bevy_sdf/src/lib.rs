@@ -14,8 +14,10 @@
 //! let incomplete = RingSize::new(50.0);
 //! ```
 
+extern crate alloc;
 mod validation;
 pub use validation::*;
 
+mod distance;
 mod shape;
-pub use shape::Shape;
+pub use shape::*;

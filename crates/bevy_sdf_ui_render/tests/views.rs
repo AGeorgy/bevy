@@ -76,3 +76,87 @@ fn clipped_circle_uses_viewport_origin_and_scale() {
     assert_eq!(sample(130.), Some(Vec2::new(-5., 0.)));
     assert_eq!(sample(150.), None);
 }
+
+#[test]
+fn rebinding_requires_a_valid_target_and_viewport() {
+    use bevy_camera::Viewport;
+    use bevy_math::URect;
+
+    let mut camera = Camera {
+        viewport: Some(Viewport {
+            physical_position: UVec2::new(12, 8),
+            physical_size: UVec2::new(64, 32),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let expected = Some(URect::new(12, 8, 76, 40));
+    let target = |width, scale_factor| {
+        Some(RenderTargetInfo {
+            physical_size: UVec2::new(width, 40),
+            scale_factor,
+        })
+    };
+    camera.computed.target_info = target(76, 2.);
+    assert_eq!(SdfUiCamera::viewport(&camera), expected);
+    camera.computed.target_info = None;
+    assert_eq!(SdfUiCamera::viewport(&camera), None);
+    camera.computed.target_info = target(75, 1.);
+    assert_eq!(SdfUiCamera::viewport(&camera), None);
+    for scale in [0., -1., f32::NAN, f32::INFINITY] {
+        camera.computed.target_info = target(76, scale);
+        assert_eq!(SdfUiCamera::viewport(&camera), None, "scale {scale}");
+    }
+    camera.computed.target_info = target(76, 1.);
+    assert_eq!(SdfUiCamera::viewport(&camera), expected);
+}
+
+#[test]
+fn invalid_viewport_cannot_wrap_back_onto_the_target() {
+    use bevy_camera::Viewport;
+    let mut camera = Camera {
+        viewport: Some(Viewport {
+            physical_position: UVec2::splat(u32::MAX - 1),
+            physical_size: UVec2::splat(4),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    camera.computed.target_info = Some(RenderTargetInfo {
+        physical_size: UVec2::splat(100),
+        scale_factor: 1.,
+    });
+    assert_eq!(SdfUiCamera::viewport(&camera), None);
+}
+
+#[test]
+fn pending_materials_and_images_are_visuals_but_layout_is_not() {
+    use bevy_color::Color;
+    use bevy_ecs::prelude::*;
+    use bevy_sdf_ui_render::StockUiVisuals;
+    use bevy_ui::{widget::ImageNode, Node, Outline};
+
+    #[derive(Component)]
+    struct PendingMaterial;
+
+    let mut world = World::new();
+    let mut visuals = StockUiVisuals::default();
+    let entity = world.spawn(Node::default()).id();
+    assert!(!visuals.contains(world.entity(entity)));
+    world.entity_mut(entity).insert(PendingMaterial);
+    assert!(!visuals.contains(world.entity(entity)));
+    visuals.register::<PendingMaterial>();
+    assert!(visuals.contains(world.entity(entity)));
+    world.entity_mut(entity).remove::<PendingMaterial>();
+    assert!(!visuals.contains(world.entity(entity)));
+    world.entity_mut(entity).insert(ImageNode::default());
+    assert!(visuals.contains(world.entity(entity)));
+    world
+        .entity_mut(entity)
+        .remove::<ImageNode>()
+        .insert(Outline {
+            color: Color::WHITE,
+            ..Default::default()
+        });
+    assert!(visuals.contains(world.entity(entity)));
+}

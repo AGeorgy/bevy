@@ -62,3 +62,9 @@ impl RingSize {
         self.thickness
     }
 }
+
+scalar!(
+    ScreenPixels,
+    "Nonnegative width in physical render pixels.",
+    |v: f32| v >= 0.
+);

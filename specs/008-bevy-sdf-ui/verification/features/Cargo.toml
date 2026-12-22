@@ -30,3 +30,18 @@ required-features = ["mixed"]
 name = "sdf_ui_showcase"
 path = "../../../../examples/ui/sdf_ui_showcase.rs"
 required-features = ["drawing"]
+
+[[bin]]
+name = "strokes"
+path = "src/strokes.rs"
+required-features = ["drawing"]
+
+[[bin]]
+name = "catalogue"
+path = "src/catalogue.rs"
+required-features = ["drawing"]
+
+[[bin]]
+name = "gallery"
+path = "src/gallery.rs"
+required-features = ["drawing"]

@@ -1,11 +1,22 @@
 //! Test distinct UI cameras on one window. Each capture drives the next edit.
 use bevy::{
+    camera::RenderTarget,
     prelude::*,
+    reflect::TypePath,
+    render::render_resource::AsBindGroup,
+    render::render_resource::{TextureFormat, TextureUsages},
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
     sdf::Shape,
     sdf_ui::{SdfFill, SdfShape},
-    sdf_ui_render::SdfUiCamera,
+    sdf_ui_render::{SdfUiCamera, StockUiVisuals},
 };
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+struct PanelMaterial {
+    #[uniform(0)]
+    color: Vec4,
+}
+impl UiMaterial for PanelMaterial {}
+
 fn main() -> AppExit {
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
@@ -15,6 +26,7 @@ fn main() -> AppExit {
             }),
             ..default()
         }))
+        .add_plugins(UiMaterialPlugin::<PanelMaterial>::default())
         .insert_resource(ClearColor(Color::srgb(0., 0., 1.)))
         .add_systems(Startup, setup)
         .add_systems(Update, capture)
@@ -26,10 +38,20 @@ struct Scene {
     stock: Entity,
     disk: Entity,
     panel: Entity,
+    offscreen: Handle<Image>,
     stage: usize,
     frame: u32,
 }
-fn setup(mut commands: Commands) {
+fn setup(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    materials: Res<Assets<PanelMaterial>>,
+    mut visuals: ResMut<StockUiVisuals>,
+) {
+    visuals.register::<MaterialNode<PanelMaterial>>();
+    let mut image = Image::new_target_texture(320, 240, TextureFormat::Rgba8UnormSrgb, None);
+    image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+    let offscreen = images.add(image);
     commands.spawn(Camera3d::default());
     let overlay = |order| Camera {
         order,
@@ -59,6 +81,7 @@ fn setup(mut commands: Commands) {
                 height: px(200),
                 ..default()
             },
+            MaterialNode(materials.reserve_handle()),
             SdfShape(Shape::circle(60.).unwrap()),
             SdfFill::solid(LinearRgba::new(0., 1., 0., 1.)).unwrap(),
         ))
@@ -68,6 +91,7 @@ fn setup(mut commands: Commands) {
         stock,
         disk,
         panel,
+        offscreen,
         stage: 0,
         frame: 0,
     });
@@ -75,7 +99,12 @@ fn setup(mut commands: Commands) {
 fn capture(mut commands: Commands, mut scene: ResMut<Scene>) {
     scene.frame += 1;
     if scene.frame == 60 {
-        commands.spawn(Screenshot::primary_window()).observe(check);
+        let capture = if scene.stage == 9 {
+            Screenshot::image(scene.offscreen.clone())
+        } else {
+            Screenshot::primary_window()
+        };
+        commands.spawn(capture).observe(check);
     }
     assert!(scene.frame < 300, "No capture received");
 }
@@ -87,13 +116,33 @@ fn check(
     mut window: Single<&mut Window>,
 ) {
     let image = &event.image;
+    if (8..=10).contains(&scene.stage) {
+        let camera = cameras.get(scene.sdf).unwrap();
+        let size = if scene.stage == 10 {
+            window.physical_size()
+        } else {
+            UVec2::new(320, 240)
+        };
+        assert_eq!(camera.physical_target_size(), Some(size));
+        assert_eq!(
+            camera.target_scaling_factor(),
+            Some(if scene.stage == 10 {
+                window.scale_factor()
+            } else {
+                1.
+            })
+        );
+    }
+    let scale = if scene.stage == 9 {
+        assert_eq!((image.width(), image.height()), (320, 240));
+        1.
+    } else {
+        window.scale_factor()
+    };
     let mut colors = String::new();
     for (x, y) in [(15, 15), (80, 80), (120, 120), (280, 220)] {
         let c = image
-            .get_color_at(
-                (x as f32 * window.scale_factor()) as u32,
-                (y as f32 * window.scale_factor()) as u32,
-            )
+            .get_color_at((x as f32 * scale) as u32, (y as f32 * scale) as u32)
             .unwrap()
             .to_linear();
         colors.push(if c.red > 0.8 && c.blue < 0.05 && c.green < 0.05 {
@@ -110,7 +159,10 @@ fn check(
     println!("stage {} {colors}", scene.stage);
     assert_eq!(
         colors,
-        ["RGGB", "RRGB", "RRBB", "BGGB", "RGGB", "RRGB", "RRBB", "RGGB", "RRBB"][scene.stage]
+        [
+            "RGGB", "RRGB", "RRBB", "BGGB", "RGGB", "RRGB", "RRBB", "RGGB", "RRBB", "BGGB", "RGGB",
+            "RRBB"
+        ][scene.stage]
     );
     match scene.stage {
         0 => {
@@ -119,6 +171,7 @@ fn check(
         1 => {
             commands
                 .entity(scene.disk)
+                .remove::<MaterialNode<PanelMaterial>>()
                 .insert(UiTargetCamera(scene.stock));
         }
         2 => {
@@ -153,6 +206,18 @@ fn check(
         7 => {
             assert_eq!(image.width(), window.physical_width());
             assert!((window.width() - 480.).abs() < 1.);
+            cameras.get_mut(scene.sdf).unwrap().clear_color = ClearColorConfig::Default;
+            commands
+                .entity(scene.sdf)
+                .insert(RenderTarget::Image(scene.offscreen.clone().into()));
+        }
+        // Verify that the disk left the window before reading the other target.
+        8 => {}
+        9 => {
+            cameras.get_mut(scene.sdf).unwrap().clear_color = ClearColorConfig::None;
+            commands.entity(scene.sdf).insert(RenderTarget::default());
+        }
+        10 => {
             commands.entity(scene.sdf).despawn();
         }
         _ => {

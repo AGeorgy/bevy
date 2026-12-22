@@ -8,7 +8,8 @@ use bevy_render::{
     renderer::{RenderDevice, RenderQueue},
     view::ViewTarget,
 };
-use bevy_sdf::Shape;
+use bevy_sdf::{PathKind, Shape};
+use bevy_sdf_ui::{StrokeAlignment, StrokeWidth};
 use bevy_shader::Shader;
 
 #[derive(Resource)]
@@ -64,7 +65,11 @@ struct Record {
     x: Vec4,
     y: Vec4,
     bounds: Vec4,
+    params: Vec4,
     color: Vec4,
+    stroke: Vec4,
+    // Lower and upper signed distance of the band, then AA width in pixels.
+    edges: Vec4,
     info: UVec4,
 }
 impl Record {
@@ -98,7 +103,13 @@ pub(crate) fn prepare(
             continue;
         };
         let count = leaves.iter().try_fold(0usize, |n, leaf| {
-            n.checked_add(1 + leaf.clips.rects()?.len())
+            let points = match &leaf.geometry {
+                Shape::Polygon(v) => v.vertices().len(),
+                _ => 0,
+            };
+            n.checked_add(1)?
+                .checked_add(leaf.clips.rects()?.len())?
+                .checked_add(points)
         });
         let capacity = limits
             .max_storage_buffer_binding_size
@@ -115,15 +126,77 @@ pub(crate) fn prepare(
             let clips = leaf.clips.rects().unwrap_or_default();
             let offset = Affine2::from_translation(-leaf.origin);
             let mut record = Record::transform(leaf.inverse * offset);
-            let (kind, w, h) = match leaf.geometry {
-                Shape::Circle(r) => (0, r.get(), r.get()),
-                Shape::Rectangle(w, h) => (1, w.get() * 0.5, h.get() * 0.5),
+            let mut points = &[][..];
+            record.info.y = clips.len() as u32;
+            let (kind, bounds) = match &leaf.geometry {
+                Shape::Circle(r) => (0, Vec4::splat(r.get())),
+                Shape::Rectangle(w, h) => (1, Vec4::new(w.get() * 0.5, h.get() * 0.5, 0., 0.)),
+                Shape::Ellipse(x, y) => (2, Vec4::new(x.get(), y.get(), 0., 0.)),
+                Shape::RoundedBox(r) => {
+                    record.params = Vec4::from_array(r.radii());
+                    (3, (r.size() * 0.5).extend(0.).extend(0.))
+                }
+                Shape::Polygon(v) => {
+                    if v.is_collinear() {
+                        continue;
+                    }
+                    points = v.vertices();
+                    record.info.w = points.len() as u32;
+                    (4, Vec4::ONE)
+                }
+                Shape::Sweep(s) => (
+                    if s.round() { 6 } else { 5 },
+                    Vec4::new(s.radius(), s.width(), s.start(), s.angle()),
+                ),
+                Shape::Path(path) => {
+                    record.edges.w = path.radius();
+                    let [a, b] = path.endpoints();
+                    let kind = match path.kind() {
+                        PathKind::Line => 7,
+                        PathKind::Dashed(dash, gap, phase) => {
+                            record.params = Vec4::new(dash, gap, phase, 0.);
+                            8
+                        }
+                        PathKind::Quadratic(c) => {
+                            record.params = c.extend(0.).extend(0.);
+                            9
+                        }
+                    };
+                    (kind, Vec4::new(a.x, a.y, b.x, b.y))
+                }
             };
+            record.info.x = kind;
+            record.bounds = bounds;
             let c = leaf.fill.color();
-            record.bounds = Vec4::new(w, h, 0., 0.);
-            record.color = Vec4::new(c.red, c.green, c.blue, c.alpha);
-            record.info = UVec4::new(kind, clips.len() as u32, 0, 0);
+            if !leaf.geometry.is_open() {
+                record.color = Vec4::new(c.red, c.green, c.blue, c.alpha);
+            }
+            record.edges.z = leaf.aa.0.get();
+            if let Some(stroke) = leaf.stroke {
+                let width = match stroke.width {
+                    StrokeWidth::Scaled(w) => w.get(),
+                    StrokeWidth::Fixed(w) => {
+                        record.info.z = 1;
+                        w.get()
+                    }
+                };
+                let lower = match stroke.alignment {
+                    StrokeAlignment::Inner => -width,
+                    StrokeAlignment::Center => -width * 0.5,
+                    StrokeAlignment::Outer => 0.,
+                };
+                record.edges.x = lower;
+                record.edges.y = lower + width;
+                let paint = stroke.paint.color();
+                record.stroke = Vec4::new(paint.red, paint.green, paint.blue, paint.alpha);
+            }
             records.push(record);
+            for point in points {
+                records.push(Record {
+                    bounds: point.extend(0.).extend(0.),
+                    ..Default::default()
+                });
+            }
             for clip in clips {
                 let mut record = Record::transform(clip.world_to_clip_local * offset);
                 record.bounds = Vec4::new(
@@ -134,6 +207,9 @@ pub(crate) fn prepare(
                 );
                 records.push(record);
             }
+        }
+        if records.is_empty() {
+            continue;
         }
         let mut buffer = StorageBuffer::from(records);
         buffer.write_buffer(&device, &queue);
