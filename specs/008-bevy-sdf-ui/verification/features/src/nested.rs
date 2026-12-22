@@ -128,12 +128,15 @@ fn update(mut commands: Commands, mut scene: ResMut<Scene>, ready: Res<ready::Re
             .observe(check);
     }
 }
+#[path = "support/archive.rs"]
+mod archive;
 fn check(
     event: On<ScreenshotCaptured>,
     mut scene: ResMut<Scene>,
     mut commands: Commands,
     mut groups: Query<&mut SdfComposition, With<Outer>>,
 ) {
+    archive::save(&event.image, &format!("nested-{:02}", scene.outer));
     let outer = join(scene.outer);
     for i in 0..COUNT {
         let inner = join(i);

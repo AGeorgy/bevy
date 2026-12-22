@@ -59,9 +59,13 @@ fn capture(case: &Case, size: [u32; 2], frame: u32) -> Result<(), Box<dyn std::e
         Matched(matched::Stimulus),
         Items(Vec<fixtures::Item>),
     }
+    let mask = matches!(case, Case::Matched(_)) && std::env::var_os("SDF_COVERAGE").is_some();
     let expected;
     let input = if let Case::Matched(id) = case {
-        let data = matched::stimulus(*id, size, frame)?;
+        let mut data = matched::stimulus(*id, size, frame)?;
+        if mask {
+            data.coverage_only();
+        }
         expected = data.items.len();
         Scene::Matched(data)
     } else {
@@ -71,6 +75,7 @@ fn capture(case: &Case, size: [u32; 2], frame: u32) -> Result<(), Box<dyn std::e
     };
     offscreen::capture(
         size,
+        mask,
         |app, target: RenderTarget| {
             app.sub_app_mut(RenderApp).insert_resource(receipt.clone());
             let world = app.world_mut();

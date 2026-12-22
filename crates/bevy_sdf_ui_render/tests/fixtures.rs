@@ -168,3 +168,83 @@ fn full_input_matrix_stays_inside_at_all_quarter_turns() {
         }
     }
 }
+
+#[test]
+fn continuous_motion_envelope_covers_every_stress_item() {
+    // Animated displacements are differences of two unit vectors times
+    // six. The circumscribed disk contains every orientation of each box.
+    for size in [[1920, 1080], [3024, 1964]] {
+        let view = viewport(size).unwrap();
+        for dense in [false, true] {
+            let margin = if dense {
+                view * 0.25 + 16.
+            } else {
+                Vec2::splat(80.)
+            };
+            let entries = stress(100_000, usize::from(dense), false, size, 0).unwrap();
+            for item in entries {
+                let free = item.center.min(view - item.center);
+                assert!(free.cmpge(margin - 0.001).all());
+                let reach = item.half.length() * item.scale * 1.25 + 12. + 1.;
+                assert!(free.min_element() > reach);
+                if dense {
+                    assert!((free - 12.).cmpge(view * 0.25).all());
+                }
+            }
+        }
+        // Check all phases of the fundamental period. The two remaining
+        // cycles use identical phase indices, including the wrap to zero.
+        for frame in 0..600 {
+            assert_eq!(theta(frame), theta(frame + 600));
+            assert_eq!(theta(frame), theta(frame + 1200));
+            let u = progress(frame);
+            assert!((0.0..=1.0).contains(&u));
+            let cell = view / Vec2::new(13., 12.);
+            let d = 0.7 * cell.min_element();
+            for id in ["scroll", "zoom", "radius", "smooth"] {
+                let entries = scripts::scene(id, size, frame).unwrap();
+                assert_eq!(entries.len(), 146);
+                for (i, item) in entries.iter().enumerate() {
+                    let center = cell * (Vec2::new((i % 13) as f32, (i / 13) as f32) + 0.5);
+                    let want = match id {
+                        "scroll" => center - Vec2::Y * 0.25 * view.y * u,
+                        "zoom" => view * 0.5 + (center - view * 0.5) * (1. + 3. * u),
+                        _ => center,
+                    };
+                    assert!(item.center.abs_diff_eq(want, 0.001));
+                    if i >= 130 {
+                        let Some(Group::Pair { op, nested, cutoff }) = item.group else {
+                            panic!("missing compound")
+                        };
+                        assert_eq!((op, nested), (((i - 130) / 2) % 4, i % 2 == 1));
+                        let width = if i < 138 {
+                            0.
+                        } else if id == "smooth" && nested {
+                            0.08 + 0.12 * u
+                        } else {
+                            0.08
+                        };
+                        assert!((cutoff - width * d).abs() < 0.0001);
+                    } else if i % 13 == 2 {
+                        let Shape::RoundedBox(r) = &item.shape else {
+                            panic!("missing panel")
+                        };
+                        let top = if id == "radius" {
+                            0.05 + 0.25 * u
+                        } else {
+                            0.05
+                        };
+                        assert_eq!(r.radii(), [top, 0.1, 0.15, 0.2]);
+                    }
+                }
+            }
+        }
+        for id in ["scroll", "zoom"] {
+            let scene = scripts::scene(id, size, 300).unwrap();
+            assert!(
+                check(&scene, 146, size).is_err(),
+                "this script intentionally crosses the viewport"
+            );
+        }
+    }
+}

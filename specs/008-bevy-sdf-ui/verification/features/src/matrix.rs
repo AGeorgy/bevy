@@ -205,10 +205,19 @@ fn update(mut commands: Commands, mut scene: ResMut<Scene>, ready: Res<ready::Re
             .observe(check);
     }
 }
+#[path = "support/archive.rs"]
+mod archive;
 fn check(event: On<ScreenshotCaptured>, mut scene: ResMut<Scene>, mut commands: Commands) {
+    archive::save(
+        &event.image,
+        &format!("geometry-{}-{:03}", scene.pose, scene.start),
+    );
     let (zoom, offset) = POSES[scene.pose];
     let (mut checked, mut edge, mut wrong) = (0, 0, 0);
     for (i, case) in scene.cases.iter().skip(scene.start).take(BATCH).enumerate() {
+        if std::env::var_os("SDF_EVIDENCE").is_some() {
+            println!("tile {} {} {i} {}", scene.pose, scene.start, case.label);
+        }
         let mut failed = false;
         for y in 0..SIDE {
             for x in 0..SIDE {

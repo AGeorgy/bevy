@@ -14,6 +14,7 @@ use bevy::{
 use std::path::PathBuf;
 pub fn capture(
     size: [u32; 2],
+    mask: bool,
     setup: impl FnOnce(&mut App, RenderTarget) -> Result<(), &'static str>,
     ready: impl Fn(&App) -> bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -35,7 +36,11 @@ pub fn capture(
             })
             .disable::<WinitPlugin>(),
     )
-    .insert_resource(ClearColor(Color::linear_rgb(0.03, 0.03, 0.03)));
+    .insert_resource(ClearColor(if mask {
+        Color::BLACK
+    } else {
+        Color::linear_rgb(0.03, 0.03, 0.03)
+    }));
     let [w, h] = size;
     if w.max(h) > 16384 {
         return Err("Unsupported drawable size".into());

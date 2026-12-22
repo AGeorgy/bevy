@@ -3,6 +3,7 @@ pub const COLORS: [[f32; 3]; 3] = [[0.85, 0.15, 0.1], [0.1, 0.55, 0.95], [0.2, 0
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stimulus {
     pub case: u8,
+    pub palette: [[f32; 3]; 3],
     pub size: [u32; 2],
     pub frame: u32,
     pub backend: &'static str,
@@ -95,6 +96,7 @@ pub fn stimulus(case: u8, size: [u32; 2], frame: u32) -> Result<Stimulus, &'stat
         items.push(item);
     }
     Ok(Stimulus {
+        palette: COLORS,
         case,
         size,
         frame,
@@ -102,4 +104,16 @@ pub fn stimulus(case: u8, size: [u32; 2], frame: u32) -> Result<Stimulus, &'stat
         format: "rgba8unorm",
         items,
     })
+}
+
+impl Stimulus {
+    /// Isolate the pre-opacity shape mask. Keep gradient nodes, borders,
+    /// transforms and the clip hierarchy on their original drawing paths.
+    pub fn coverage_only(&mut self) {
+        self.palette = [[1.; 3]; 3];
+        for item in &mut self.items {
+            item.color = [1.; 3];
+            item.shadow = false;
+        }
+    }
 }

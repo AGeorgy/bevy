@@ -108,6 +108,8 @@ fn capture(mut commands: Commands, mut scene: ResMut<Scene>) {
     }
     assert!(scene.frame < 300, "No capture received");
 }
+#[path = "support/archive.rs"]
+mod archive;
 fn check(
     event: On<ScreenshotCaptured>,
     mut commands: Commands,
@@ -115,6 +117,7 @@ fn check(
     mut cameras: Query<&mut Camera>,
     mut window: Single<&mut Window>,
 ) {
+    archive::save(&event.image, &format!("overlay-{:02}", scene.stage));
     let image = &event.image;
     if (8..=10).contains(&scene.stage) {
         let camera = cameras.get(scene.sdf).unwrap();

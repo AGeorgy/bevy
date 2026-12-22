@@ -157,7 +157,10 @@ fn capture(mut commands: Commands, mut scene: ResMut<Scene>) {
     }
     assert!(scene.frame < 300);
 }
+#[path = "support/archive.rs"]
+mod archive;
 fn check(event: On<ScreenshotCaptured>, mut commands: Commands, mut scene: ResMut<Scene>) {
+    archive::save(&event.image, &format!("appearance-{:02}", scene.stage));
     let at = |i: u32, x: u32, y: u32| {
         let c = event
             .image

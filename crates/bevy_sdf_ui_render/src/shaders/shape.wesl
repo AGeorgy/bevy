@@ -605,7 +605,18 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         // Screen footprint remains in physical pixels. Direction ramps and
         // inspection use the same local derivative, even at subpixel scales.
         let footprint=vec2(dpdx(d),dpdy(d));
-        let slope=max(length(footprint),0.000001);
+        var slope=max(length(footprint),0.000001);
+        // An unwarped Euclidean field under a similarity has a known
+        // physical pixel size. Neighboring lanes can straddle the medial
+        // axis and report the slopes of two different sides of a border.
+        if kind<=3u && leaf.filter_info.w==0u && leaf.inspect.w==0u {
+            let xx=dot(leaf.x.xy,leaf.x.xy);
+            let yy=dot(leaf.y.xy,leaf.y.xy);
+            let tolerance=0.000001*max(xx,yy);
+            if abs(xx-yy)<=tolerance && abs(dot(leaf.x.xy,leaf.y.xy))<=tolerance {
+                slope=1.0/leaf.x.w;
+            }
+        }
         var normal=footprint;
         if kind==12u {
             normal=derivatives[depth-select(0u,1u,leaf.info.z==2u)];

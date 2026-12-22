@@ -110,3 +110,8 @@ required-features = ["drawing"]
 name = "stress_live"
 path = "src/stress_live.rs"
 required-features = ["drawing"]
+
+[[bin]]
+name = "edges"
+path = "src/edges.rs"
+required-features = ["drawing"]

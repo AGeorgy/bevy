@@ -264,7 +264,10 @@ fn capture(mut commands: Commands, target: Res<Target>, mut frame: Local<u32>) {
             .observe(check);
     }
 }
+#[path = "support/archive.rs"]
+mod archive;
 fn check(event: On<ScreenshotCaptured>, mut commands: Commands) {
+    archive::save(&event.image, "fields");
     let at = |i: u32, x: u32, y: u32| {
         let c = event
             .image

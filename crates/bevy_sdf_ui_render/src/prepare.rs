@@ -221,6 +221,17 @@ pub(crate) fn prepare(
                 record.edits.y = edits.0.len() as u32;
                 for change in &edits.0 {
                     let (op, values) = change.parameters();
+                    // The last lane selects a sampled footprint when a domain
+                    // deformation can change the physical distance scale.
+                    let changes_metric = match op {
+                        Operation::Offset
+                        | Operation::Shell
+                        | Operation::Bands
+                        | Operation::Rotation => false,
+                        Operation::Wave | Operation::Bend | Operation::Twist => values.x != 0.,
+                        _ => true,
+                    };
+                    record.filter.w |= u32::from(changes_metric);
                     if (op == Operation::Shell && values.x == 0.)
                         || (op == Operation::Bands && values.y == 0.)
                     {
@@ -228,6 +239,13 @@ pub(crate) fn prepare(
                     }
                     styles.extend([Vec4::splat(op as u32 as f32), values]);
                 }
+            }
+            if leaf
+                .mask
+                .as_ref()
+                .is_some_and(|mask| mask.data().2 != [0.; 3])
+            {
+                record.filter.w = 1;
             }
             record.edits.w = crate::appearance::mask(&mut styles, leaf);
             record.inspect = crate::appearance::diagnostics(&mut styles, leaf, contour.as_deref());

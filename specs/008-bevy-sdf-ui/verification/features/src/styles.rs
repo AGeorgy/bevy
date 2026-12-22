@@ -207,7 +207,13 @@ fn update(mut commands: Commands, mut scene: ResMut<Scene>, ready: Res<ready::Re
             .observe(check);
     }
 }
+#[path = "support/archive.rs"]
+mod archive;
 fn check(event: On<ScreenshotCaptured>, mut scene: ResMut<Scene>, mut commands: Commands) {
+    archive::save(
+        &event.image,
+        &format!("styles-{:03}-{}", scene.start, scene.phase),
+    );
     let bytes = event.image.data.as_ref().unwrap();
     assert_eq!(bytes.len(), BATCH * SIDE as usize * SIDE as usize * 4);
     match scene.phase {

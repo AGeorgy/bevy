@@ -201,3 +201,19 @@ fn reset_values_follow_the_authoring_contract() {
         );
     }
 }
+
+#[path = "support/edge.rs"]
+mod edge;
+#[test]
+fn inner_corners_and_rotated_edges_have_one_physical_pixel_of_spread() {
+    for x in [7, 32] {
+        for y in [7, 32] {
+            assert_eq!(edge::reference(4, x, y), 1.);
+        }
+    }
+    assert_eq!(edge::reference(4, 8, 8), 0.);
+    // The local top straight edge is 10.5 units from the pivot. With
+    // clockwise rotation and 1.1 scale it lies at screen x = 35.55.
+    assert!((edge::reference(9, 35, 23) - 0.55).abs() < 1e-6);
+    assert!((edge::reference(9, 12, 23) - 0.55).abs() < 1e-6);
+}

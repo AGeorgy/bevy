@@ -37,9 +37,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     else {
         return Err("Expected match-NN capture".into());
     };
-    let stimulus = matched::stimulus(id, size, frame)?;
+    let mut stimulus = matched::stimulus(id, size, frame)?;
+    let mask = std::env::var_os("SDF_COVERAGE").is_some();
+    if mask {
+        stimulus.coverage_only();
+    }
     offscreen::capture(
         size,
+        mask,
         |app, target| {
             let world = app.world_mut();
             let camera = world.spawn((Camera2d, target, Msaa::Off)).id();
@@ -86,7 +91,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ));
                 let space = InterpolationColorSpace::LinearRgba;
                 if item.ramp > 0 {
-                    let stops = || matched::COLORS.map(|c| ColorStop::auto(color(c))).to_vec();
+                    let stops = || stimulus.palette.map(|c| ColorStop::auto(color(c))).to_vec();
                     let g: Gradient = match item.ramp {
                         1 => LinearGradient::to_right(stops())
                             .in_color_space(space)
@@ -100,7 +105,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .into(),
                         _ => ConicGradient::new(
                             UiPosition::CENTER,
-                            matched::COLORS
+                            stimulus
+                                .palette
                                 .map(|c| AngularColorStop::auto(color(c)))
                                 .to_vec(),
                         )

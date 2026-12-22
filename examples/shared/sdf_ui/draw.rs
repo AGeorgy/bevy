@@ -196,7 +196,7 @@ pub fn matched_scene(world: &mut World, root: Entity, stimulus: &matched::Stimul
             };
             let mut g = SdfGradient::new(
                 axis,
-                matched::COLORS.map(|c| Stop::auto(fill(c, 1.))).to_vec(),
+                stimulus.palette.map(|c| Stop::auto(fill(c, 1.))).to_vec(),
             )?;
             g.space = InterpolationColorSpace::LinearRgba;
             entity.insert(SdfGradients {
