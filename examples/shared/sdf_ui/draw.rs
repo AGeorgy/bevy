@@ -1,0 +1,219 @@
+//! Build the untuned hierarchy in ascending item order.
+use super::{
+    fixtures::{Group, Item, Result, PALETTE},
+    matched,
+};
+use bevy::{
+    prelude::*,
+    sdf::{
+        composition::{Boolean, Join},
+        Shape,
+    },
+    sdf_ui::*,
+    ui::InterpolationColorSpace,
+};
+pub fn fill(rgb: [f32; 3], alpha: f32) -> SdfFill {
+    SdfFill::solid(LinearRgba::new(rgb[0], rgb[1], rgb[2], alpha)).unwrap()
+}
+fn node(size: [f32; 2]) -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: px(0),
+        top: px(0),
+        width: px(size[0]),
+        height: px(size[1]),
+        ..default()
+    }
+}
+pub fn transform(item: &Item) -> UiTransform {
+    let rotation = Rot2::radians(item.angle);
+    let at = item.center + rotation * (item.offset * item.scale) - Vec2::ONE;
+    UiTransform {
+        translation: Val2::px(at.x, at.y),
+        scale: Vec2::splat(item.scale),
+        rotation,
+    }
+}
+fn group(
+    world: &mut World,
+    parent: Entity,
+    item: &Item,
+    group: &Group,
+    index: usize,
+) -> Result<()> {
+    let spawn = |world: &mut World, parent, shape, x: f32, y: f32| {
+        world
+            .spawn((
+                ChildOf(parent),
+                node([2.; 2]),
+                UiTransform::from_xy(px(x), px(y)),
+                SdfShape(shape),
+            ))
+            .id()
+    };
+    match *group {
+        Group::Panel { hole } => {
+            world.entity_mut(parent).insert((
+                SdfComposition(Join {
+                    operation: Boolean::Subtract,
+                    ..default()
+                }),
+                SdfStroke {
+                    width: StrokeWidth::Scaled(1_f32.try_into()?),
+                    paint: fill(PALETTE[(index + 1) % 3], 1.),
+                    ..default()
+                },
+                SdfEffects {
+                    shadow: Some(Shadow::new(
+                        [2., 3.],
+                        fill([0.; 3], 0.3),
+                        3_f32.try_into()?,
+                    )?),
+                    glow: Some(Halo {
+                        color: SdfFill::default(),
+                        radius: 8_f32.try_into()?,
+                        intensity: 0.25_f32.try_into()?,
+                    }),
+                    ..default()
+                },
+            ));
+            spawn(world, parent, Shape::circle(hole)?, 0., 0.);
+            spawn(world, parent, item.shape.clone(), 0., 0.);
+        }
+        Group::Pair { op, nested, cutoff } => {
+            let d = item.half.x * 2.;
+            world.entity_mut(parent).insert(SdfComposition(Join {
+                operation: [
+                    Boolean::Union,
+                    Boolean::Intersection,
+                    Boolean::Subtract,
+                    Boolean::Xor,
+                ][op],
+                strength: (cutoff / 4.).try_into()?,
+                ..default()
+            }));
+            spawn(world, parent, item.shape.clone(), -0.16 * d, 0.);
+            let right = if nested {
+                world
+                    .spawn((ChildOf(parent), node([2.; 2]), SdfComposition::default()))
+                    .id()
+            } else {
+                parent
+            };
+            spawn(world, right, item.shape.clone(), 0.16 * d, 0.);
+            if nested {
+                spawn(world, right, Shape::circle(0.14 * d)?, 0.16 * d, -0.25 * d);
+            }
+        }
+    }
+    Ok(())
+}
+pub fn spawn(world: &mut World, root: Entity, items: &[Item]) -> Result<Vec<Entity>> {
+    let mut entities = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let color = fill(PALETTE[i % 3], item.alpha);
+        let id = world
+            .spawn((ChildOf(root), node([2.; 2]), transform(item), color))
+            .id();
+        if let Some(compound) = &item.group {
+            group(world, id, item, compound, i)?;
+        } else {
+            let mut entity = world.entity_mut(id);
+            entity.insert(SdfShape(item.shape.clone()));
+            if item.width > 0. {
+                entity.insert((
+                    SdfFill::NONE,
+                    SdfStroke {
+                        paint: color,
+                        width: StrokeWidth::Scaled(item.width.try_into()?),
+                        ..default()
+                    },
+                ));
+            }
+        }
+        entities.push(id);
+    }
+    Ok(entities)
+}
+pub fn matched_scene(world: &mut World, root: Entity, stimulus: &matched::Stimulus) -> Result<()> {
+    for item in &stimulus.items {
+        let mut parent = root;
+        let mut position = Vec2::from(item.center);
+        for &clip in &item.clips {
+            let offset = (position - Vec2::from(clip) * 0.5 + 0.5).floor();
+            parent = world
+                .spawn((
+                    ChildOf(parent),
+                    Node {
+                        overflow: Overflow::clip(),
+                        ..node(clip)
+                    },
+                    UiTransform::from_xy(px(offset.x), px(offset.y)),
+                ))
+                .id();
+            position -= offset;
+        }
+        let offset = position - Vec2::from(item.size) * 0.5 + Vec2::from(item.delta);
+        let [w, h] = item.size;
+        let shape = if stimulus.case == 3 {
+            Shape::circle(w * 0.5)?
+        } else {
+            Shape::rounded_box(w, h, [item.radius; 4])?
+        };
+        let paint = fill(item.color, 1.);
+        let mut entity = world.spawn((
+            ChildOf(parent),
+            node(item.size),
+            UiTransform {
+                translation: Val2::px(offset.x, offset.y),
+                rotation: Rot2::radians(item.angle),
+                scale: Vec2::splat(item.scale),
+            },
+            SdfShape(shape),
+            paint,
+        ));
+        if item.border > 0. {
+            entity.insert((
+                SdfFill::NONE,
+                SdfStroke {
+                    paint,
+                    width: StrokeWidth::Scaled(item.border.try_into()?),
+                    alignment: StrokeAlignment::Inner,
+                },
+            ));
+        }
+        if item.ramp > 0 {
+            let axis = match item.ramp {
+                1 => Ramp::Linear(core::f32::consts::FRAC_PI_2),
+                2 => Ramp::Radial {
+                    center: [0.5; 2],
+                    extent: Extent::Ellipse([item.radial_radius; 2]),
+                },
+                _ => Ramp::Conic {
+                    center: [0.5; 2],
+                    start: 0.,
+                },
+            };
+            let mut g = SdfGradient::new(
+                axis,
+                matched::COLORS.map(|c| Stop::auto(fill(c, 1.))).to_vec(),
+            )?;
+            g.space = InterpolationColorSpace::LinearRgba;
+            entity.insert(SdfGradients {
+                fill: Some(g),
+                stroke: None,
+            });
+        }
+        if item.shadow {
+            entity.insert(SdfEffects {
+                shadow: Some(Shadow::new(
+                    [2., 3.],
+                    fill([0.; 3], 0.3),
+                    3_f32.try_into()?,
+                )?),
+                ..default()
+            });
+        }
+    }
+    Ok(())
+}

@@ -52,6 +52,8 @@ cargo run --no-default-features --features sdf_ui --example sdf_ui_stress -- --c
 
 For the native macOS debug gallery, use the [editor controls, Forge commands and verification matrix](evidence/catalogue.md#native-debug-verification). The reference drawings and Metal captures use the same phase identifiers.
 
+See [the standalone stress application](evidence/fixtures.md) for the native debug controls, deterministic captures, input-only verification and stock adapter. The timing commands below remain reserved for the later measurement phase.
+
 ## Matched images
 
 Build sequentially and retain copies of the resulting executables with their actual revision IDs and asset directory identities. Never attribute a dirty binary to clean HEAD. Example for one candidate still after a clean candidate build:

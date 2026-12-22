@@ -122,8 +122,9 @@ impl Record {
 #[derive(Resource, Default)]
 pub(crate) struct Draws(pub EntityHashMap<ViewDraw>);
 pub(crate) struct ViewDraw {
+    pub entries: usize,
     pub id: CachedRenderPipelineId,
-    pub group: BindGroup,
+    pub groups: Vec<BindGroup>,
     pub inputs: Option<BindGroup>,
     pub passes: Vec<SurfacePass>,
 }
@@ -170,9 +171,7 @@ pub(crate) fn prepare(
             .max_storage_buffer_binding_size
             .min(limits.max_buffer_size)
             / Record::min_size();
-        if limits.max_storage_buffers_per_shader_stage < 2
-            || count.is_none_or(|n| n as u64 > capacity)
-        {
+        if limits.max_storage_buffers_per_shader_stage < 2 || count.is_none() {
             bevy_log::error_once!("SDF view exceeds device storage limits");
             continue;
         }
@@ -441,6 +440,19 @@ pub(crate) fn prepare(
         let mut style_buffer = StorageBuffer::from(styles);
         style_buffer.write_buffer(&device, &queue);
         let sources = isolated_sources(&mut records);
+        let capacity = capacity.min(u64::from(u32::MAX)) as usize;
+        // A single large compound must remain indivisible. The smaller
+        // working limit bounds the interpreter loop for flat stress scenes.
+        let Some(ranges) = ordered_ranges(&records, capacity.min(4096))
+            .or_else(|| ordered_ranges(&records, capacity))
+        else {
+            bevy_log::error_once!("An SDF expression exceeds the device binding limit");
+            continue;
+        };
+        if sources.iter().any(|source| source.len() > capacity) {
+            bevy_log::error_once!("SDF filter input exceeds the device binding limit");
+            continue;
+        }
         let upload = |records: Vec<Record>| {
             let mut buffer = StorageBuffer::from(records);
             buffer.write_buffer(&device, &queue);
@@ -524,13 +536,60 @@ pub(crate) fn prepare(
         draws.0.insert(
             view,
             ViewDraw {
+                entries: leaves
+                    .iter()
+                    .filter(|l| !l.operand && matches!(l.geometry, Item::Shape(_) | Item::Finish))
+                    .count(),
                 id,
-                group: upload(records),
+                groups: ranges
+                    .into_iter()
+                    .map(|range| upload(records[range].to_vec()))
+                    .collect(),
                 inputs,
                 passes,
             },
         );
     }
+}
+
+// A boundary is legal only after a top-level result, including all its
+// trailing payload, or after closing the outermost opacity layer.
+fn ordered_ranges(records: &[Record], limit: usize) -> Option<Vec<core::ops::Range<usize>>> {
+    let mut ranges = Vec::new();
+    let (mut start, mut previous, mut index) = (0, 0, 0);
+    let mut layers = 0usize;
+    while index < records.len() {
+        let info = records[index].info;
+        index = index.checked_add(1 + info.y as usize + info.w as usize)?;
+        if index > records.len() {
+            return None;
+        }
+        match info.x {
+            13 => layers += 1,
+            14 => layers = layers.checked_sub(1)?,
+            10 | 11 => continue,
+            _ if info.z == 2 => continue,
+            _ => {}
+        }
+        if layers > 0 {
+            continue;
+        }
+        if index - start > limit {
+            if index - previous > limit {
+                return None;
+            }
+            ranges.push(start..previous);
+            start = previous;
+        }
+        previous = index;
+    }
+    if previous != records.len() {
+        return None;
+    }
+    if start < previous {
+        ranges.push(start..previous);
+    }
+    Some(ranges)
 }
 
 // Keep the full expression until the outer finish. An internal join can
@@ -648,5 +707,32 @@ mod tests {
         assert_eq!(source[3].info.y, 0);
         assert_eq!(source[3].y.w, 1.);
         assert_eq!(scene[4].y.w, 0.5);
+    }
+}
+
+#[cfg(test)]
+mod submission_tests {
+    use super::*;
+    #[test]
+    fn splits_only_between_complete_draws() {
+        let mut scene = Vec::new();
+        for (kind, role, extra) in [
+            (0, 0, 0),
+            (4, 2, 1),
+            (0, 0, 0),
+            (1, 2, 0),
+            (11, 0, 0),
+            (12, 0, 0),
+            (13, 0, 0),
+            (1, 0, 0),
+            (14, 0, 0),
+        ] {
+            scene.push(Record {
+                info: UVec4::new(kind, 0, role, extra),
+                ..Default::default()
+            });
+        }
+        assert_eq!(ordered_ranges(&scene, 5), Some(vec![0..1, 1..6, 6..9]));
+        assert!(ordered_ranges(&scene, 4).is_none());
     }
 }

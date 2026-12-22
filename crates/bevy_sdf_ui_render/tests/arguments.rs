@@ -1,0 +1,92 @@
+//! Validate both example entry points and exclusive file creation.
+#[path = "../../../examples/shared/sdf_ui/args.rs"]
+mod args;
+use args::*;
+#[test]
+fn validate_modes() {
+    let parse = |s: &str, show| {
+        Request::parse(
+            &s.split_whitespace().map(str::to_owned).collect::<Vec<_>>(),
+            show,
+        )
+    };
+    assert!(parse("", false).is_ok());
+    for bad in [
+        "--count 0",
+        "--count +2",
+        "--count -1",
+        "--count 4 --repeat 2",
+        "--capture-v1 diag-no --size 600x400 --frame 1",
+        "--capture-v1 100-spread50-static --size 600x400 --frame 1",
+    ] {
+        assert!(parse(bad, false).is_err());
+    }
+    assert!(parse("--count 123", false).is_ok());
+    assert!(parse("--count 2", true).is_err());
+    for name in [
+        "diag-sparse",
+        "diag-dense",
+        "diag-lines",
+        "diag-panels",
+        "diag-zoom",
+        "100000-dense50-animated",
+        "match-10",
+    ] {
+        let s = format!("--capture-v1 {name} --size 1920x1080 --frame 0");
+        assert!(parse(&s, false).is_ok());
+        assert!(parse(&s, true).is_err());
+    }
+    assert!(parse("--capture-v1 radius --size 1920x1080 --frame 1", true).is_ok());
+}
+#[test]
+fn reset_cancel_and_protect_evidence() {
+    let mut input = Controls::new(37);
+    input.phase = 3.21;
+    input.reset();
+    assert_eq!(input.phase, 0.);
+    assert_eq!(input.count, 37);
+    input.cancel();
+    assert!(input.cancelled);
+    let path = std::env::temp_dir().join(format!("sdf-existing-{}", std::process::id()));
+    write_new(&path, b"first").unwrap();
+    assert!(write_new(&path, b"second").is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"first");
+    std::fs::remove_file(path).unwrap();
+}
+#[test]
+fn routes_preserve_identity() {
+    let parse = |s: &str| {
+        Request::parse(
+            &s.split_whitespace().map(str::to_owned).collect::<Vec<_>>(),
+            false,
+        )
+        .unwrap()
+    };
+    assert!(matches!(parse("--count 23"), Request::Interactive(23)));
+    assert!(matches!(
+        parse("--capture-v1 match-01 --size 1920x1080 --frame 150"),
+        Request::Capture {
+            case: Case::Matched(1),
+            frame: 150,
+            size: [1920, 1080]
+        }
+    ));
+    let dir = std::env::temp_dir();
+    let dest = dir.join(format!("untimed-{}.json", std::process::id()));
+    let Request::Verify { case, size, path } = parse(&format!(
+        "--verify-v1 100000-dense50-animated --size native --report {}",
+        dest.display()
+    )) else {
+        panic!()
+    };
+    assert_eq!(
+        case,
+        Case::Stress {
+            count: 100000,
+            distribution: 2,
+            animated: true
+        }
+    );
+    assert_eq!(size, None);
+    assert_eq!(path, dest);
+}

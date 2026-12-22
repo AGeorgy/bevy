@@ -1,0 +1,14 @@
+[workspace]
+exclude = ["upstream"]
+
+[package]
+name = "sdf-stock-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+bevy = { path = "upstream", default-features = false, features = ["default_app", "default_platform", "ui_api", "ui_bevy_render"] }
+
+[package.metadata.baseline]
+revision = "addd6a4822e8ef2cb462c224a9007d3fd555cf95"

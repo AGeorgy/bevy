@@ -69,11 +69,17 @@ fn paint(hex: u32) -> SdfFill {
 
 #[path = "../shared/sdf_ui/capture.rs"]
 mod capture;
+#[path = "../shared/sdf_ui/workload.rs"]
+mod workload;
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if !args.is_empty() {
-        if let Err(e) = capture::run(&args) {
+        if let Err(e) = if args.get(1).is_some_and(|id| id.starts_with("audit-")) {
+            capture::run(&args)
+        } else {
+            workload::run(&args, true)
+        } {
             eprintln!("SDF capture failed: {e}");
             std::process::exit(1);
         }

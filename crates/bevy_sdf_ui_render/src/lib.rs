@@ -78,6 +78,7 @@ pub fn local_sample(
 mod appearance;
 mod extract;
 mod pass;
+pub use pass::SdfSubmission;
 mod prepare;
 pub use extract::StockUiVisuals;
 pub mod capture;

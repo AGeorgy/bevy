@@ -1,3 +1,4 @@
+extern crate alloc;
 use crate::{prepare::Draws, SdfViewState};
 use bevy_ecs::prelude::*;
 use bevy_render::{
@@ -9,7 +10,20 @@ use bevy_render::{
     view::ViewTarget,
 };
 
+/// Optional render-world receipt for a single SDF view. The number counts
+/// top-level entries encoded in the last draw, before fragment coverage.
+/// A zero means the view had no drawable content or was still pending.
+#[derive(Resource, Default, Clone)]
+pub struct SdfSubmission(alloc::sync::Arc<core::sync::atomic::AtomicUsize>);
+impl SdfSubmission {
+    /// Number of complete entries submitted by the last SDF camera.
+    pub fn entries(&self) -> usize {
+        self.0.load(core::sync::atomic::Ordering::Acquire)
+    }
+}
+
 pub(crate) fn draw(
+    receipt: Option<Res<SdfSubmission>>,
     view: ViewQuery<(&ViewTarget, &ExtractedCamera)>,
     draws: Res<Draws>,
     cache: Res<PipelineCache>,
@@ -50,17 +64,29 @@ pub(crate) fn draw(
         color_attachments: &[Some(target.get_unsampled_color_attachment())],
         ..Default::default()
     });
-    let Some(draw) = ready else { return };
-    let Some(pipeline) = cache.get_render_pipeline(draw.id) else {
+    let Some((draw, pipeline)) =
+        ready.and_then(|draw| cache.get_render_pipeline(draw.id).map(|p| (draw, p)))
+    else {
+        if let Some(stats) = receipt {
+            stats.0.store(0, core::sync::atomic::Ordering::Release);
+        }
         return;
     };
     if let Some(viewport) = &camera.viewport {
         pass.set_camera_viewport(viewport);
     }
     pass.set_render_pipeline(pipeline);
-    pass.set_bind_group(0, &draw.group, &[]);
+
     if let Some(inputs) = &draw.inputs {
         pass.set_bind_group(1, inputs, &[]);
     }
-    pass.draw(0..3, 0..1);
+    for group in &draw.groups {
+        pass.set_bind_group(0, group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    if let Some(stats) = receipt {
+        stats
+            .0
+            .store(draw.entries, core::sync::atomic::Ordering::Release);
+    }
 }

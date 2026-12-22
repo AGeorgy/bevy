@@ -32,7 +32,13 @@ fn ramp(position:u32,p:vec2<f32>,d:f32,normal:vec2<f32>)->vec4<f32>{
         case 2u:{x=length((p-axis.xy)/max(axis.zw,vec2(0.000001)));}
         case 3u:{
             let v=p-axis.xy;
-            if any(v!=vec2(0.0)){x=fract((atan2(v.x,-v.y)-axis.z)/tau);}
+            // Preserve the quarter turns on Metal when negating an exact
+            // zero would otherwise reverse the horizontal center row.
+            if v.y==0.0 && v.x!=0.0 {
+                x=fract(select(0.75,0.25,v.x>0.0)-axis.z/tau);
+            }else if v.y!=0.0 {
+                x=fract((atan2(v.x,-v.y)-axis.z)/tau);
+            }
         }
         case 4u:{x=(d-axis.x)/(axis.y-axis.x);}
         default:{if any(normal!=vec2(0.0)){x=fract(atan2(normal.y,normal.x)/tau);}}

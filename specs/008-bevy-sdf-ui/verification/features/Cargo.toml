@@ -100,3 +100,13 @@ required-features = ["drawing"]
 name = "styles"
 path = "src/styles.rs"
 required-features = ["drawing"]
+
+[[example]]
+name = "sdf_ui_stress"
+path = "../../../../examples/stress_tests/sdf_ui_stress.rs"
+required-features = ["drawing"]
+
+[[bin]]
+name = "stress_live"
+path = "src/stress_live.rs"
+required-features = ["drawing"]

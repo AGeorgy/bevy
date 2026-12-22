@@ -4330,6 +4330,18 @@ category = "UI (User Interface)"
 wasm = true
 
 [[example]]
+name = "sdf_ui_stress"
+path = "examples/stress_tests/sdf_ui_stress.rs"
+required-features = ["sdf_ui"]
+doc-scrape-examples = true
+
+[package.metadata.example.sdf_ui_stress]
+name = "SDF UI stress scenes"
+description = "Explore deterministic shape counts, overlap, motion and transparency without timing"
+category = "Stress Tests"
+wasm = false
+
+[[example]]
 name = "sdf_ui_showcase"
 path = "examples/ui/sdf_ui_showcase.rs"
 required-features = ["sdf_ui"]

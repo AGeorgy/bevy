@@ -20,7 +20,7 @@ fn main() -> AppExit {
     support::run(app)
 }
 fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    let mut image = Image::new_target_texture(400, 300, TextureFormat::Rgba8UnormSrgb, None);
+    let mut image = Image::new_target_texture(400, 400, TextureFormat::Rgba8UnormSrgb, None);
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let image = images.add(image);
     let camera = commands
@@ -83,6 +83,25 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             },
         ));
     }
+    // An odd height puts a row of pixel centers exactly on the horizontal axis.
+    let mut conic = SdfGradient::new(
+        Ramp::Conic {
+            center: [0.5; 2],
+            start: 0.,
+        },
+        vec![Stop::auto(red), Stop::auto(blue)],
+    )
+    .unwrap();
+    conic.space = Space::LinearRgba;
+    commands.spawn((
+        UiTargetCamera(camera),
+        node(0, 301, 100, 99),
+        SdfShape(Shape::rectangle(100., 99.).unwrap()),
+        SdfGradients {
+            fill: Some(conic),
+            stroke: None,
+        },
+    ));
     commands.insert_resource(Scene(image));
 }
 fn capture(mut commands: Commands, scene: Res<Scene>, mut frame: Local<u32>) {
@@ -129,6 +148,16 @@ fn check(event: On<ScreenshotCaptured>, mut commands: Commands) {
     assert_eq!(at(11, 12), Vec3::ZERO, "leaked operand shadow");
     assert_eq!(at(11, 50), Vec3::Z);
     println!("11 gradient spaces, short/long hue paths and compound shadow passed");
+    assert!(
+        at(12, 75).abs_diff_eq(Vec3::new(0.75, 0., 0.25), 0.01),
+        "right {:?}",
+        at(12, 75)
+    );
+    assert!(
+        at(12, 25).abs_diff_eq(Vec3::new(0.25, 0., 0.75), 0.01),
+        "left {:?}",
+        at(12, 25)
+    );
     commands.write_message(AppExit::Success);
 }
 fn node(x: i32, y: i32, w: i32, h: i32) -> Node {
