@@ -76,8 +76,23 @@ fn every_page_has_reachable_edits_and_rebuilds() {
             draft
                 .validate(page)
                 .unwrap_or_else(|e| panic!("Page {page}, field {field}: {e}"));
+            if page == 23 {
+                // Arm the optional components before testing removal and restoration.
+                for (p, i, v) in [(10, 0, 0.5), (11, 5, 4.), (15, 3, 1.)] {
+                    draft.set(p, i, v).unwrap();
+                }
+            }
             draft.apply(&mut world.commands().entity(tile), 0.);
             world.flush();
+            if page == 23 {
+                let e = world.entity(tile);
+                assert_eq!(e.contains::<SdfLighting>(), field != 7);
+                assert_eq!(e.contains::<SdfOcclusion>(), field != 8);
+                assert_eq!(e.contains::<SdfMask>(), field != 9);
+                draft.set(page, field, 1.).unwrap();
+                draft.apply(&mut world.commands().entity(tile), 0.);
+                world.flush();
+            }
         }
     }
     let entity = world.entity(tile);
@@ -86,4 +101,92 @@ fn every_page_has_reachable_edits_and_rebuilds() {
     assert!(entity.contains::<SdfGradients>());
     assert!(entity.contains::<SdfLighting>());
     assert!(entity.contains::<SdfModifiers>());
+}
+
+#[test]
+fn saved_sources_can_be_revisited_without_changing_their_neighbors() {
+    let mut draft = Draft::new(1);
+    for page in [10, 11, 18] {
+        let field = match page {
+            10 => 2,
+            11 => 3,
+            _ => 2,
+        };
+        let original = draft.pages[page][field];
+        draft.select_source(page, KeyCode::Equal);
+        draft.pages[page][field] = 0.75;
+        draft.select_source(page, KeyCode::PageUp);
+        assert_eq!(draft.pages[page][field], original);
+        draft.pages[page][field] = 0.25;
+        draft.select_source(page, KeyCode::PageDown);
+        assert_eq!(draft.pages[page][field], 0.75);
+        draft.select_source(page, KeyCode::PageUp);
+        assert_eq!(draft.pages[page][field], 0.25);
+        draft.select_source(page, KeyCode::Minus);
+        assert_eq!(draft.pages[page][field], 0.75);
+    }
+}
+
+#[test]
+fn rejected_controls_keep_the_previous_material() {
+    let mut draft = Draft::new(1);
+    draft.set(4, 0, 2.).unwrap();
+    draft.set(4, 4, 5.).unwrap();
+    let before = draft.gradient().unwrap().fill.unwrap().ramp();
+    assert!(draft.set(4, 5, 0.).is_err());
+    assert_eq!(draft.gradient().unwrap().fill.unwrap().ramp(), before);
+    assert!(draft.set(1, 0, f32::NAN).is_err());
+    assert!(draft.set(2, 0, -0.01).is_err());
+    assert!(!draft.edited[2]);
+}
+
+#[test]
+fn ordering_visits_every_range_and_domain_permutation() {
+    use std::collections::BTreeSet;
+    assert_eq!(
+        (0..6)
+            .map(material::permutation::<3>)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        6
+    );
+    assert_eq!(
+        (0..24)
+            .map(material::permutation::<4>)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        24
+    );
+}
+
+#[test]
+fn disabling_and_reenabling_each_effect_preserves_its_settings() {
+    let mut draft = Draft::new(1);
+    for (page, index, value) in [
+        (12, 1, 1.),
+        (12, 3, 1.),
+        (12, 4, 3.),
+        (12, 8, 1.),
+        (13, 2, 24.),
+        (14, 4, 3.),
+    ] {
+        draft.set(page, index, value).unwrap();
+    }
+    for i in 0..7 {
+        draft.set(23, i, 0.).unwrap();
+        let effects = draft.effects().unwrap();
+        let active = [
+            effects.glow.is_some(),
+            effects.bloom.is_some(),
+            effects.blur.get() > 0.,
+            effects.shadow.is_some(),
+            effects.lens.is_some(),
+            effects.grid.is_some(),
+            effects.fog.is_some(),
+        ];
+        assert!(!active[i]);
+        assert_eq!(active.iter().filter(|&&on| on).count(), 6);
+        draft.set(23, i, 1.).unwrap();
+    }
+    assert_eq!(draft.effects().unwrap().blur.get(), 3.);
 }

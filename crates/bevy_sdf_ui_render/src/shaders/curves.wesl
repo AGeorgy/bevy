@@ -2,6 +2,12 @@ fn paired_arc(x:f32,y:f32,h:f32,b:f32,r:f32)->f32{
     if b*x>h*y {return length(vec2(x-h,y-b));}
     return abs(length(vec2(x,y))-r);
 }
+// Exact zero on circle boundaries even when the fast length intrinsic rounds.
+fn circle_delta(q:vec2<f32>,r:f32)->f32{
+    let l=length(q);
+    if l+r==0.0{return 0.0;}
+    return (dot(q,q)-r*r)/(l+r);
+}
 fn curve_field(kind:u32,p:vec2<f32>,v:vec4<f32>)->f32{
     let q=abs(p);
     let a=v.x;
@@ -20,13 +26,13 @@ fn curve_field(kind:u32,p:vec2<f32>,v:vec4<f32>)->f32{
             let delta=t-vec2(-x,y);
             let u=delta.y*x+delta.x*y;
             if u>0.0 && u<a*delta.x{return length(delta)-v.w;}
-            return min(length(t)-b,distance(t,vec2(0.0,a))-v.z);
+            return min(circle_delta(t,b),circle_delta(t-vec2(0.0,a),v.z));
         }
         case 22u:{
-            let t=vec2(q.x/a,0.5-p.y/a);
-            if t.x+t.y>1.0{return a*(distance(t,vec2(0.25,0.75))-0.353553391);}
-            let d=min(length(t-clamp((t.x+t.y)*0.5,0.0,0.5)),distance(t,vec2(0.0,1.0)));
-            return a*select(d,-d,t.x<t.y);
+            let t=vec2(q.x,0.5*a-p.y);
+            if t.x+t.y>a{return distance(t,vec2(0.25,0.75)*a)-a*0.353553391;}
+            let d=min(length(t-clamp((t.x+t.y)*0.5,0.0,0.5*a)),distance(t,vec2(0.0,a)));
+            return select(d,-d,t.x<t.y);
         }
         case 23u:{
             let t=vec2(max(q.x,q.y),min(q.x,q.y));
@@ -62,14 +68,15 @@ fn curve_field(kind:u32,p:vec2<f32>,v:vec4<f32>)->f32{
             return a*distance(t,vec2(sqrt(hi*hi+2.0*b),hi));
         }
         case 30u:{
-            let x=q.x/a;
-            let y=q.y/a-0.2;
-            let fold=abs(y-0.2)-0.6;
-            let u=vec2(select(p.x,-p.x,p.y<0.0)/a,-y);
-            var d=length(u-clamp((u.x+u.y)*0.5,0.0,0.2));
-            d=min(d,length(vec2(x,-fold)-clamp((x-fold)*0.5,0.0,0.4)));
-            d=min(d,length(vec2(min(x,abs(x-0.4)),y-clamp(y,0.0,0.4))));
-            return a*select(d,-d,2.0*x+fold+abs(fold+0.4)<0.4);
+            let unit=a*0.2;
+            let x=q.x;
+            let y=q.y-unit;
+            let fold=abs(y-unit)-3.0*unit;
+            let u=vec2(select(p.x,-p.x,p.y<0.0),-y);
+            var d=length(u-clamp((u.x+u.y)*0.5,0.0,unit));
+            d=min(d,length(vec2(x,-fold)-clamp((x-fold)*0.5,0.0,(2.0*unit))));
+            d=min(d,length(vec2(min(x,abs(x-(2.0*unit))),y-clamp(y,0.0,(2.0*unit)))));
+            return select(d,-d,2.0*x+fold+abs(fold+(2.0*unit))<(2.0*unit));
         }
         case 31u:{
             let h=a*sin(b);

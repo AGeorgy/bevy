@@ -133,20 +133,25 @@ impl Draft {
     }
     pub(super) fn modifiers(&self) -> Result<(SdfModifiers, Option<SdfCopies>), &'static str> {
         let v = &self.pages[7];
-        let mut ops = vec![Modifier::offset(v[0])?];
-        if v[1] != 0. {
-            ops.push(Modifier::shell(v[1])?);
-        }
-        if v[3] != 0. {
-            ops.push(Modifier::bands(v[2], v[3], v[4])?);
+        let mut ops = Vec::new();
+        let range = [
+            Some(Modifier::offset(v[0])?),
+            (v[1] != 0.).then(|| Modifier::shell(v[1])).transpose()?,
+            (v[3] != 0.)
+                .then(|| Modifier::bands(v[2], v[3], v[4]))
+                .transpose()?,
+        ];
+        for i in permutation::<3>(self.order[0]) {
+            ops.extend(range[i]);
         }
         let v = &self.pages[8];
-        ops.extend([
+        let domain = [
             Modifier::wave(v[0], v[1], v[2])?,
             Modifier::bend(v[3])?,
             Modifier::twist(v[4])?,
             Modifier::rotate(v[5])?,
-        ]);
+        ];
+        ops.extend(permutation::<4>(self.order[1]).map(|i| domain[i]));
         let v = &self.pages[9];
         let pitch = [v[1], v[2]];
         let origin = [v[3], v[4]];
@@ -250,8 +255,7 @@ impl Draft {
         } else {
             0.
         };
-        let position = [v[2] + motion[3] * phase, v[3] + motion[4] * phase];
-        let tint = color(&[u[0], u[1], u[2], controls[6]])?;
+        let (lights, blockers) = self.emitters(Vec2::new(motion[3], motion[4]) * phase)?;
         let size = core::num::NonZeroU32::new(choice(controls[1], 256)? as u32)
             .ok_or("Expected a group size")?;
         let mode = [
@@ -259,14 +263,6 @@ impl Draft {
             LightMode::Accumulated,
             LightMode::Grouped(size),
         ][choice(controls[0], 2)?];
-        let falloff = [Falloff::Linear, Falloff::Squared, Falloff::Inverse][choice(v[6], 2)?];
-        let mut lights = vec![
-            SdfLight::ambient(color(&controls[2..])?, v[0])?,
-            SdfLight::disk(tint, v[1], position, v[4], v[5], falloff)?,
-        ];
-        lights.extend_from_slice(&self.emitters);
-        let mut blockers = vec![Blocker::disk([u[3], u[4]], u[5])?];
-        blockers.extend_from_slice(&self.blockers);
         Ok((
             SdfLighting {
                 lights,
@@ -323,7 +319,34 @@ impl Draft {
                 [Falloff::Linear, Falloff::Squared, Falloff::Inverse][choice(rgb[9], 2)?],
             )?);
         }
+        Self::filter_effects(&mut fx, self.switches());
         Ok(fx)
+    }
+    pub(super) fn switches(&self) -> [bool; 10] {
+        core::array::from_fn(|i| self.pages[23][i] == 1.)
+    }
+    pub(super) fn filter_effects(fx: &mut SdfEffects, enabled: [bool; 10]) {
+        if !enabled[0] {
+            fx.glow = None;
+        }
+        if !enabled[1] {
+            fx.bloom = None;
+        }
+        if !enabled[2] {
+            fx.blur = default();
+        }
+        if !enabled[3] {
+            fx.shadow = None;
+        }
+        if !enabled[4] {
+            fx.lens = None;
+        }
+        if !enabled[5] {
+            fx.grid = None;
+        }
+        if !enabled[6] {
+            fx.fog = None;
+        }
     }
     pub(super) fn mask(&self) -> Result<SdfMask, &'static str> {
         let v = &self.pages[15];
@@ -350,4 +373,14 @@ impl Draft {
         mask.strength = v[3].try_into()?;
         Ok(mask)
     }
+}
+
+// Mixed-radix selection enumerates every ordering once, starting at identity.
+pub(super) fn permutation<const N: usize>(mut index: usize) -> [usize; N] {
+    let mut result = core::array::from_fn(|i| i);
+    for i in 0..N {
+        result.swap(i, i + index % (N - i));
+        index /= N - i;
+    }
+    result
 }

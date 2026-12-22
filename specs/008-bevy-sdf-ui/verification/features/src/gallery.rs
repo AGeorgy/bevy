@@ -3,6 +3,8 @@ use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
+#[path = "support/ready.rs"]
+mod ready;
 #[allow(
     dead_code,
     reason = "The fixture installs the example's plugin with a fixed window instead of calling main."
@@ -30,7 +32,7 @@ fn main() -> AppExit {
                     ..default()
                 }),
         )
-        .add_plugins(showcase::gallery)
+        .add_plugins((showcase::gallery, ready::install))
         .init_resource::<Progress>()
         .add_systems(
             PreUpdate,
@@ -41,6 +43,22 @@ fn main() -> AppExit {
         .run()
 }
 fn toggle_appearance(progress: Res<Progress>, mut keys: ResMut<ButtonInput<KeyCode>>) {
+    if progress.stage == 1 {
+        for (frame, key) in [
+            (1, KeyCode::KeyN),
+            (2, KeyCode::ArrowUp),
+            (3, KeyCode::Tab),
+            (4, KeyCode::ArrowRight),
+            (5, KeyCode::ArrowUp),
+        ] {
+            if progress.frame == frame {
+                keys.press(key);
+            }
+            if progress.frame == frame + 1 {
+                keys.release(key);
+            }
+        }
+    }
     if progress.stage == 3 {
         if progress.frame == 1 {
             keys.press(KeyCode::Escape);
@@ -69,7 +87,15 @@ fn capture(
     mut commands: Commands,
     mut progress: ResMut<Progress>,
     device: Res<bevy::render::renderer::RenderDevice>,
+    ready: Res<ready::Ready>,
+    mut waiting: Local<u32>,
 ) {
+    if progress.stage != 6 && progress.frame == 7 && !ready.get() {
+        *waiting += 1;
+        assert!(*waiting < 240, "SDF pipeline did not become ready");
+        return;
+    }
+    *waiting = 0;
     progress.frame += 1;
     assert!(progress.frame < 300);
     if progress.stage == 6 {
@@ -192,6 +218,17 @@ fn check_boolean(
         println!("Boolean tile {i}: {count} bright samples");
         assert!(count > 100);
     }
+    let green = |x: u32, y: u32| {
+        image
+            .get_color_at(x * image.width() / 900, y * image.height() / 636)
+            .unwrap()
+            .to_linear()
+            .green
+    };
+    // The left-only part of the former union must disappear. At least
+    // one end of the intersection stays visible as the circular cut moves.
+    assert!(green(350, 410) < 0.1);
+    assert!(green(529, 385).max(green(571, 459)) > 0.4);
     page.visible = false;
     page.expanded = true;
     progress.stage = 2;
@@ -320,6 +357,7 @@ fn check_audit(
 fn drive_editor(
     progress: Res<Progress>,
     mut window: Single<&mut Window>,
+    mut scroll: ResMut<bevy::input::mouse::AccumulatedMouseScroll>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
 ) {
@@ -351,16 +389,28 @@ fn drive_editor(
             keys.release(KeyCode::KeyR);
             keys.press(KeyCode::Tab);
         }
-        6 => keys.release(KeyCode::Tab),
+        6 | 7 => {
+            keys.release(KeyCode::Tab);
+            window.set_cursor_position(Some(Vec2::new(450., 318.)));
+            scroll.unit = bevy::input::mouse::MouseScrollUnit::Line;
+            scroll.delta.y = if progress.frame == 6 { 1. } else { -1. };
+        }
         _ => {}
     }
 }
 fn verify_editor(
     progress: Res<Progress>,
     shapes: Query<&bevy::sdf_ui::SdfShape, With<showcase::expanded::Swatch>>,
+    canvas: Single<&UiTransform, With<showcase::Canvas>>,
 ) {
     if progress.stage != 2 {
         return;
+    }
+    if progress.frame == 7 {
+        assert!(canvas.scale.x > 1.1);
+    }
+    if progress.frame == 8 {
+        assert!((canvas.scale.x - 1.).abs() < 1e-5);
     }
     let r = match progress.frame {
         3 => 55.,

@@ -20,9 +20,12 @@ struct Scene {
     image: Handle<Image>,
     frame: u32,
 }
+#[path = "support/ready.rs"]
+mod ready;
 mod support;
 fn main() -> AppExit {
     let mut app = support::app();
+    ready::install(&mut app);
     app.add_systems(Startup, setup).add_systems(Update, capture);
     support::run(app)
 }
@@ -148,9 +151,12 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     }
     commands.insert_resource(Scene { image, frame: 0 });
 }
-fn capture(mut commands: Commands, mut scene: ResMut<Scene>) {
+fn capture(mut commands: Commands, mut scene: ResMut<Scene>, ready: Res<ready::Ready>) {
+    if scene.frame >= 2 && !ready.get() {
+        return;
+    }
     scene.frame += 1;
-    if scene.frame == 4 {
+    if scene.frame == 12 {
         commands
             .spawn(Screenshot::image(scene.image.clone()))
             .observe(check);

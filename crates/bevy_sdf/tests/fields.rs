@@ -351,3 +351,19 @@ fn maximum_probe_returns_a_point_on_the_contour_in_screen_axes() {
         .abs_diff_eq(frame.transform_point2(Vec2::new(10., 0.)), 1e-5));
     assert!(bevy_sdf::Trace::maximum_projection(&[], p).is_none());
 }
+
+#[test]
+fn exact_zeroes_on_straight_and_circular_contours() {
+    for (shape, p) in [
+        (Shape::heart(120.), [28.5, 31.5]),
+        (Shape::cool_s(100.), [-38., -62.]),
+        (
+            Shape::oriented_vesica([-40., 0.], [100., 0.], 40.),
+            [18.5, 19.5],
+        ),
+        (Shape::egg(60., 16., 30., 0.8), [-18., 54.]),
+        (Shape::chamfer_box(120., 80., 12.), [50., -38.]),
+    ] {
+        assert_eq!(shape.unwrap().distance(p), Some(0.), "{p:?}");
+    }
+}

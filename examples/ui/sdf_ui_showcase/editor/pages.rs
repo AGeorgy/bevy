@@ -193,10 +193,12 @@ pub(super) const PAGES: &[&[(f32, f32)]] = &[
         (0.5, 0.05),
         (1., 0.05),
     ],
+    // Seven surface effects, then lighting, occlusion and mask.
+    &[(1., 1.); 10],
 ];
 
 impl Draft {
-    pub(super) fn values(&self, page: usize) -> &[f32] {
+    pub(crate) fn values(&self, page: usize) -> &[f32] {
         if page == 0 {
             &self.geometry
         } else {
@@ -216,7 +218,7 @@ impl Draft {
     }
     // Every selector and continuous handle has two reproducible examples.
     // Coupled endpoints are computed from the current row, not reset values.
-    pub(super) fn limits(&self, page: usize, i: usize) -> [f32; 2] {
+    pub(crate) fn limits(&self, page: usize, i: usize) -> [f32; 2] {
         let v = self.values(page);
         match (page, i) {
             (22, 0 | 1) => [v[i + 2] + 1., (v[i + 2] + 1.).max(8.)],

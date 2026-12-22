@@ -112,3 +112,26 @@ Native macOS debug only. All builds and checks used the repository Forge launche
 - T053, T068 and T070. The first per-field catalogue test had no editable row API. All 44 main and eight additional rows now exercise edits and low/high examples. A normalized radius initially rounded one step outside the legal box span. The high example now rounds inward only when the inverse conversion would exceed the side. The showcase tests cover five behaviors including variable vertices, independent coat stops, finite-grid variation, control-page construction and teardown of all 16 audit scenes. See [the controls and remaining checks](catalogue.md#editing-a-tile). The all-settings and exhaustive visual gates remain open.
 
 The three packages passed 99 tests with no ignored tests using the existing package command. Five more tests passed via the drawing manifest with the showcase example selected. Focused Clippy passed for the three crates and the isolated consumer. Native Metal runs passed for circle, catalogue, strokes, compound, contours, layers, live, overlays, expanded, appearance, ramps, fields and gallery. Some original window event loops stayed open after readback. The image-target checks now use the existing offscreen harness for deterministic completion. The gallery still exercises a window, waits for submission and checks an actual drag, arrow edit, reset, field display and transition to audit 01. The expanded fixture compared 261426 samples with zero mismatches. The independent script compared 16 cases at frame 17 and returned zero erroneous bytes in each.
+
+## US4 nested editing and complete finite gallery sweeps
+
+All runs used the existing macOS debug target on Apple silicon. The launcher was docs/agents/sdf-forge with the drawing consumer, plus the mixed consumer for overlays. No timing data was collected.
+
+### T053 · Catalogue tests
+
+- The independent reset table in crates/bevy_sdf_ui_render/tests/catalogue.rs fixes every control value for the 44 primary and eight supplemental geometries. Existing edit tests still cover rejected values and both finite examples for every geometry handle.
+- The initial nested and saved-source tests could not find the editing interfaces. The first independent effect switch test rejected page 23. The completed tests check per-level reset, source selection without reordering, the six and 24 modifier orders, rollback, rebuilding every page and disabling and restoring components.
+- The exact-zero test first returned −0.0000017881393 at (28.5, 31.5) on the 120-unit heart. The first complete hard-edge sweep found 848 mismatches. The earlier geometry check omitted samples within 0.01 local units of an edge. The new comparison includes them and uses the endpoint-inclusive hard coverage rule.
+- The CPU and GPU now use perpendicular distance for interior segment projections and retain explicit endpoint distances. Heart and S calculations stay in local units. The GPU uses squared differences divided by the sum of lengths for circular egg caps and the vesica. These changes avoid reconstructing a nearly zero residual through division and multiplication. The final sweep reported zero mismatches without excluding any sample.
+
+### T068 · Live controls
+
+The [gallery guide](catalogue.md#editing-a-tile) describes nested controls, source lists, ordering and per-effect switches. The same validated draft supplies edits to the live gallery and the style readback. The renderer keeps an ordered Bevy hierarchy. The two levels can change their operations, profiles, paint, child ordering and transforms independently. A real window replay changed only the inner union into an intersection and checked the cleared and retained regions before continuing to a tile edit and wheel zoom.
+
+### T070 · Untimed verification
+
+The three package suites passed 101 tests, including documentation tests. The isolated showcase passed 10 tests. No tests were ignored. Focused Clippy with warnings denied covered the packages, showcase and new probes using the existing Bevy system signature allowances in the isolated consumer. Formatting and whitespace checks passed.
+
+An initial startup readback in the window fixture showed an empty first tile. An early offscreen contour capture also showed empty cells. The gallery, contour and three new sweep fixtures now observe readiness of the fullscreen SDF pipelines in the render world before capture. The waits remain bounded. A blank image still fails the pixel assertions. The contour probe deliberately requests a discontinuous field and the overlay probe deliberately misroutes visuals. Their expected diagnostics are retained.
+
+The [verification matrix](catalogue.md#native-debug-verification) distinguishes scalar references, CPU field comparisons and live-versus-rebuilt consistency. The independent script returned zero maximum channel error for all 48 requested images. The later full correctness review, stress example and performance phases are separate tasks. No other platform or profile was used.

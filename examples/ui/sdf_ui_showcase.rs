@@ -5,7 +5,12 @@
 
 //! B or the two-circle icon opens the Boolean board. P cycles profiles,
 //! C toggles shared paint, M toggles paint mixing, O reverses ordinary layers
-//! and Space pauses motion. G toggles grouping in the lower left. Up and
+//! and Space pauses motion. N focuses the nested scene. Tab selects a level.
+//! Left and Right cycle operations, Up and Down change strength. O swaps
+//! children. P, C, M and R act on the selected level. Escape exits focus.
+//! J/L and U/K move the selected level. Brackets rotate and Minus/Equals
+//! scale it. Comma and period resize the cutter.
+//! G toggles grouping in the lower left. Up and
 //! Down adjust the smooth strength, and R restores automatic variation.
 
 //! V or the four-square icon opens the expanded catalogue. G changes gradient,
@@ -15,6 +20,7 @@
 //! M cycles shells, repeated bands, waves, twists and a mirrored perimeter.
 //! Select a tile or press Tab. Drag horizontally or use Up and Down to edit.
 //! Left and Right select a field. Brackets change pages. Zero clears a value,
+//! Page Up and Page Down select stops, sources and modifier orders.
 //! X cycles eight additional shapes. Home and End select low and high examples.
 //! R resets the tile and Escape closes the panel. A opens the audit viewer.
 //! In the viewer, Left and Right change cases and Up and Down step the phase.
@@ -24,7 +30,7 @@ pub(crate) mod booleans;
 #[path = "../shared/sdf_ui/catalogue.rs"]
 mod catalogue;
 #[path = "sdf_ui_showcase/editor.rs"]
-mod editor;
+pub(crate) mod editor;
 #[path = "sdf_ui_showcase/expanded.rs"]
 pub(crate) mod expanded;
 use bevy::{
@@ -43,7 +49,7 @@ use controls::{Field, Gallery, COUNT, FIELDS};
 use navigation::Navigation;
 
 #[derive(Component)]
-struct Canvas;
+pub(crate) struct Canvas;
 #[derive(Component)]
 struct Tile(usize);
 #[derive(Component)]
@@ -88,7 +94,13 @@ pub(crate) fn gallery(app: &mut App) {
         .add_systems(Update, preview.before(booleans::update))
         .add_systems(
             Update,
-            (booleans::update, editor::edit, expanded::update, navigate)
+            (
+                booleans::update,
+                booleans::apply_nested,
+                editor::edit,
+                expanded::update,
+                navigate,
+            )
                 .chain()
                 .run_if(|audit: Res<Audit>| audit.root.is_none()),
         );

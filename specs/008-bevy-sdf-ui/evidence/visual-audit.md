@@ -58,4 +58,4 @@ All 16 pairs at 256² for each of frames 0 and 17 and all 16 at 192² for frame 
 
 ## Remaining evidence
 
-At frame 17 all 16 updated 256 × 256 Metal drawings matched the independent RGBA8 output byte for byte. Unsupported decorated derivatives and displaced samples, finite-precision tangencies and the unresolved search path still require separate review. The references exercise selected scenes, including a rounded rectangle for the lens and a hard blocker for occlusion. Exhaustive parameter combinations, independent motion review and other devices remain open. No benchmark was run.
+The [nested editing rerun](catalogue.md#native-debug-verification) repeated all 48 independent comparisons after the straight-edge and curved contour corrections. All RGBA8 bytes matched. Unsupported decorated derivatives and displaced samples, finite-precision tangencies and the unresolved search path still require separate review. The references exercise selected scenes, including a rounded rectangle for the lens and a hard blocker for occlusion. Exhaustive parameter combinations, independent motion review and other devices remain open. No benchmark was run.

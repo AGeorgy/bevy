@@ -85,3 +85,18 @@ required-features = ["drawing"]
 name = "fields"
 path = "src/fields.rs"
 required-features = ["drawing"]
+
+[[bin]]
+name = "matrix"
+path = "src/matrix.rs"
+required-features = ["drawing"]
+
+[[bin]]
+name = "nested"
+path = "src/nested.rs"
+required-features = ["drawing"]
+
+[[bin]]
+name = "styles"
+path = "src/styles.rs"
+required-features = ["drawing"]

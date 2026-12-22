@@ -46,8 +46,11 @@ fn local_point(item: Record, pixel: vec2<f32>) -> vec2<f32> {
 fn segment_distance(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     let ab = b - a;
     if all(ab == vec2(0.0)) { return length(p-a); }
-    let t = clamp(dot(p - a, ab) / dot(ab, ab), 0.0, 1.0);
-    return length(p - a - t * ab);
+    let q=p-a;
+    let along=dot(q,ab);
+    if along<=0.0 {return length(q);}
+    if along>=dot(ab,ab){return length(p-b);}
+    return abs(q.x*ab.y-q.y*ab.x)/length(ab);
 }
 
 // Closest point on an ellipse in its principal frame, a >= b. Solve for

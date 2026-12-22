@@ -102,7 +102,7 @@ For every behavior slice, take its listed failing test first, capture the intend
 **Independent test** — Reach every listed example and setting, inspect its numeric fields and bounds, compare edge values and disable each effect to restore its source.
 
 ### Tests first
-- [ ] T053 [P] [US4] Define failing catalogue completeness and live-edit assertions in crates/bevy_sdf_ui_render/tests/catalogue.rs for every Q01–Q44 row, additional geometry, U1–U18 and each parameter’s default and limit cases (FR-011, FR-016, FR-018).
+- [X] T053 [P] [US4] Define failing catalogue completeness and live-edit assertions in crates/bevy_sdf_ui_render/tests/catalogue.rs for every Q01–Q44 row, additional geometry, U1–U18 and each parameter’s default and limit cases (FR-011, FR-016, FR-018).
 - [X] T054 [P] [US4] Define failing analytic field, metric, modifier and bound comparisons in crates/bevy_sdf/tests/fields.rs for U1–U9, U15 and U18. Use independent anchors for ties and nonuniform transforms.
 - [X] T055 [P] [US4] Define failing paint, profile, light, effect and alpha cases in crates/bevy_sdf_ui_render/tests/effects.rs for U9–U18 including the effects subset of the 15 numbered source cases, with 4a and 4b separately identified.
 - [X] T056 [P] [US4] Define failing reference-capture and comparison cases in crates/bevy_sdf_ui_render/tests/reference.rs for coverage, color, gradients, missing samples, motion and metadata errors (FR-009, SC-002).
@@ -119,9 +119,9 @@ For every behavior slice, take its listed failing test first, capture the intend
 - [X] T065 [US4] Implement independent gradient fills and strokes in crates/bevy_sdf_ui/src/paint.rs and crates/bevy_sdf_ui_render/src/shaders/gradients.wesl including stock stops, hints, hue paths, linear, radial ClosestCorner default, conic, distance and direction ramps. Keep gradient interpolation separate from blend space (PLAN-02).
 - [X] T066 [US4] Implement direct, accumulated and grouped lighting behavior in crates/bevy_sdf_ui/src/lights.rs and crates/bevy_sdf_ui_render/src/shaders/lights.wesl for ambient, point and area sources, all attenuation and accumulation modes, off-region casters, soft shadows and ambient occlusion. Preserve weak contributions and inverse tails.
 - [X] T067 [US4] Implement U10–U16 glow, bloom, drop shadows, surface blur, lens, grid, fog, masks and effect toggles in crates/bevy_sdf_ui/src/effects.rs and crates/bevy_sdf_ui_render/src/shaders/effects.wesl. Schedule full-resolution passes in crates/bevy_sdf_ui_render/src/pass.rs per PLAN-04, including compound suppression, independent softness, clipping and opacity.
-- [ ] T068 [US4] Expose the complete catalogue in examples/shared/sdf_ui/catalogue.rs and examples/ui/sdf_ui_showcase.rs, including editable settings, diagnostics, material overrides and every audit scene. Keep the full gallery separate from timed inputs.
+- [X] T068 [US4] Expose the complete catalogue in examples/shared/sdf_ui/catalogue.rs and examples/ui/sdf_ui_showcase.rs, including editable settings, diagnostics, material overrides and every audit scene. Keep the full gallery separate from timed inputs.
 - [X] T069 [US4] Build independent scalar references in crates/bevy_sdf_ui_render/tests/support/reference.rs, an independent reference executable in crates/bevy_sdf_ui_render/examples/sdf_reference.rs and the capture interface in crates/bevy_sdf_ui_render/src/capture.rs and examples/shared/sdf_ui/capture.rs per contracts/interface.md. Include phase-addressable cases, numeric probes, packed RGBA8 output and error statuses. Do not share production evaluation with the oracle.
-- [ ] T070 [US4] Run the untuned gallery smoke checks in quickstart.md and record reachable entries and unresolved visual failures in specs/008-bevy-sdf-ui/evidence/catalogue.md. No performance measurements yet.
+- [X] T070 [US4] Run the untuned gallery smoke checks in quickstart.md and record reachable entries and unresolved visual failures in specs/008-bevy-sdf-ui/evidence/catalogue.md. No performance measurements yet.
 
 ## Phase 6 — US3 · Measure scaling independently (P2)
 

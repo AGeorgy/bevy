@@ -8,7 +8,16 @@ pub(crate) fn segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     if ab == Vec2::ZERO {
         return p.distance(a);
     }
-    p.distance(a + ab * ((p - a).dot(ab) / ab.length_squared()).clamp(0., 1.))
+    let along = (p - a).dot(ab);
+    if along <= 0. {
+        return p.distance(a);
+    }
+    if along >= ab.length_squared() {
+        return p.distance(b);
+    }
+    // Keep an exactly collinear sample on the edge. Reconstructing the
+    // projected point with a rounded fraction can leave a residual.
+    (p - a).perp_dot(ab).abs() / ab.length()
 }
 
 pub(crate) fn ellipse(p: Vec2, axes: Vec2) -> f32 {

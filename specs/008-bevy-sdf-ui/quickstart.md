@@ -50,6 +50,8 @@ cargo run --no-default-features --features sdf_ui --example sdf_ui_stress -- --c
 - **Catalogue** — Compare every [parameter entry](contracts/parameters.md) and every [source case](coverage.md#source-audit-acceptance-cases), both parts of case 4 included. Record ordinary and edge values, invalid edit recovery, zoom and effect toggles. Compare all nine profiles with [independent values](contracts/blending.md). Desktop interaction must be usable without text. Mobile behavior remains unverified until separately authorized.
 - **Fixtures** — Require exact counts per measured frame, fixed distributions and preserved edits after returning from benchmark mode. Validate phase snapshots, containment, repeated seed and overlap outside timed trials.
 
+For the native macOS debug gallery, use the [editor controls, Forge commands and verification matrix](evidence/catalogue.md#native-debug-verification). The reference drawings and Metal captures use the same phase identifiers.
+
 ## Matched images
 
 Build sequentially and retain copies of the resulting executables with their actual revision IDs and asset directory identities. Never attribute a dirty binary to clean HEAD. Example for one candidate still after a clean candidate build:

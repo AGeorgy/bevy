@@ -37,6 +37,8 @@ Select a tile with the pointer or Tab. Drag horizontally on the tile or one of i
 
 Use the triangular arrows or the bracket keys to change pages. The arc resets the selected tile, including its material. The X icon closes the panel. R and Escape perform the same actions. The last badge identifies the page. On the geometry page, click the triangle badge or press X to replace that tile with the next supplemental example. This starts a new draft for that tile. The sequence is capsule, dashes, quad, polyline, half-plane, corner, semicircular band and cubic bounds. The cubic preview uses a local flatness tolerance of 0.05 and a separate analytic extrema box. The next step returns to the original tile.
 
+The upper toolbar selects the previous or next field, jumps to low or high examples, removes or adds list items and cycles entries or modifier orders. The ring and steps icons cycle diagnostics and modifiers. List and order controls appear only where applicable. These controls use the same local input route as a keyboard edit.
+
 The table gives handle order from left to right. Values use local logical pixels, clockwise radians, linear RGBA and seconds except where indicated. The [catalogue](../contracts/parameters.md) gives API domains and coupled limits. Gallery preview presets and the independent capture inputs are separate. A local override takes precedence over the associated whole-board preset. R removes those overrides.
 
 | Page | Controls in order |
@@ -64,20 +66,50 @@ The table gives handle order from left to right. Values use local logical pixels
 | 20 | Column and row, cell translation x/y, scale, rotation and reflection. Use a bounded grid or perimeter on page 9. |
 | 21 | Light motion switch, period, phase, amplitudes x/y and dash speed in local pixels per second. Space pauses motion. |
 | 22 | Mask width, height, zero-based x/y and selected texel RGBA. Each dimension can reach 64 in this editor. |
+| 23 | Independent enable switches for glow, bloom, blur, shadow, lens, grid, fog, lighting, occlusion and mask. Turning an effect off preserves its parameters. |
 
-On pages 10, 11 and 18, Equals saves a copy of the active disk light, blocker or ambient light respectively. Move the active item to place the next one. Minus removes the last saved item. The active source remains editable.
+On pages 10, 11 and 18, Equals duplicates the current disk light, blocker or ambient light respectively. Page Up and Page Down select entries in either direction. Minus removes the selected item while retaining at least one entry. Lighting evaluation, falloff for each disk and blocker geometry remain editable. Shared blend and occlusion settings persist through selection.
+
+On page 7, Page Up and Page Down step through the six orders of offset, shell and repeated bands. Page 8 cycles through the 24 orders of wave, bend, twist and rotation. To see the differences, set nonzero amplitudes and widths before cycling. The distance and domain selections are independent.
 
 The editor limits discrete geometry counts to 4096, explicit polar and light group counts to 256 and grid indices to ±16. These are practical preview limits. Shape constructors retain their own domains.
 
 On the Boolean board, T cycles nine decorations on the hard union, intersection and subtraction examples. Equals and Minus adjust span, brackets adjust depth, and comma and period adjust count. I switches interior quality. D cycles diagnostic views. P changes the smooth profile, C overrides the group paint and M changes mixing. R clears the manual smoothing, decoration and inspection choices.
 
+### Nested editing
+
+On B, press N or select the ring in the wide lower panel for the outer operation. The rectangle selects the inner operation. Tab switches between the two levels. The selected icon turns turquoise. Press Escape or select the same icon again to leave nested editing.
+
+- Left and Right cycle union, intersection, subtraction and XOR. Up and Down adjust smoothing by one local unit. The arrows, Minus and Plus icons inside the panel perform these actions.
+- P cycles profiles. C toggles the level’s paint override. M toggles paint mixing. O reverses that level’s actual children, so subtraction always reads the current last child as its base.
+- J and L translate horizontally. U and K translate vertically. Brackets rotate and the Minus and Equals keys scale the selected level. Comma and period resize the cutter. Space pauses motion.
+- R resets the selected level. The outer level starts as subtraction and owns the cutter. The inner level starts as the union of two panels. Changing the inner transform leaves the cutter attached to the common parent.
+
+### Audit viewer
+
 A opens the audit viewer without destroying gallery edits. Left and Right cycle 01 through 15, with 04a and 04b separate. Up and Down move the phase by 15 frames. A or Escape returns to the gallery. The viewer calls the same production scene builder as the capture interface. The independent scalar reference stays outside the renderer.
 
-## Coverage and open evidence
+## Native debug verification
 
-The [field audit](visual-audit.md) records the Metal probes and image checks. All 44 reset tiles and four appearance controls were visible. A replay changed the first circle from radius 50 to 55 by dragging, reduced it to 54 by keyboard and reset it to 50. The replay also enabled lighting and effects, switched all 44 shapes to shell bands and opened the smooth-join audit. Geometry tests cover individual edits, invalid input recovery and two example values per field for all 52 rows. The style tests construct the page values separately. These tests do not establish that every combination is visually correct.
+The gallery replay selected the outer level, increased its strength, switched to the inner level, changed union to intersection and adjusted its strength. The left-only area cleared and the intersection retained its paint. The same replay checked all eight comparison tiles, a circle drag from 50 to 55, an arrow edit to 54, reset to 50, tile switching, zoom in and out, lighting, shell bands and the transition to audit 01. Manual inspection of the two Mac captures confirmed the highlighted inner level and the selected rounded rectangle with its controls.
 
-Open coverage includes independent editing of nested groups, editing a previously saved light or blocker in place, checking all combinations of modifier order, touch-only access to keyboard actions and a full visual pass over limits under pan and zoom. Explicit disk blockers remain receiver-local. The full gallery acceptance gate stays open. Mobile inspection and timing are outside this run.
+Run the additional checks using the same environment and manifest as above.
+
+```sh
+docs/agents/sdf-forge test --manifest-path "$manifest" --features drawing --example sdf_ui_showcase
+for scene in matrix nested styles gallery; do
+    docs/agents/sdf-forge run --manifest-path "$manifest" --features drawing --bin "$scene" || exit 1
+done
+```
+
+| Check | Enumerated inputs | Observed result |
+|---|---|---|
+| Geometry and modifiers | 52 reset examples, 356 field endpoints, six range orders and all 144 range/domain orders. Three zoom and translation settings. | 1,714,176 pixel comparisons against CPU geometry, including 3,647 within 0.01 local units of an edge. Zero mismatches. |
+| Nested paint and geometry | Four operations with a hard variant and nine smooth profiles at each level, giving 40 × 40 ordered pairs. | 640,000 RGB comparisons against CPU composition. Zero mismatches within 0.012 linear RGB per channel. |
+| Material updates | 498 reset and endpoint inputs for 166 non-geometry controls, 220 gradient configurations across fills and strokes, and 128 subsets of seven surface effects. | All 846 live renders matched freshly constructed equivalents byte for byte. Every reset recovered the reference tile. 739 cases changed the image relative to reset. |
+| Independent drawings | Both 04 variants and the other 14 scenes, frames 0 and 17 at 256² and frame 31 at 192². | All 48 matched the independent double-precision drawings exactly in RGBA8. |
+
+These exhaustive counts apply to the stated finite sets. A control can produce the same image as reset when its example uses the default value, a feature is inactive or its change lies outside the sampled region. The material check tests consistent updates and reset. It does not independently prove the intended appearance of all 846 configurations. The geometry and nested sweeps share CPU field and composition logic. See [the field audit](visual-audit.md) for the independent checks and precision limits. Full motion acceptance, device coverage and the later correctness gate remain separate. Only macOS debug was exercised. No timing data was collected.
 
 ## Original verification pass
 

@@ -166,18 +166,18 @@ impl Primitive {
                 }
             }
             Heart => {
-                let t = Vec2::new(q.x / a, 0.5 - p.y / a);
-                let d = if t.x + t.y > 1. {
-                    t.distance(Vec2::new(0.25, 0.75)) - 0.5 * FRAC_1_SQRT_2
+                let t = Vec2::new(q.x, 0.5 * a - p.y);
+                if t.x + t.y > a {
+                    t.distance(Vec2::new(0.25, 0.75) * a) - a * 0.5 * FRAC_1_SQRT_2
                 } else {
-                    let d = segment(t, Vec2::ZERO, Vec2::splat(0.5)).min(t.distance(Vec2::Y));
+                    let d =
+                        segment(t, Vec2::ZERO, Vec2::splat(a * 0.5)).min(t.distance(Vec2::Y * a));
                     if t.x < t.y {
                         -d
                     } else {
                         d
                     }
-                };
-                d * a
+                }
             }
             Cross => {
                 let t = Vec2::new(q.max_element(), q.min_element());
@@ -257,20 +257,27 @@ impl Primitive {
                 t.distance(Vec2::new(ops::sqrt(hi * hi + 2. * b), hi)) * a
             }
             CoolS => {
-                let x = q.x / a;
-                let y = q.y / a - 0.2;
-                let fold = (y - 0.2).abs() - 0.6;
+                let unit = a * 0.2;
+                let x = q.x;
+                let y = q.y - unit;
+                let fold = (y - unit).abs() - 3. * unit;
                 let mut d = segment(
-                    Vec2::new(if p.y < 0. { -p.x } else { p.x } / a, -y),
+                    Vec2::new(if p.y < 0. { -p.x } else { p.x }, -y),
                     Vec2::ZERO,
-                    Vec2::splat(0.2),
+                    Vec2::splat(unit),
                 );
-                d = d.min(segment(Vec2::new(x, -fold), Vec2::ZERO, Vec2::splat(0.4)));
-                d = d.min(Vec2::new(x.min((x - 0.4).abs()), y - y.clamp(0., 0.4)).length());
-                if 2. * x + fold + (fold + 0.4).abs() < 0.4 {
-                    -d * a
+                d = d.min(segment(
+                    Vec2::new(x, -fold),
+                    Vec2::ZERO,
+                    Vec2::splat(2. * unit),
+                ));
+                d = d.min(
+                    Vec2::new(x.min((x - 2. * unit).abs()), y - y.clamp(0., 2. * unit)).length(),
+                );
+                if 2. * x + fold + (fold + 2. * unit).abs() < 2. * unit {
+                    -d
                 } else {
-                    d * a
+                    d
                 }
             }
             CircleWave => {

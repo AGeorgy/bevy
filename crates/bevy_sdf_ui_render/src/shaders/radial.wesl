@@ -26,7 +26,9 @@ fn radial_field(kind:u32,p:vec2<f32>,v:vec4<f32>,extra:vec4<f32>)->f32{
         let q=abs(vec2(dot(t,v.zw),dot(t,vec2(-v.w,v.z))));
         let h=(extra.x-extra.y)*(extra.x+extra.y)/(2.0*extra.y);
         if h*q.x>extra.x*(q.y+h){return length(q-vec2(extra.x,0.0));}
-        return length(q+vec2(0.0,h))-h-extra.y;
+        let delta=q+vec2(0.0,h);
+        let radius=h+extra.y;
+        return (dot(delta,delta)-radius*radius)/(length(delta)+radius);
     }
     let c=v.zw;
     let field=max(length(p)-a,b-distance(p,c));

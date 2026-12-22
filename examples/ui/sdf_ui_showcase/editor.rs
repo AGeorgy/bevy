@@ -28,10 +28,11 @@ pub(super) struct Editor {
     drag: Option<(f32, f32)>,
     pub(super) captured: bool,
     rejected: bool,
+    pub(super) shortcut: Option<KeyCode>,
 }
 
 #[derive(Component)]
-pub(super) struct Draft {
+pub(crate) struct Draft {
     geometry: Vec<f32>,
     model: usize,
     bounds: Option<Entity>,
@@ -40,8 +41,8 @@ pub(super) struct Draft {
     other_ramp: Option<SdfGradient>,
     other_controls: Option<RampControls>,
     texels: std::collections::BTreeMap<(usize, usize), SdfFill>,
-    emitters: Vec<SdfLight>,
-    blockers: Vec<Blocker>,
+    sources: sources::Sources,
+    order: [usize; 2],
     cells: std::collections::BTreeMap<(i32, i32), [f32; 5]>,
     pages: Vec<Vec<f32>>,
     edited: [bool; PAGES.len()],
@@ -55,6 +56,8 @@ struct RampControls {
 
 #[path = "editor/pages.rs"]
 mod pages;
+#[path = "editor/sources.rs"]
+mod sources;
 use pages::PAGES;
 #[path = "editor/material.rs"]
 mod material;
@@ -83,7 +86,7 @@ fn choice(v: f32, max: usize) -> Result<usize, &'static str> {
 }
 
 impl Draft {
-    pub(super) fn new(id: usize) -> Self {
+    pub(crate) fn new(id: usize) -> Self {
         let mut pages: Vec<Vec<f32>> = PAGES
             .iter()
             .map(|p| p.iter().map(|v| v.0).collect())
@@ -102,8 +105,8 @@ impl Draft {
             other_controls: None,
             cells: default(),
             texels: default(),
-            emitters: default(),
-            blockers: default(),
+            sources: default(),
+            order: [0; 2],
             model: id,
             bounds: None,
             geometry: catalogue::row(id).unwrap().values(),
@@ -156,6 +159,88 @@ impl Draft {
         Ok(result)
     }
 
+    pub(crate) const PAGE_COUNT: usize = PAGES.len();
+
+    pub(crate) fn placement(&self, scale: f32) -> (UiTransform, SdfAntialias) {
+        let v = &self.pages[1];
+        (
+            UiTransform {
+                translation: Val2::px(v[0], v[1]),
+                scale: Vec2::new(v[2], v[3]) * scale,
+                rotation: Rot2::radians(v[4]),
+            },
+            SdfAntialias(v[5].try_into().unwrap()),
+        )
+    }
+
+    /// The live controls and the readback fixture share this atomic edit.
+    pub(crate) fn set(&mut self, page: usize, i: usize, value: f32) -> Result<(), &'static str> {
+        if !value.is_finite() {
+            return Err("Expected a finite control value");
+        }
+        let current = *self
+            .pages
+            .get(page)
+            .and_then(|v| v.get(i))
+            .ok_or("Unknown control")?;
+        if page == 4 && i == 8 {
+            choice(value, 1)?;
+            if value != current {
+                self.swap_coats();
+            }
+            return Ok(());
+        }
+        let previous = self.edited[page];
+        self.edited[page] = true;
+        self.pages[page][i] = value;
+        if let Err(error) = self.validate(page) {
+            self.pages[page][i] = current;
+            self.edited[page] = previous;
+            return Err(error);
+        }
+        if page == 15 && i >= 4 {
+            self.texels.remove(&(0, 0));
+            if self.pages[22][2..4] == [0., 0.] {
+                let channels: [f32; 4] = self.pages[15][4..].try_into().unwrap();
+                self.pages[22][4..].copy_from_slice(&channels);
+            }
+        } else if page == 22 {
+            let v = &self.pages[22];
+            let key = (v[2] as usize, v[3] as usize);
+            if i == 2 || i == 3 {
+                let fallback = if key == (0, 0) {
+                    color(&self.pages[15][4..]).unwrap()
+                } else {
+                    SdfFill::default()
+                };
+                let c = self.texels.get(&key).copied().unwrap_or(fallback).color();
+                self.pages[22][4..].copy_from_slice(&[c.red, c.green, c.blue, c.alpha]);
+            } else if i >= 4 {
+                let paint = color(&v[4..]).unwrap();
+                self.texels.insert(key, paint);
+                if key == (0, 0) {
+                    let channels: [f32; 4] = self.pages[22][4..].try_into().unwrap();
+                    self.pages[15][4..].copy_from_slice(&channels);
+                }
+            }
+        } else if page == 20 {
+            let v = &self.pages[20];
+            let key = (v[0] as i32, v[1] as i32);
+            if i < 2 {
+                let controls = self
+                    .cells
+                    .get(&key)
+                    .copied()
+                    .unwrap_or([0., 0., 1., 0., 0.]);
+                self.pages[20][2..].copy_from_slice(&controls);
+            } else {
+                let controls = v[2..].try_into().unwrap();
+                self.cells.insert(key, controls);
+            }
+        }
+        Ok(())
+    }
+
     fn validate(&self, page: usize) -> Result<(), &'static str> {
         match page {
             1 => {
@@ -177,13 +262,18 @@ impl Draft {
             12..=14 | 16 | 17 => {
                 self.effects()?;
             }
+            23 => {
+                for &value in &self.pages[23] {
+                    choice(value, 1)?;
+                }
+            }
             _ => {
                 self.mask()?;
             }
         }
         Ok(())
     }
-    pub(super) fn apply(&self, entity: &mut EntityCommands, seconds: f32) {
+    pub(crate) fn apply(&self, entity: &mut EntityCommands, seconds: f32) {
         if self.model == 46 && self.edited[21] {
             let mut values = self.geometry.clone();
             values[6] += seconds * self.pages[21][5];
@@ -217,9 +307,24 @@ impl Draft {
         }
         if self.edited[12..=14].contains(&true) || self.edited[16] || self.edited[17] {
             entity.insert(self.effects().unwrap());
+        } else if self.edited[23] {
+            let enabled = self.switches();
+            entity
+                .entry::<SdfEffects>()
+                .and_modify(move |mut fx| Self::filter_effects(&mut fx, enabled));
         }
         if self.edited[15] || self.edited[22] {
             entity.insert(self.mask().unwrap());
+        }
+        let flags = self.switches();
+        if !flags[7] {
+            entity.remove::<SdfLighting>();
+        }
+        if !flags[8] {
+            entity.remove::<SdfOcclusion>();
+        }
+        if !flags[9] {
+            entity.remove::<SdfMask>();
         }
     }
 }
@@ -249,13 +354,73 @@ fn badge(page: usize) -> Shape {
         18 => Shape::star(6, 12., 6.),
         19 => Shape::rectangle(20., 14.),
         20 => Shape::trapezoid(10., 22., 18.),
+        23 => Shape::arc(9., 3., -1., 5.),
         22 => Shape::rounded_box(18., 18., [5.; 4]),
         _ => Shape::triangle([[-8., -10.], [10., 0.], [-8., 10.]]),
     }
     .unwrap()
 }
 
+const SHORTCUTS: [KeyCode; 10] = [
+    KeyCode::ArrowLeft,
+    KeyCode::ArrowRight,
+    KeyCode::Home,
+    KeyCode::End,
+    KeyCode::Minus,
+    KeyCode::Equal,
+    KeyCode::PageDown,
+    KeyCode::PageUp,
+    KeyCode::KeyD,
+    KeyCode::KeyM,
+];
 pub(super) fn spawn(commands: &mut Commands, root: Entity) {
+    // Keep contextual actions in screen space above the panning surface.
+    let toolbar = commands
+        .spawn((
+            Panel,
+            ChildOf(root),
+            Visibility::Hidden,
+            ZIndex(20),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(8.),
+                top: px(6.),
+                width: percent(68.),
+                max_width: px(480.),
+                height: px(40.),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceEvenly,
+                ..default()
+            },
+        ))
+        .id();
+    for (index, key) in SHORTCUTS.into_iter().enumerate() {
+        use KeyCode::*;
+        let glyph = match key {
+            ArrowLeft => Shape::triangle([[6., -8.], [-6., 0.], [6., 8.]]),
+            ArrowRight => Shape::triangle([[-6., -8.], [6., 0.], [-6., 8.]]),
+            Home => Shape::circle(3.),
+            End => Shape::circle(9.),
+            Minus => Shape::rectangle(16., 3.),
+            Equal => Shape::cross(16., 3., 0.),
+            PageUp => Shape::triangle([[-8., 6.], [0., -6.], [8., 6.]]),
+            PageDown => Shape::triangle([[-8., -6.], [0., 6.], [8., -6.]]),
+            KeyD => Shape::ring(10., 3., 0., core::f32::consts::TAU),
+            _ => Shape::stairs(4, 4., 4.),
+        };
+        commands.spawn((
+            ChildOf(toolbar),
+            Handle(15 + index),
+            Node {
+                width: percent(10.),
+                height: px(40.),
+                ..default()
+            },
+            SdfShape(glyph.unwrap()),
+            paint(0x61ffdc),
+        ));
+    }
+
     let panel = commands
         .spawn((
             Panel,
@@ -330,13 +495,16 @@ pub(super) fn edit(
         ),
         Without<Panel>,
     >,
-    mut panel: Single<&mut Visibility, With<Panel>>,
+    mut panels: Query<&mut Visibility, With<Panel>>,
     mut indicators: Query<(&Indicator, &mut UiTransform), Without<Swatch>>,
     mut shapes: Query<(Entity, &Swatch, &mut Draft, &mut SdfShape, &mut UiTransform)>,
 ) {
     state.captured = false;
+    state.shortcut = None;
     if !page.expanded {
-        **panel = Visibility::Hidden;
+        for mut panel in &mut panels {
+            *panel = Visibility::Hidden;
+        }
         state.drag = None;
         return;
     }
@@ -381,6 +549,19 @@ pub(super) fn edit(
             begin = true;
         }
     }
+    state.shortcut = action
+        .and_then(|i| i.checked_sub(15))
+        .and_then(|i| SHORTCUTS.get(i))
+        .copied();
+    // Route touch and pointer controls locally without injecting app-wide keys.
+    let mut local;
+    let keys = if let Some(key) = state.shortcut {
+        local = (*keys).clone();
+        local.press(key);
+        &local
+    } else {
+        &*keys
+    };
     if keys.just_pressed(KeyCode::Tab) {
         state.selected = state.selected % catalogue::COUNT + 1;
         state.field = 0;
@@ -390,11 +571,13 @@ pub(super) fn edit(
         state.selected = 0;
         state.drag = None;
     }
-    **panel = if state.selected == 0 {
-        Visibility::Hidden
-    } else {
-        Visibility::Inherited
-    };
+    for mut panel in &mut panels {
+        *panel = if state.selected == 0 {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+    }
     for (entity, target, ..) in &tiles {
         commands
             .entity(entity)
@@ -413,7 +596,8 @@ pub(super) fn edit(
     let next = keys.just_pressed(KeyCode::BracketRight) || action == Some(11);
     let prev = keys.just_pressed(KeyCode::BracketLeft) || action == Some(10);
     if next || prev {
-        state.page = (state.page + if next { 1 } else { PAGES.len() - 1 }) % PAGES.len();
+        state.page =
+            (state.page + if next { 1 } else { Draft::PAGE_COUNT - 1 }) % Draft::PAGE_COUNT;
         state.field = 0;
         state.drag = None;
         state.rejected = false;
@@ -452,24 +636,24 @@ pub(super) fn edit(
     }
     let page = state.page;
     if page == 5 {
-        draft.select_stop(&keys);
+        draft.select_stop(keys);
     }
-    if matches!(page, 10 | 11 | 18)
-        && (keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::Minus))
+    if let Some(key) = [
+        KeyCode::Equal,
+        KeyCode::Minus,
+        KeyCode::PageUp,
+        KeyCode::PageDown,
+    ]
+    .into_iter()
+    .find(|k| keys.just_pressed(*k))
     {
-        if keys.just_pressed(KeyCode::Equal) {
-            let (lights, occlusion, _) = draft.lights(0.).unwrap();
-            if page == 11 {
-                draft.blockers.push(occlusion.blockers[0]);
-            } else {
-                draft.emitters.push(lights.lights[usize::from(page == 10)]);
-            }
-        } else if page == 11 {
-            draft.blockers.pop();
-        } else {
-            draft.emitters.pop();
+        draft.select_source(page, key);
+        if matches!(page, 7 | 8) && matches!(key, KeyCode::PageUp | KeyCode::PageDown) {
+            let count = if page == 7 { 6 } else { 24 };
+            let delta = if key == KeyCode::PageUp { 1 } else { count - 1 };
+            draft.order[page - 7] = (draft.order[page - 7] + delta) % count;
+            draft.edited[page] = true;
         }
-        draft.edited[page] = true;
     }
     if page == 0
         && matches!(draft.model, 33 | 48)
@@ -535,66 +719,12 @@ pub(super) fn edit(
                 }
                 Err(_) => state.rejected = true,
             }
-        } else if page == 4 && i == 8 {
-            state.rejected = choice(value, 1).is_err();
-            if !state.rejected {
-                draft.swap_coats();
-            }
         } else {
-            let previous = draft.edited[page];
-            draft.edited[page] = true;
-            draft.pages[page][i] = value;
-            state.rejected = draft.validate(page).is_err();
-            if state.rejected {
-                draft.pages[page][i] = current;
-                draft.edited[page] = previous;
-            } else if page == 15 && i >= 4 {
-                draft.texels.remove(&(0, 0));
-                if draft.pages[22][2..4] == [0., 0.] {
-                    let channels: [f32; 4] = draft.pages[15][4..].try_into().unwrap();
-                    draft.pages[22][4..].copy_from_slice(&channels);
-                }
-            } else if page == 22 {
-                let v = &draft.pages[22];
-                let key = (v[2] as usize, v[3] as usize);
-                if i == 2 || i == 3 {
-                    let fallback = if key == (0, 0) {
-                        color(&draft.pages[15][4..]).unwrap()
-                    } else {
-                        SdfFill::default()
-                    };
-                    let c = draft.texels.get(&key).copied().unwrap_or(fallback).color();
-                    draft.pages[22][4..].copy_from_slice(&[c.red, c.green, c.blue, c.alpha]);
-                } else if i >= 4 {
-                    let paint = color(&v[4..]).unwrap();
-                    draft.texels.insert(key, paint);
-                    if key == (0, 0) {
-                        let channels: [f32; 4] = draft.pages[22][4..].try_into().unwrap();
-                        draft.pages[15][4..].copy_from_slice(&channels);
-                    }
-                }
-            } else if page == 20 {
-                let v = &draft.pages[20];
-                let key = (v[0] as i32, v[1] as i32);
-                if i < 2 {
-                    let controls = draft
-                        .cells
-                        .get(&key)
-                        .copied()
-                        .unwrap_or([0., 0., 1., 0., 0.]);
-                    draft.pages[20][2..].copy_from_slice(&controls);
-                } else {
-                    let controls = v[2..].try_into().unwrap();
-                    draft.cells.insert(key, controls);
-                }
-            } else if page == 1 {
-                let v = &draft.pages[1];
-                transform.translation = Val2::px(v[0], v[1]);
-                transform.scale = Vec2::new(v[2], v[3]) * if id == 43 { 0.36 } else { 0.6 };
-                transform.rotation = Rot2::radians(v[4]);
-                commands
-                    .entity(entity)
-                    .insert(SdfAntialias(v[5].try_into().unwrap()));
+            state.rejected = draft.set(page, i, value).is_err();
+            if !state.rejected && page == 1 {
+                let (placement, aa) = draft.placement(if id == 43 { 0.36 } else { 0.6 });
+                *transform = placement;
+                commands.entity(entity).insert(aa);
             }
         }
     }
@@ -627,7 +757,14 @@ pub(super) fn edit(
         if handle.0 == 14 {
             commands.entity(button).insert(SdfShape(badge(page)));
         }
-        *visible = if handle.0 + i / 10 * 10 < count || handle.0 >= 10 {
+        let enabled = match handle.0 {
+            19 | 20 => {
+                matches!(page, 5 | 10 | 11 | 18) || (page == 0 && matches!(draft.model, 33 | 48))
+            }
+            21 | 22 => matches!(page, 5 | 7 | 8 | 10 | 11 | 18),
+            _ => true,
+        };
+        *visible = if enabled && (handle.0 + i / 10 * 10 < count || handle.0 >= 10) {
             Visibility::Inherited
         } else {
             Visibility::Hidden

@@ -178,6 +178,7 @@ pub(super) fn update(
     mut commands: Commands,
     page: Res<Page>,
     mut settings: Local<Settings>,
+    editor: Res<super::editor::Editor>,
     time: Res<Time>,
     mut sheet: Single<&mut Visibility, With<Sheet>>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -214,16 +215,17 @@ pub(super) fn update(
         });
     let active = |action, key| {
         keys.just_pressed(key)
-            || press.is_some_and(|p| {
-                controls.iter().any(|(c, n, t)| {
-                    *c == action && n.contains_point(*t, p * window.scale_factor())
+            || !editor.captured
+                && press.is_some_and(|p| {
+                    controls.iter().any(|(c, n, t)| {
+                        *c == action && n.contains_point(*t, p * window.scale_factor())
+                    })
                 })
-            })
     };
-    if keys.just_pressed(KeyCode::KeyD) {
+    if keys.just_pressed(KeyCode::KeyD) || editor.shortcut == Some(KeyCode::KeyD) {
         settings.inspection = (settings.inspection + 1) % 8;
     }
-    if keys.just_pressed(KeyCode::KeyM) {
+    if keys.just_pressed(KeyCode::KeyM) || editor.shortcut == Some(KeyCode::KeyM) {
         settings.modifier = (settings.modifier + 1) % 6;
     }
     if active(Control::Ramp, KeyCode::KeyG) {
