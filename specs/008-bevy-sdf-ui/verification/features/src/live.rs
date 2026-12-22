@@ -23,13 +23,11 @@ struct Scene {
     layer: Entity,
     front: Entity,
 }
+mod support;
 fn main() -> AppExit {
-    App::new()
-        .add_plugins(DefaultPlugins)
-        .insert_resource(ClearColor(Color::BLACK))
-        .add_systems(Startup, setup)
-        .add_systems(Update, capture)
-        .run()
+    let mut app = support::app();
+    app.add_systems(Startup, setup).add_systems(Update, capture);
+    support::run(app)
 }
 fn node(x: i32, y: i32, w: i32, h: i32) -> Node {
     Node {
@@ -118,7 +116,7 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
 }
 fn capture(mut commands: Commands, mut scene: ResMut<Scene>) {
     scene.frame += 1;
-    if scene.frame == if scene.stage == 0 { 45 } else { 6 } {
+    if scene.frame == 6 {
         commands
             .spawn(Screenshot::image(scene.image.clone()))
             .observe(check);

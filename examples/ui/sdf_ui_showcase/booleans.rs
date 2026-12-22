@@ -3,10 +3,13 @@ use super::{centered, outline, paint, Tile};
 use bevy::{
     prelude::*,
     sdf::{
-        composition::{Boolean, Join, Profile},
+        composition::{Boolean, Decoration, Join, Profile, Treatment},
         Shape,
     },
-    sdf_ui::{HardPaint, SdfComposition, SdfFill, SdfShape},
+    sdf_ui::{
+        ApproximateInterior, HardPaint, SdfComposition, SdfDecoration, SdfFill, SdfInspection,
+        SdfShape,
+    },
 };
 
 #[derive(Resource, Default)]
@@ -20,6 +23,10 @@ pub(crate) struct Page {
     manual: Option<f32>,
     paused: bool,
     clock: f32,
+    treatment: usize,
+    detail: [i32; 3],
+    inspect: usize,
+    approximate: bool,
 }
 #[derive(Component)]
 pub(super) struct Board;
@@ -316,6 +323,27 @@ pub(super) fn update(
     if activated(Action::Profile, KeyCode::KeyP) {
         page.profile = (page.profile + 1) % 9;
     }
+    if keys.just_pressed(KeyCode::KeyT) {
+        page.treatment = (page.treatment + 1) % 10;
+    }
+    if keys.just_pressed(KeyCode::KeyI) {
+        page.approximate = !page.approximate;
+    }
+    if keys.just_pressed(KeyCode::KeyD) {
+        page.inspect = (page.inspect + 1) % 6;
+    }
+    for (i, (more, less)) in [
+        (KeyCode::Equal, KeyCode::Minus),
+        (KeyCode::BracketRight, KeyCode::BracketLeft),
+        (KeyCode::Period, KeyCode::Comma),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let change = i32::from(keys.just_pressed(more)) - i32::from(keys.just_pressed(less));
+        let min = [-7, -2, -2][i];
+        page.detail[i] = page.detail[i].saturating_add(change).max(min);
+    }
     if activated(Action::Paint, KeyCode::KeyC) {
         page.shared = !page.shared;
     }
@@ -341,6 +369,10 @@ pub(super) fn update(
     }
     if keys.just_pressed(KeyCode::KeyR) {
         page.manual = None;
+        page.detail = [0; 3];
+        page.treatment = 0;
+        page.approximate = false;
+        page.inspect = 0;
     }
     if activated(Action::Pause, KeyCode::Space) {
         page.paused = !page.paused;
@@ -359,6 +391,31 @@ pub(super) fn update(
     for (id, pair, mut composition) in &mut pairs {
         composition.0 = join(pair.0, &page);
         let mut group = commands.entity(id);
+        use SdfInspection::*;
+        group.insert([Paint, Distance, Direction, Magnitude, Maximum, Bands][page.inspect]);
+        if page.approximate {
+            group.insert(ApproximateInterior);
+        } else {
+            group.remove::<ApproximateInterior>();
+        }
+        if page.treatment != 0 && pair.0 < 3 {
+            use Treatment::*;
+            let kind = [
+                Round, Chamfer, Columns, Stairs, Soft, Pipe, Engrave, Groove, Tongue,
+            ][page.treatment - 1];
+            let [radius, depth, count] = page.detail;
+            group.insert(SdfDecoration(
+                Decoration::new(
+                    kind,
+                    8. + radius as f32,
+                    3. + depth as f32,
+                    (4_i32.saturating_add(count)) as u32,
+                )
+                .unwrap(),
+            ));
+        } else {
+            group.remove::<SdfDecoration>();
+        }
         if page.shared {
             group.insert(paint(0x46c9ae));
         } else {

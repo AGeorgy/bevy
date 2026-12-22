@@ -6,7 +6,7 @@ use core::f32::consts::TAU;
 #[derive(Component)]
 pub(super) struct Sheet;
 #[derive(Component)]
-pub(super) struct Swatch(usize);
+pub(crate) struct Swatch(pub usize);
 #[derive(Component, Clone, Copy, PartialEq)]
 pub(super) enum Control {
     Ramp,
@@ -23,6 +23,7 @@ pub(super) struct Settings {
     effects: bool,
     paused: bool,
     phase: f32,
+    elapsed: f32,
 }
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Node {
     Node {
@@ -82,12 +83,14 @@ pub(super) fn spawn(commands: &mut Commands, root: Entity, canvas: Entity) {
             ))
             .id();
         if i < catalogue::COUNT {
+            commands.entity(tile).insert(super::editor::Target(i + 1));
             let shape = catalogue::example(i + 1).unwrap();
             let open = shape.is_open();
             let scale = if i == 42 { 0.36 } else { 0.60 };
             let mut item = commands.spawn((
                 ChildOf(tile),
                 Swatch(i + 1),
+                super::editor::Draft::new(i + 1),
                 centered(120., 120.),
                 UiTransform::from_scale(Vec2::splat(scale)),
                 SdfShape(shape),
@@ -185,6 +188,7 @@ pub(super) fn update(
     shapes: Query<(
         Entity,
         &Swatch,
+        &super::editor::Draft,
         &SdfShape,
         &UiGlobalTransform,
         &ComputedNode,
@@ -235,14 +239,15 @@ pub(super) fn update(
         settings.paused = !settings.paused;
     }
     if !settings.paused {
-        settings.phase = (settings.phase + time.delta_secs()) % TAU;
+        settings.elapsed += time.delta_secs();
+        settings.phase = settings.elapsed % TAU;
     }
     let cursor = touches
         .iter()
         .next()
         .map(|t| t.position())
         .or_else(|| window.cursor_position());
-    for (id, swatch, shape, transform, node) in &shapes {
+    for (id, swatch, draft, shape, transform, node) in &shapes {
         let mut item = commands.entity(id);
         use bevy::sdf::modifiers::{Modifier, Repetition};
         use SdfInspection::*;
@@ -251,7 +256,7 @@ pub(super) fn update(
         ][settings.inspection];
         item.insert(mode);
         item.remove::<SdfProbe>();
-        if mode == Probe
+        if matches!(mode, Probe | Maximum)
             && let Some(pos) = cursor
             && let Some(point) = bevy::sdf_ui_render::local_sample(
                 pos * window.scale_factor(),
@@ -396,5 +401,6 @@ pub(super) fn update(
         } else {
             item.remove::<SdfEffects>();
         }
+        draft.apply(&mut item, settings.elapsed);
     }
 }

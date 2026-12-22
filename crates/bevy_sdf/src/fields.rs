@@ -132,11 +132,29 @@ impl Trace {
             }
         }
     }
+    /// Closest target-frame point and unsigned Chebyshev distance.
+    /// The first candidate wins a tie along a flat edge.
+    pub fn maximum_projection(traces: &[Self], p: Vec2) -> Option<crate::boundary::Projection> {
+        if !p.is_finite() {
+            return None;
+        }
+        let mut best = crate::boundary::Projection {
+            point: p,
+            distance: f32::INFINITY,
+        };
+        for trace in traces {
+            trace.candidates(Some(p), |q| {
+                let distance = (p - q).abs().max_element();
+                if q.is_finite() && distance < best.distance {
+                    best = crate::boundary::Projection { point: q, distance };
+                }
+            });
+        }
+        best.distance.is_finite().then_some(best)
+    }
     /// Unsigned Chebyshev distance to this contour.
     pub fn maximum_distance(self, p: Vec2) -> f32 {
-        let mut d = f32::INFINITY;
-        self.candidates(Some(p), |q| d = d.min((p - q).abs().max_element()));
-        d
+        Self::maximum_projection(&[self], p).map_or(f32::INFINITY, |hit| hit.distance)
     }
 }
 fn arc(center: Vec2, radius: f32, start: f32, sweep: f32) -> Span {

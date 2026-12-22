@@ -16,13 +16,11 @@ struct Scene {
     image: Handle<Image>,
     shapes: Vec<Shape>,
 }
+mod support;
 fn main() -> AppExit {
-    App::new()
-        .add_plugins(DefaultPlugins)
-        .insert_resource(ClearColor(Color::BLACK))
-        .add_systems(Startup, setup)
-        .add_systems(Update, capture)
-        .run()
+    let mut app = support::app();
+    app.add_systems(Startup, setup).add_systems(Update, capture);
+    support::run(app)
 }
 fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let mut image = Image::new_target_texture(256, 320, TextureFormat::Rgba8UnormSrgb, None);
@@ -87,7 +85,7 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
 }
 fn capture(mut commands: Commands, scene: Res<Scene>, mut frame: Local<u32>) {
     *frame += 1;
-    if *frame == 60 {
+    if *frame == 6 {
         commands
             .spawn(Screenshot::image(scene.image.clone()))
             .observe(check);

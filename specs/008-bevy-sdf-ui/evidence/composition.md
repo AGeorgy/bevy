@@ -43,4 +43,4 @@ done
 
 ## Limits
 
-Exact analytic span projection currently covers similarity-transformed disks and full circular bands, transformed sharp boxes and polygon edges. General curves, ellipses under anisotropic transforms and rounded corner compounds still use composed fields. They need the implicit-boundary work in T064. Side classification uses finite precision. Very small intervals and ill-conditioned transforms still need independent investigation. The sampled layer checks do not prove frame-by-frame motion on every device. No timings were collected.
+Exact analytic span projection currently covers similarity-transformed disks and full circular bands, transformed sharp boxes and polygon edges. Hard compounds outside the span representation now use [bounded stroke refinement](visual-audit.md#implicit-strokes). Precision remains conditional on a supported continuous expression and a resolved search. Side classification uses finite precision. Very small intervals and ill-conditioned transforms still need independent investigation. The sampled layer checks do not prove frame-by-frame motion on every device. No timings were collected.

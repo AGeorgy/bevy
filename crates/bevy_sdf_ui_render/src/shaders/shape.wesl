@@ -1,8 +1,8 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import package::shaders::paint::{coverage, coats};
 
-import package::shaders::boundary::span_distance;
-import package::shaders::composition::{Sample,sample_field,combine_decorated};
+import package::shaders::boundary::{span_distance,interval_bounds};
+import package::shaders::composition::{Sample,sample_field,combine_decorated,combine_gradient};
 
 import package::shaders::boxes::{corner_distance,disk_hull};
 import package::shaders::radial::radial_field;
@@ -12,8 +12,8 @@ import package::shaders::gradients::{styles,ramp};
 import package::shaders::lights::illuminated;
 import package::shaders::effects::{softness,finish_surface,decorate,mask_at};
 
-import package::shaders::modifiers::{domain,distance_edits};
-import package::shaders::fields::inspect_field;
+import package::shaders::modifiers::{domain,distance_edits,pullback};
+import package::shaders::fields::{inspect_field,unit,nearer,trace_gradient,cross_gradient,ellipse_gradient,parabola_gradient};
 const STACK_DEPTH: u32 = constants::SDF_DEPTH;
 
 struct Record {
@@ -183,16 +183,20 @@ fn cubic_value(c: vec4<f32>, t: f32) -> f32 {
     return ((c.x*t + c.y)*t + c.z)*t + c.w;
 }
 
-fn bezier_distance(p: vec2<f32>, a: vec2<f32>, control: vec2<f32>, b: vec2<f32>) -> f32 {
+fn bezier_nearest(p: vec2<f32>, a: vec2<f32>, control: vec2<f32>, b: vec2<f32>) -> vec4<f32> {
     let u = a - 2.0*control + b;
     let v = control-a;
     let w = a-p;
     let c = vec4(dot(u,u),3.0*dot(u,v),dot(u,w)+2.0*dot(v,v),dot(v,w));
-    if c.x == 0.0 {return segment_distance(p,a,b);}
+    if c.x == 0.0 {
+        let axis=b-a;
+        let delta=p-a-axis*clamp(dot(p-a,axis)/max(1e-30,dot(axis,axis)),0.0,1.0);
+        return vec4(length(delta),unit(delta),0.0);
+    }
     let root = sqrt(max(c.y*c.y - 3.0*c.x*c.z,0.0));
     let stops = clamp(vec3((-c.y-root)/(3.0*c.x),(-c.y+root)/(3.0*c.x),1.0),vec3(0.0),vec3(1.0));
     var from_t = 0.0;
-    var d = min(length(w),length(p-b));
+    var d=nearer(vec4(length(w),unit(-w),0.0),p-b,vec2(0.0));
     for (var i=0u; i<3u; i++) {
         let to_t = stops[i];
         if to_t>from_t && cubic_value(c,from_t)<=0.0 && cubic_value(c,to_t)>=0.0 {
@@ -202,11 +206,15 @@ fn bezier_distance(p: vec2<f32>, a: vec2<f32>, control: vec2<f32>, b: vec2<f32>)
                 let t = (lo+hi)*0.5;
                 if cubic_value(c,t)<0.0 {lo=t;} else {hi=t;}
             }
-            d = min(d,length(w+hi*(2.0*v+hi*u)));
+            d=nearer(d,-w-hi*(2.0*v+hi*u),vec2(0.0));
         }
         from_t = to_t;
     }
     return d;
+}
+
+fn bezier_distance(p:vec2<f32>,a:vec2<f32>,control:vec2<f32>,b:vec2<f32>)->f32{
+    return bezier_nearest(p,a,control,b).x;
 }
 
 fn primitive_distance(leaf: Record, p: vec2<f32>, start: u32) -> f32 {
@@ -281,6 +289,57 @@ fn field(leaf:Record,p:vec2<f32>,start:u32)->f32{
     return distance_edits(d,leaf.edits.xy)-displacement.z;
 }
 
+fn local_gradient(leaf:Record,p:vec2<f32>,d:f32,start:u32)->vec2<f32>{
+    let b=leaf.bounds;
+    switch leaf.info.x{
+        case 0u:{return unit(p);}
+        case 2u:{return ellipse_gradient(p,b.xy);}
+        case 7u:{
+            let axis=b.zw-b.xy;
+            return unit(p-b.xy-axis*clamp(dot(p-b.xy,axis)/max(1e-30,dot(axis,axis)),0.0,1.0));
+        }
+        case 9u:{
+            let hit=bezier_nearest(p,b.xy,leaf.params.xy,b.zw);
+            return select(hit.yz,vec2(0.0),hit.w!=0.0);
+        }
+        case 23u:{return cross_gradient(p,b.xy);}
+        case 25u:{return parabola_gradient(p,b.x);}
+        default:{
+            let n=trace_gradient(leaf.inspect.y,p,d);
+            if d!=0.0 {return n;}
+            // Orient the tangent normal at a regular zero for either winding.
+            let step=n*max(1.0,length(p))*0.00001;
+            let a=primitive_distance(leaf,p+step,start);
+            let z=primitive_distance(leaf,p-step,start);
+            return select(vec2(0.0),n*sign(a),a*z<0.0);
+        }
+    }
+}
+
+fn analytic(leaf:Record,p:vec2<f32>,start:u32)->vec2<f32>{
+    if leaf.edits.w!=0u && any(styles[leaf.edits.w+1u].xyz!=vec3(0.0)){return vec2(0.0);}
+    let q=domain(p,leaf.edits.xy);
+    var d=1e30;
+    var n=vec2(0.0);
+    if leaf.inspect.w==0u {
+        d=primitive_distance(leaf,q,start);
+        n=local_gradient(leaf,q,d,start);
+    }else{
+        for(var i=0u;i<leaf.inspect.w;i++){
+            let base=leaf.inspect.z+i*2u;
+            let x=styles[base];
+            let y=styles[base+1u];
+            let u=vec2(dot(x.xyz,vec3(q,1.0)),dot(y.xyz,vec3(q,1.0)));
+            let value=primitive_distance(leaf,u,start);
+            let g=local_gradient(leaf,u,value,start);
+            let candidate=x.w*(x.xy*g.x+y.xy*g.y);
+            if x.w*value<d {d=x.w*value;n=candidate;}
+            else if x.w*value==d && any(n!=candidate) {n=vec2(0.0);}
+        }
+    }
+    return pullback(p,leaf.edits.xy,d,n);
+}
+
 // Re-evaluate the ordered expression for an offset sample. Only the finished
 // shape is filtered. Sampling the framebuffer here would also blur its backdrop.
 fn compound_sample(start:u32,finish:u32,pixel:vec2<f32>,normal:vec2<f32>)->Sample{
@@ -321,6 +380,74 @@ fn compound_sample(start:u32,finish:u32,pixel:vec2<f32>,normal:vec2<f32>)->Sampl
     return operands[0];
 }
 
+// Nearest exposed zero of a continuous hard expression in the stroke band.
+// A strict sign change witnesses a crossing, a tangent zero alone does not.
+// Return the raw field and an unresolved flag on exhaustion.
+@if(SDF_IMPLICIT)
+fn refine_band(start:u32,finish:u32,p:vec2<f32>,d:f32,radius:f32)->vec2<f32>{
+    var variation=1.0;
+    var cursor=start;
+    while cursor<finish {
+        let item=scene[cursor];
+        let k=item.info.x;
+        if k<10u || k>14u {
+            // Frobenius norm bounds the inverse transform's spectral norm.
+            let norm=sqrt(dot(item.x.xy,item.x.xy)+dot(item.y.xy,item.y.xy));
+            var reach=length(local_point(item,p))+1.414214*radius*norm;
+            var bound=norm*item.x.w;
+            for(var i=item.edits.y;i>0u;i--){
+                let j=item.edits.x+2u*(i-1u);
+                let op=u32(styles[j].x);
+                let v=styles[j+1u];
+                if op==4u {bound*=1.0+abs(v.x)*6.283186/v.y;reach+=abs(v.x);}
+                if op==5u || op==6u {bound*=1.0+abs(v.x)*reach;}
+            }
+            variation=max(variation,bound);
+        }
+        cursor+=1u+item.info.w+item.info.y;
+    }
+    if abs(d)>variation*(radius+0.0001){return vec2(d,0.0);}
+    var cells:array<vec3<f32>,52>;
+    cells[0]=vec3(0.0,0.0,radius);
+    var count=1u;
+    var best=radius;
+    var uncertain=radius;
+    let tolerance=0.015625;
+    let side=select(1.0,-1.0,d<=0.0);
+    for(var step=0u;step<2048u && count>0u;step++){
+        count-=1u;
+        let cell=cells[count];
+        let bounds=interval_bounds(cell,variation);
+        if bounds.x>=best-tolerance {continue;}
+        let value=compound_sample(start,finish,p+cell.xy,vec2(0.0)).d;
+        if abs(value)>bounds.y {continue;}
+        if value*side<0.0 && length(cell.xy)<best {
+            var a=vec2(0.0);
+            var b=cell.xy;
+            for(var j=0u;j<24u && length(b-a)>tolerance*0.25;j++){
+                let mid=0.5*(a+b);
+                if compound_sample(start,finish,p+mid,vec2(0.0)).d*side<0.0 {b=mid;}
+                else {a=mid;}
+            }
+            best=length(b);
+        }
+        if bounds.x>=best-tolerance {continue;}
+        let h=0.5*cell.z;
+        if h<tolerance/16.0 || count+4u>52u {
+            uncertain=min(uncertain,bounds.x);
+            continue;
+        }
+        let dir=select(vec2(-h),vec2(h),cell.xy>=vec2(0.0));
+        cells[count]=vec3(cell.xy+dir,h);
+        cells[count+1u]=vec3(cell.xy+vec2(dir.x,-dir.y),h);
+        cells[count+2u]=vec3(cell.xy+vec2(-dir.x,dir.y),h);
+        cells[count+3u]=vec3(cell.xy-dir,h);
+        count+=4u;
+    }
+    if count!=0u || uncertain<best-tolerance {return vec2(d,1.0);}
+    return vec2(side*best,0.0);
+}
+
 fn screen_vector(item:Record,v:vec2<f32>)->vec2<f32>{
     let det=item.x.x*item.y.y-item.x.y*item.y.x;
     return vec2(item.y.y*v.x-item.x.y*v.y,item.x.x*v.y-item.y.x*v.x)/det;
@@ -355,6 +482,7 @@ fn filter_surface(leaf:Record,first:u32,start:u32,pixel:vec2<f32>,normal:vec2<f3
         // does not clamp its values to the nearest visible pixel.
         let p=local_point(leaf,at);
         var fill=leaf.color;
+        var unresolved=leaf.filter_info.y==2u;
         var stroke=leaf.stroke;
         var d=0.0;
         var local_d=0.0;
@@ -369,6 +497,11 @@ fn filter_surface(leaf:Record,first:u32,start:u32,pixel:vec2<f32>,normal:vec2<f3
                     nearest=min(nearest,span_distance(at,edge.bounds,edge.params.x));
                 }
                 d=select(nearest,-nearest,d<=0.0);
+            }
+            @if(SDF_IMPLICIT)
+            if leaf.filter_info.y==1u && (d>=0.0 || leaf.filter_info.z==0u) {
+                let radius=max(abs(leaf.edges.x),abs(leaf.edges.y))+leaf.edges.z+1.0;
+                d=refine_band(start,first-1u,at,d,radius).x;
             }
             local_d=d/leaf.x.w;
             if leaf.params.x==0.0 {
@@ -401,6 +534,7 @@ fn filter_surface(leaf:Record,first:u32,start:u32,pixel:vec2<f32>,normal:vec2<f3
 fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var result = vec4(0.0);
     var stack: array<Sample,STACK_DEPTH>;
+    var derivatives:array<vec2<f32>,STACK_DEPTH>;
     var depth = 0u;
     var layers: array<vec4<f32>,STACK_DEPTH>;
     var layer_depth=0u;
@@ -427,6 +561,7 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             continue;
         }
         if kind==10u {
+            derivatives[depth]=vec2(0.0);
             stack[depth]=Sample(0.0,vec4(0.0),true);
             depth+=1u;
             index+=1u;
@@ -434,12 +569,14 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         }
         if kind==11u {
             depth-=1u;
+            derivatives[depth-1u]=select(combine_gradient(stack[depth-1u],stack[depth],derivatives[depth-1u],derivatives[depth],leaf.params),vec2(0.0),leaf.bounds.x!=0.0);
             stack[depth-1u]=combine_decorated(stack[depth-1u],stack[depth],leaf.params,leaf.bounds);
             index+=1u;
             continue;
         }
         var d=0.0;
         var fill=leaf.color;
+        var unresolved=leaf.filter_info.y==2u;
         var empty=false;
         if kind==12u {
             let finished=stack[depth-1u];
@@ -462,8 +599,17 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         } else {
             d=field(leaf,p,index+1u);
         }
-        let normal=vec2(dpdx(d),dpdy(d));
-        let slope=max(length(normal),0.000001);
+        // Screen footprint remains in physical pixels. Direction ramps and
+        // inspection use the same local derivative, even at subpixel scales.
+        let footprint=vec2(dpdx(d),dpdy(d));
+        let slope=max(length(footprint),0.000001);
+        var normal=footprint;
+        if kind==12u {
+            normal=derivatives[depth-select(0u,1u,leaf.info.z==2u)];
+        }else if leaf.info.z==2u || leaf.inspect.x==3u || leaf.inspect.x==4u ||
+            (leaf.inspect.x==0u && leaf.inspect.y!=0u) {
+            normal=analytic(leaf,p,first);
+        }
         let local_d=select(d,d/leaf.x.w,kind==12u);
         let open=(kind>=7u && kind<10u && leaf.edges.w==0.0) || (kind==34u && leaf.edges.w==0.0) || kind==25u || kind==29u || kind==31u;
         if leaf.style.x!=0u && !open {fill=ramp(leaf.style.x,p,local_d,normal);}
@@ -483,6 +629,7 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             var operand=sample_field(d*leaf.x.w,fill);
             operand.empty=!visible;
             operand.color*=leaf.y.w;
+            derivatives[depth]=leaf.x.w*(leaf.x.xy*normal.x+leaf.y.xy*normal.y);
             stack[depth]=operand;
             depth+=1u;
             index+=1u+leaf.info.w;
@@ -493,6 +640,14 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             if leaf.inspect.w==0u && leaf.edits.y==0u && leaf.edits.w==0u && (kind<=2u || kind==4u || (kind>=7u && kind<10u && leaf.edges.w==0.0)) {distance = screen_distance(leaf, p, d, index+1u);}
             else {distance = d/slope;}
             spread = leaf.edges.z;
+        }
+        @if(SDF_IMPLICIT)
+        if leaf.filter_info.y==1u && !empty && (d>=0.0 || leaf.filter_info.z==0u) {
+            let radius=max(abs(leaf.edges.x),abs(leaf.edges.y))+leaf.edges.z+1.0;
+            let refined=refine_band(group_start,index,in.position.xy,d,radius);
+            distance=refined.x;
+            unresolved=refined.y!=0.0;
+            if !unresolved {spread=leaf.edges.z;}
         }
         index += 1u + leaf.info.w;
         for (var j = 0u; j < leaf.info.y; j += 1u) {
@@ -553,17 +708,8 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 paint=vec4(paint.rgb*tint.rgb,paint.a)*tint.a;
             }
             if leaf.inspect.x!=0u && all(abs(p)<=styles[leaf.inspect.y].xy) {
-                var gradient=normal;
-                if (leaf.inspect.x==3u || leaf.inspect.x==4u) && kind!=12u {
-                    let h=0.001;
-                    let dx=vec2(h,0.0);
-                    let dy=vec2(0.0,h);
-                    let pos=vec2(field(leaf,p+dx,first),field(leaf,p+dy,first));
-                    let neg=vec2(field(leaf,p-dx,first),field(leaf,p-dy,first));
-                    gradient=(pos-neg)/(2.0*h);
-                    if any(abs(pos+neg-2.0*d)>vec2(0.1*h)){gradient=vec2(0.0);}
-                }
-                paint=inspect_field(leaf.inspect.x,leaf.inspect.y,in.position.xy,local_d,gradient,paint);
+                paint=inspect_field(leaf.inspect.x,leaf.inspect.y,in.position.xy,local_d,normal,paint);
+                if unresolved && leaf.inspect.x==7u {paint=vec4(1.0,0.7,0.0,1.0);}
             }
             paint*=leaf.y.w;
             result = paint + result * (1.0 - paint.a);

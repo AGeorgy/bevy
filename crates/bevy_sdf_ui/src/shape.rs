@@ -28,7 +28,7 @@ pub enum SdfInspection {
     Maximum,
     /// Normal direction. Magenta indicates an undefined direction.
     Direction,
-    /// Screen derivative magnitude.
+    /// Local derivative magnitude, or target-frame magnitude for compounds.
     Magnitude,
     /// Ten-unit contour intervals.
     Bands,

@@ -128,3 +128,90 @@ fn audit_04b_displaced_shell_keeps_its_hole() {
         assert!(field.modified_distance([0., y + 4.], &edits).unwrap() < -0.7);
     }
 }
+
+#[path = "support/oracle.rs"]
+mod oracle;
+
+#[test]
+fn audit_07_profile_cutoffs_and_08_physical_edge() {
+    use bevy_sdf::composition::{Join, Profile};
+    for (profile, width, at_nine) in [
+        (Profile::Quadratic, 8., 0.),
+        (Profile::Cubic, 12., -0.03125),
+    ] {
+        let join = Join {
+            profile,
+            strength: 2_f32.try_into().unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(join.evaluate(0., 0.).distance, -2.);
+        assert!((join.evaluate(0., 9.).distance - at_nine).abs() < 1e-6);
+        assert!(join.evaluate(0., width - 0.125).distance < 0.);
+        assert_eq!(join.evaluate(0., width).distance, 0.);
+        assert_eq!(join.evaluate(0., width + 0.125).distance, 0.);
+    }
+    for scale in [0.5, 1., 2.] {
+        for (x, want) in [(-0.5, 0.75), (0., 0.5), (0.5, 0.25)] {
+            assert_eq!(
+                oracle::reference("audit-08", x / scale, 0., scale, 0.)[0],
+                want
+            );
+        }
+    }
+}
+
+#[test]
+fn audit_09_weak_lights_10_lens_and_11_self_crossing() {
+    use bevy_sdf_ui::SdfLight;
+    let light = SdfLight::ambient(SdfFill::default(), 0.2 / 255.).unwrap();
+    let summed = (0..5).map(|_| light.radiance()[0]).sum::<f32>();
+    assert!((f64::from(summed) - oracle::reference("audit-09", 0., 0., 1., 0.)[0]).abs() < 1e-8);
+    let lens = |t| oracle::reference("audit-10", 11., 0., 1., t)[0];
+    assert_eq!(lens(0.), 0.);
+    assert_eq!(lens(core::f64::consts::FRAC_PI_2), 0.375);
+    let single = oracle::reference("audit-11", 0., 0., 1., 0.)[0];
+    assert_eq!(single, 0.5);
+    assert_eq!(single + single * (1. - single), 0.75);
+}
+
+#[test]
+fn audit_12_chamfer_and_13_remote_blocker() {
+    use bevy_sdf::composition::{Boolean, Decoration, Treatment};
+    let chamfer = Decoration::new(Treatment::Chamfer, 4., 0., 1).unwrap();
+    for x in -12..12 {
+        for y in -12..12 {
+            let u = f64::from(x) + 0.25;
+            let v = f64::from(y) + 0.25;
+            let b = u * 3_f64.sqrt() * 0.5 + v * 0.5;
+            let d = chamfer.distance(Boolean::Union, u as f32, b as f32);
+            assert_eq!(d <= 0., oracle::reference("audit-12", u, v, 1., 0.)[0] > 0.);
+        }
+    }
+    let shadow = |t| oracle::reference("audit-13", -12., 0., 1., t)[0];
+    assert_eq!(shadow(0.), 0.);
+    assert_eq!(shadow(core::f64::consts::FRAC_PI_2), 32. / 56.);
+}
+#[test]
+fn audit_14_clipped_dashes_and_15_quadratic_tie() {
+    use bevy_sdf::Shape;
+    for tick in 0..=40 {
+        let time = f64::from(tick) / 40.;
+        let shape = Shape::dashed([0., 0.], [6., 0.], 7., 3., (time * 10.) as f32, 1.).unwrap();
+        for sample in -8..=32 {
+            let x = f64::from(sample) * 0.25 + 0.125;
+            let actual = shape.distance([x as f32, 0.]).is_some_and(|d| d <= 0.);
+            assert_eq!(
+                actual,
+                oracle::reference("audit-14", x, 0., 1., time)[0] > 0.,
+                "phase {tick}, x {x}"
+            );
+        }
+    }
+    let q = Shape::quadratic([-1., 0.], [0., 2.], [1., 0.], 0.).unwrap();
+    for p in [[0., 0.], [0., 1.]] {
+        assert!(q.gradient(p).is_none());
+    }
+    let a = q.gradient([-0.01, 0.]).unwrap();
+    let b = q.gradient([0.01, 0.]).unwrap();
+    assert!((a[0] + b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5);
+}

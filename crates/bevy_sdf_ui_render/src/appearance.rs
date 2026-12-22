@@ -207,7 +207,14 @@ pub(crate) fn diagnostics(
             ]);
         }
     }
-    if leaf.inspection == SdfInspection::Paint {
+    let direction_paint = leaf.inspection == SdfInspection::Paint
+        && leaf.gradients.as_ref().is_some_and(|g| {
+            [&g.fill, &g.stroke]
+                .into_iter()
+                .flatten()
+                .any(|r| matches!(r.ramp(), Ramp::Direction))
+        });
+    if leaf.inspection == SdfInspection::Paint && !leaf.operand && !direction_paint {
         return result;
     }
     result.x = leaf.inspection as u32;
@@ -228,6 +235,17 @@ pub(crate) fn diagnostics(
         } else {
             shape.and_then(|s| s.traces(t)).unwrap_or_default()
         };
+    }
+    if leaf.operand
+        || direction_paint
+        || matches!(
+            leaf.inspection,
+            SdfInspection::Direction | SdfInspection::Magnitude
+        )
+    {
+        traces = shape
+            .and_then(|s| s.traces(Affine2::IDENTITY))
+            .unwrap_or_default();
     }
     let bounds = shape
         .and_then(|s| {
@@ -273,6 +291,16 @@ pub(crate) fn diagnostics(
     let mut point = Vec4::ZERO;
     let mut closest = Vec4::ZERO;
     if let Some(probe) = leaf.probe
+        && leaf.inspection == SdfInspection::Maximum
+    {
+        let p = t.transform_point2(probe.position());
+        point = p.extend(1.).extend(0.);
+        if let Some(hit) = Trace::maximum_projection(&traces, p) {
+            closest = hit.point.extend(1.).extend(hit.distance);
+        } else {
+            closest.z = -1.;
+        }
+    } else if let Some(probe) = leaf.probe
         && let Some(s) = shape
     {
         let q = probe.position();

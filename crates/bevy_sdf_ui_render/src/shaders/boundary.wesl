@@ -14,3 +14,10 @@ fn span_distance(p: vec2<f32>, data: vec4<f32>, sweep: f32) -> f32 {
     let b=data.z*vec2(cos(data.w+sweep),sin(data.w+sweep));
     return min(length(q-a),length(q-b));
 }
+
+// A square can contain a closed contour even if all four corners agree.
+// x is the minimum distance to the square, y bounds field variation.
+fn interval_bounds(cell:vec3<f32>, variation:f32)->vec2<f32>{
+    return vec2(length(max(abs(cell.xy)-cell.z,vec2(0.0))),
+        variation*(1.414214*cell.z+0.0001));
+}

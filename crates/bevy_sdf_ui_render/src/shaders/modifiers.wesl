@@ -62,3 +62,56 @@ fn distance_edits(value:f32,edits:vec2<u32>)->f32{
     }
     return d;
 }
+
+// Pull the local derivative back through each inverse coordinate transform.
+fn pullback(point:vec2<f32>,edits:vec2<u32>,value:f32,gradient:vec2<f32>)->vec2<f32>{
+    var n=gradient;
+    var d=value;
+    for(var i=0u;i<edits.y;i++){
+        let at=edits.x+2u*i;
+        let v=styles[at+1u];
+        let q=domain(point,vec2(at+2u,edits.y-i-1u));
+        switch u32(styles[at].x){
+            case 1u:{n*=sign(d);}
+            case 2u:{
+                let t=fract((d-v.z)/v.x+0.5)-0.5;
+                n*=select(sign(t),0.0,t== -0.5);
+            }
+            case 3u:{
+                let axis=vec2(-sin(v.x),cos(v.x));
+                if dot(q,axis)<0.0 {n-=2.0*dot(n,axis)*axis;}
+                else if dot(q,axis)==0.0 && dot(n,axis)!=0.0 {return vec2(0.0);}
+            }
+            case 4u:{let f=6.28318530718/v.y;n.x-=n.y*v.x*f*cos(f*q.x+v.z);}
+            case 5u,6u:{
+                let radial=u32(styles[at].x)==5u;
+                let axis=select(vec2(1.0,0.0),q/max(length(q),1e-20),radial);
+                n=rotate_point(n,v.x*select(q.x,length(q),radial));
+                n-=v.x*axis*dot(n,vec2(-q.y,q.x));
+            }
+            case 7u,11u:{
+                let pos=(q-v.zw)/v.xy+0.5;
+                if any(fract(pos)==vec2(0.0)){return vec2(0.0);}
+                if u32(styles[at].x)==11u {n*=select(vec2(1.0),vec2(-1.0),abs(floor(pos)%vec2(2.0))>vec2(0.0));}
+            }
+            case 9u:{
+                let pos=(q.x-v.y)/v.x+0.5;
+                if fract(pos)==0.0 && (v.z==0.0 || pos>0.0){return vec2(0.0);}
+            }
+            case 8u:{
+                if all(q==vec2(0.0)){return vec2(0.0);}
+                let sector=6.28318530718/v.x;
+                let turn=floor((atan2(q.y,q.x)-v.y)/sector+0.5);
+                n=rotate_point(n,v.y+sector*turn);
+            }
+            case 10u:{
+                if abs(q.x)==abs(q.y) || any(q==vec2(0.0)){return vec2(0.0);}
+                n=select(n,n.yx,abs(q.y)>abs(q.x))*sign(q);
+            }
+            case 12u:{n=rotate_point(n,v.x);}
+            default:{}
+        }
+        d=distance_edits(d,vec2(at,1u));
+    }
+    return n;
+}

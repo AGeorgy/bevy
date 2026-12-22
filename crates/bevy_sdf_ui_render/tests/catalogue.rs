@@ -1,5 +1,6 @@
 //! Check the same example definitions used in the interactive gallery.
-use bevy_sdf::{PolygonRadius, Shape};
+use bevy_math::Vec2;
+use bevy_sdf::{CornerProfile, PolygonRadius, Shape};
 use bevy_sdf_ui::SdfShape;
 #[path = "../../../examples/shared/sdf_ui/catalogue.rs"]
 mod catalogue;
@@ -8,7 +9,7 @@ mod catalogue;
 fn all_44_reset_shapes_are_live() {
     let mut world = bevy_ecs::world::World::new();
     let entity = world.spawn(SdfShape(Shape::circle(0.).unwrap())).id();
-    for id in 1..=catalogue::COUNT {
+    for id in 1..=catalogue::COUNT + catalogue::EXTRA {
         let next = catalogue::example(id).unwrap_or_else(|_| panic!("missing Q{id:02}"));
         let mut current = world.get_mut::<SdfShape>(entity).unwrap();
         current.0 = next;
@@ -19,7 +20,7 @@ fn all_44_reset_shapes_are_live() {
             );
         }
     }
-    assert!(catalogue::example(45).is_err());
+    assert!(catalogue::example(catalogue::COUNT + catalogue::EXTRA + 1).is_err());
 }
 #[test]
 fn characteristic_distances() {
@@ -45,5 +46,88 @@ fn characteristic_distances() {
             (d - want).abs() < 0.001,
             "Q{id:02} at {p:?} got {d} expected {want}"
         );
+    }
+}
+
+#[test]
+fn edit_every_geometry_parameter_and_preserve_last_valid_value() {
+    for id in 1..=catalogue::COUNT + catalogue::EXTRA {
+        let row = catalogue::row(id).unwrap();
+        let initial = row.values();
+        assert_eq!(
+            row.build(&initial).unwrap(),
+            catalogue::example(id).unwrap()
+        );
+        for i in 0..initial.len() {
+            let mut values = initial.clone();
+            assert!(row.edit(&mut values, i, f32::NAN).is_err());
+            assert_eq!(values, initial);
+            let delta = row.fields[i].step;
+            let changed = row
+                .edit(&mut values, i, initial[i] + delta)
+                .or_else(|_| row.edit(&mut values, i, initial[i] - delta))
+                .unwrap_or_else(|e| panic!("Q{id} field {i}: {e}"));
+            assert_ne!(changed, catalogue::example(id).unwrap(), "Q{id} field {i}");
+            assert_eq!(
+                row.edit(&mut values, i, initial[i]).unwrap(),
+                catalogue::example(id).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn coupled_limits_are_atomic_and_sweeps_reach_both_ends() {
+    use core::f32::consts::TAU;
+    for (id, index, endpoint, outside) in [
+        (2, 2, 48., 49.),
+        (3, 2, 40., 41.),
+        (19, 2, 50., 51.),
+        (20, 2, TAU, TAU + 0.01),
+        (21, 1, -50., -51.),
+        (22, 3, TAU, TAU + 0.01),
+        (23, 1, 50., 51.),
+        (25, 1, 100., 101.),
+        (26, 4, 80., 81.),
+        (31, 2, 14., 15.),
+        (40, 0, 1., 0.),
+    ] {
+        let row = catalogue::row(id).unwrap();
+        let mut v = row.values();
+        row.edit(&mut v, index, endpoint)
+            .unwrap_or_else(|e| panic!("Q{id} {e}"));
+        assert!(row.edit(&mut v, index, outside).is_err(), "Q{id}");
+        assert_eq!(v[index], endpoint);
+    }
+    for (id, i) in [(20, 2), (22, 3), (23, 3), (51, 3)] {
+        let row = catalogue::row(id).unwrap();
+        let mut v = row.values();
+        let start = row.edit(&mut v, i, 0.).unwrap();
+        let end = row.edit(&mut v, i, TAU).unwrap();
+        assert_ne!(start, end);
+    }
+}
+
+#[test]
+fn every_geometry_control_reaches_its_two_edge_examples() {
+    for id in 1..=catalogue::COUNT + catalogue::EXTRA {
+        let row = catalogue::row(id).unwrap();
+        let initial = row.values();
+        for i in 0..initial.len() {
+            let ends = catalogue::endpoints(id, i, &initial);
+            assert!(ends[0] < ends[1]);
+            for value in ends {
+                let mut v = initial.clone();
+                let shape = row
+                    .edit(&mut v, i, value)
+                    .unwrap_or_else(|e| panic!("Q{id} field {i} at {value}: {e}"));
+                for p in [[0., 0.], [8., -13.], [-30., 40.]] {
+                    assert!(
+                        shape.distance(p).is_none_or(f32::is_finite),
+                        "Q{id} field {i} at {value}"
+                    );
+                }
+            }
+        }
     }
 }

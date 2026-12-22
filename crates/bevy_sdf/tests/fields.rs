@@ -338,3 +338,16 @@ fn transformed_bounds_enclose_internal_extrema() {
         .unwrap();
     assert!(cut.max.abs_diff_eq(Vec2::new(4., -3.), 1e-4));
 }
+
+#[test]
+fn maximum_probe_returns_a_point_on_the_contour_in_screen_axes() {
+    let frame = Affine2::from_angle(FRAC_PI_4);
+    let p = frame.transform_point2(Vec2::new(11., 0.));
+    let edges = Shape::rectangle(20., 20.).unwrap().traces(frame).unwrap();
+    let hit = bevy_sdf::Trace::maximum_projection(&edges, p).unwrap();
+    assert!((hit.distance - FRAC_1_SQRT_2).abs() < 1e-5);
+    assert!(hit
+        .point
+        .abs_diff_eq(frame.transform_point2(Vec2::new(10., 0.)), 1e-5));
+    assert!(bevy_sdf::Trace::maximum_projection(&[], p).is_none());
+}

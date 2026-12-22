@@ -102,7 +102,7 @@ fn inspect_field(mode:u32,offset:u32,p:vec2<f32>,d:f32,n:vec2<f32>,paint:vec4<f3
         if mode==4u{return vec4(vec3(length(n)),1.0);}
         return vec4(0.5+0.5*normalize(n),0.5,1.0);
     }
-    if mode==7u {
+    if mode==7u || mode==2u {
         let probe=styles[offset+3u];
         let target_point=styles[offset+4u];
         if probe.z>0.0 {
@@ -127,4 +127,103 @@ fn inspect_field(mode:u32,offset:u32,p:vec2<f32>,d:f32,n:vec2<f32>,paint:vec4<f3
         value=select(1.0,-1.0,d<0.0)*maximum_distance(offset,p);
     }
     return vec4(vec3(clamp(0.5+value/32.0,0.0,1.0)),1.0);
+}
+
+fn unit(v:vec2<f32>)->vec2<f32>{
+    if all(v==vec2(0.0)){return vec2(0.0);}
+    return normalize(v);
+}
+
+// Keep the displacement to the nearest point and detect competing minima.
+// A shared endpoint reported by two spans is still a single nearest point.
+fn nearer(best:vec4<f32>,v:vec2<f32>,edge:vec2<f32>)->vec4<f32>{
+    let r=length(v);
+    let eps=0.000002*max(1.0,r);
+    let n=select(unit(v),edge,r==0.0);
+    if r<best.x-eps {return vec4(r,n,0.0);}
+    if abs(r-best.x)<=eps && distance(n,best.yz)>0.0001 {return vec4(best.xyz,1.0);}
+    return best;
+}
+
+fn trace_gradient(offset:u32,p:vec2<f32>,d:f32)->vec2<f32>{
+    var best=vec4(1e30,0.0,0.0,0.0);
+    let tau=6.28318530718;
+    let count=bitcast<u32>(styles[offset].z);
+    for(var i=0u;i<count;i++){
+        let base=offset+5u+3u*i;
+        let h=styles[base];
+        let k=styles[base+1u];
+        let q=p-h.xy;
+        if h.z==0.0 {
+            let axis=k.xy-h.xy;
+            if all(axis==vec2(0.0)){continue;}
+            let delta=q-axis*clamp(dot(q,axis)/dot(axis,axis),0.0,1.0);
+            best=nearer(best,delta,unit(vec2(axis.y,-axis.x)));
+        }else if h.z==1.0 {
+            let r=k.x;
+            let a=vec2(cos(h.w),sin(h.w));
+            let b=vec2(cos(h.w+k.z),sin(h.w+k.z));
+            best=nearer(best,q-r*a,a);
+            best=nearer(best,q-r*b,b);
+            if any(q!=vec2(0.0)){
+                let angle=atan2(q.y,q.x)-h.w;
+                if angle-tau*floor(angle/tau)<=k.z {
+                    let n=normalize(q);
+                    best=nearer(best,(length(q)-r)*n,n);
+                }
+            }else if r<=best.x {best=vec4(r,0.0,0.0,1.0);}
+        }
+    }
+    if best.w!=0.0{return vec2(0.0);}
+    return select(best.yz,-best.yz,d<0.0);
+}
+
+fn ellipse_gradient(p:vec2<f32>,r:vec2<f32>)->vec2<f32>{
+    let flip=r.y>r.x;
+    let q=select(abs(p),abs(p.yx),flip);
+    let axes=select(r,r.yx,flip);
+    let gap=(axes.x-axes.y)*(axes.x+axes.y);
+    if gap==0.0{return unit(p);}
+    let n=q*axes;
+    var g=vec2(1.0,0.0);
+    if q.y==0.0 {
+        if n.x<gap{return vec2(0.0);}
+    }else{
+        var lo=n.y;
+        var hi=length(n);
+        for(var i=0u;i<32u;i++){
+            let t=0.5*(lo+hi);
+            let u=n/vec2(t+gap,t);
+            if dot(u,u)>1.0 {lo=t;}else{hi=t;}
+        }
+        g=unit(q/vec2(hi+gap,hi));
+    }
+    return select(g,g.yx,flip)*sign(p);
+}
+
+fn cross_gradient(p:vec2<f32>,r:vec2<f32>)->vec2<f32>{
+    let flip=abs(p.y)>abs(p.x);
+    let q=select(abs(p),abs(p.yx),flip);
+    let z=q-r;
+    let m=max(z.x,z.y);
+    if z.x==z.y || q.x==q.y{return vec2(0.0);}
+    let axis=select(vec2(0.0,1.0),vec2(1.0,0.0),z.x>z.y);
+    var g=axis;
+    if m>0.0 {g=unit(max(z,vec2(0.0)));}
+    if m<0.0 {g=unit(vec2(max(r.y-q.x,0.0),0.0)-axis*m);}
+    g=select(g,g.yx,flip);
+    if any((p==vec2(0.0)) & (g!=vec2(0.0))){return vec2(0.0);}
+    return g*sign(p);
+}
+
+fn parabola_gradient(p:vec2<f32>,a:f32)->vec2<f32>{
+    if a==0.0{return vec2(0.0,sign(p.y));}
+    var lo=0.0;
+    var hi=max(abs(p.x),sqrt(max(0.0,p.y/a)));
+    for(var i=0u;i<32u;i++){
+        let x=0.5*(lo+hi);
+        if x-abs(p.x)+2.0*a*x*(a*x*x-p.y)<0.0 {lo=x;}else{hi=x;}
+    }
+    if p.x==0.0 && hi>0.000001{return vec2(0.0);}
+    return unit(p-vec2(sign(p.x)*hi,a*hi*hi));
 }

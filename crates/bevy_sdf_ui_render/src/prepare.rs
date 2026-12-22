@@ -59,8 +59,8 @@ pub(crate) enum Stage {
     Composite,
 }
 impl SpecializedRenderPipeline for Pipeline {
-    type Key = (TextureFormat, u32, Stage);
-    fn specialize(&self, (format, depth, stage): Self::Key) -> RenderPipelineDescriptor {
+    type Key = (TextureFormat, u32, Stage, bool);
+    fn specialize(&self, (format, depth, stage, implicit): Self::Key) -> RenderPipelineDescriptor {
         RenderPipelineDescriptor {
             label: Some("fullscreen SDF UI".into()),
             layout: if stage == Stage::Composite {
@@ -73,6 +73,7 @@ impl SpecializedRenderPipeline for Pipeline {
                 shader: self.fragment.clone(),
                 shader_defs: vec![
                     ShaderDefVal::UInt("SDF_DEPTH".into(), depth),
+                    ShaderDefVal::Bool("SDF_IMPLICIT".into(), implicit),
                     ShaderDefVal::Bool("SDF_SOURCE".into(), stage == Stage::Source),
                     ShaderDefVal::Bool("SDF_COMPOSITE".into(), stage == Stage::Composite),
                 ],
@@ -180,7 +181,32 @@ pub(crate) fn prepare(
         let mut depth = 0u32;
         let mut peak = 1u32;
         let mut layers: &[(Entity, f32)] = &[];
+        let mut continuous = true;
+        let mut hard = true;
+        let mut implicit = false;
         for (leaf, contour) in leaves.iter().zip(contours) {
+            match &leaf.geometry {
+                Item::Shape(s) if leaf.operand => {
+                    use bevy_sdf::modifiers::Operation;
+                    continuous &= !matches!(s, Shape::Primitive(_))
+                        && leaf.mask.as_ref().is_none_or(|m| m.data().2 == [0.; 3])
+                        && leaf.edits.as_ref().is_none_or(|e| {
+                            e.0.iter().all(|edit| {
+                                !matches!(
+                                    edit.parameters().0,
+                                    Operation::Grid
+                                        | Operation::MirroredGrid
+                                        | Operation::Polar
+                                        | Operation::Row
+                                )
+                            })
+                        });
+                }
+                Item::Combine(join) => {
+                    hard &= join.strength.get() == 0. && leaf.decoration.is_none();
+                }
+                _ => {}
+            }
             if !leaf.operand {
                 change_layers(&mut records, layers, &leaf.layers);
                 layers = &leaf.layers;
@@ -344,6 +370,20 @@ pub(crate) fn prepare(
                 let paint = stroke.paint.color();
                 record.stroke = Vec4::new(paint.red, paint.green, paint.blue, paint.alpha);
             }
+            if matches!(leaf.geometry, Item::Finish) && !leaf.operand {
+                if contour.is_none() && hard && leaf.stroke.is_some() {
+                    implicit |= continuous;
+                    record.filter.y = if continuous {
+                        1
+                    } else {
+                        bevy_log::warn_once!("SDF implicit stroke precision unresolved for an unbounded field variation");
+                        2
+                    };
+                    record.filter.z = u32::from(leaf.approximate && record.info.z == 0);
+                }
+                hard = true;
+                continuous = true;
+            }
             if let Some(spans) = &contour {
                 record.params.y = if leaf.approximate && record.info.z == 0 {
                     2.
@@ -439,7 +479,8 @@ pub(crate) fn prepare(
                     texture_binding_view_dimension: None,
                 },
             );
-            let id = variants.specialize(&cache, &pipeline, (format, peak, Stage::Source));
+            let id =
+                variants.specialize(&cache, &pipeline, (format, peak, Stage::Source, implicit));
             for (layer, items) in sources.into_iter().enumerate() {
                 let view = surface.texture.create_view(&TextureViewDescriptor {
                     dimension: Some(TextureViewDimension::D2),
@@ -478,7 +519,7 @@ pub(crate) fn prepare(
         let id = variants.specialize(
             &cache,
             &pipeline,
-            (target.main_texture_format(), peak, stage),
+            (target.main_texture_format(), peak, stage, implicit),
         );
         draws.0.insert(
             view,

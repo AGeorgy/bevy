@@ -44,13 +44,11 @@ fn join(i: usize, stage: usize) -> Join {
         strength: if i < 4 { 0_f32 } else { 2. }.try_into().unwrap(),
     }
 }
+mod support;
 fn main() -> AppExit {
-    App::new()
-        .add_plugins(DefaultPlugins)
-        .insert_resource(ClearColor(Color::BLACK))
-        .add_systems(Startup, setup)
-        .add_systems(Update, capture)
-        .run()
+    let mut app = support::app();
+    app.add_systems(Startup, setup).add_systems(Update, capture);
+    support::run(app)
 }
 fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let mut image = Image::new_target_texture(320, 160, TextureFormat::Rgba8UnormSrgb, None);
@@ -105,7 +103,7 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
 }
 fn capture(mut commands: Commands, mut scene: ResMut<Scene>) {
     scene.frame += 1;
-    if scene.frame == if scene.stage == 0 { 45 } else { 5 } {
+    if scene.frame == 5 {
         commands
             .spawn(Screenshot::image(scene.image.clone()))
             .observe(check);

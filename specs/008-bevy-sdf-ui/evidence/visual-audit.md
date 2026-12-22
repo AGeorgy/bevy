@@ -10,7 +10,21 @@ Distance is displayed as grayscale with zero at mid-gray and limits at ±16. Dir
 
 Finite repetitions retain every explicit placement. Compare the first two copies of radius 1 with a third of radius 14 in audit-04a. Both the original and mirrored arrangements returned 2 at a point 4 units from the first center. The unbounded grid, one-sided row, reflected grid and polar domain modifiers fold coordinates. Use explicit placements for varying sizes and offsets. Arbitrary discontinuities and cell overlap are not certified by the fold.
 
-The bounded probe checks a local variation bound before excluding a square. Opposite signs give a crossing bracket. A square with matching corner signs alone is never excluded. Precision failure is explicit for unsupported base fields, discontinuous folds and unverified search extents. This is a CPU probe. General implicit field refinement inside the GPU stroke path remains open.
+The bounded probe checks a local variation bound before excluding a square. Opposite signs give a crossing bracket. A square with matching corner signs alone is never excluded. Precision failure is explicit for unsupported base fields, discontinuous folds and unverified search extents. This query runs on the CPU. The GPU uses its own bounded search for compound strokes.
+
+## Implicit strokes
+
+The fullscreen shader retains exposed spans where available. For hard combinations of supported continuous fields it can replay the expression in a square around the fragment. The search covers the paint band and edge spread. A lower distance to a square bounds its ability to improve the result. A separate center test uses a variation bound from the inverse transform, wave slope and twist or bend reach. A sign change gives a bracket for bisection. Matching corner signs alone cannot rule out a closed contour. Distances beyond the band are saturated for stroke classification.
+
+The search uses a 1/64 render-pixel target, a 52-cell work stack and at most 2048 visits per query. These are working settings, with no speed claim. Exhaustion or an unresolved interval keeps the input field and flags the sample amber in Probe. Unsupported primitive formulas, displacement masks and discontinuous repetitions cannot use this bound. Preparation warns once for those hard stroke programs. An amber result is unresolved and cannot count as evidence for exact distance. Approximate interior remains opt-in. Fixed strokes retain precedence.
+
+The contours fixture first painted both ellipse union centers incorrectly. The corrected plain and wave-distorted unions left the center clear while painting their outer edges. A second fixture placed a two-pixel-wide elliptical hole entirely within an otherwise solid query square. The three sampled green channels were 1 inside the inset band, 0 in the hole and 0 outside the band. An unbounded grid showed the amber warning. Each case has a clipping parent so repeated geometry cannot cover another case.
+
+## Derivatives and probes
+
+The direction and magnitude views use analytic nearest-point and field derivatives for the U2 families. The shader carries two components through ordered Boolean evaluation, with separate geometric derivatives for all nine profiles. The ordinary screen footprint still uses hardware derivatives for antialiasing. A hard tie with competing normals, a medial axis or a missing analytic representation displays magenta. The CPU and GPU maximum-axis paths use the target frame. In Maximum mode the pointer also draws the segment to a minimizing contour point.
+
+The unit-circle quadratic test initially displayed 0.973 instead of √0.5. Eight normalized joins now give √0.5 at the perpendicular equal-input sample and the geometric circular join gives 1. The 52-cell field fixture includes 19 direction cases compared with local slopes, ten maximum-distance cases, inner and outer shell normals, a wave pullback, the screen-axis projection, undefined quadratic ties, bounds and finite repetitions. The display is an 8-bit readback with a 0.008 linear channel allowance for the sampled directions. CPU and GPU comparisons that share geometry are consistency checks.
 
 ## Dedicated surfaces
 
@@ -44,4 +58,4 @@ All 16 pairs at 256² for each of frames 0 and 17 and all 16 at 192² for frame 
 
 ## Remaining evidence
 
-The on-screen direction and magnitude views include a sampled derivative path. CPU probes independently expose analytic gradients and explicit ties. Neither path establishes a complete analytic GPU derivative implementation for every nested or deformed field. General implicit full-frame stroke refinement, all edge configurations in the gallery, and all storyboard variations of each audit remain open. The reference images are targeted examples, including a rounded rectangle for the lens and a hard blocker for occlusion. They do not replace the complete requirements matrix, independent motion review or device coverage. Tasks with unfinished criteria remain unchecked.
+At frame 17 all 16 updated 256 × 256 Metal drawings matched the independent RGBA8 output byte for byte. Unsupported decorated derivatives and displaced samples, finite-precision tangencies and the unresolved search path still require separate review. The references exercise selected scenes, including a rounded rectangle for the lens and a hard blocker for occlusion. Exhaustive parameter combinations, independent motion review and other devices remain open. No benchmark was run.

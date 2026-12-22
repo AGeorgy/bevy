@@ -16,23 +16,39 @@ struct Progress {
 }
 fn main() -> AppExit {
     App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                resolution: (900, 636).into(),
-                ..default()
-            }),
-            ..default()
-        }))
+        .add_plugins(
+            DefaultPlugins
+                .set(bevy::render::RenderPlugin {
+                    synchronous_pipeline_compilation: true,
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        resolution: (900, 636).into(),
+                        ..default()
+                    }),
+                    ..default()
+                }),
+        )
         .add_plugins(showcase::gallery)
         .init_resource::<Progress>()
         .add_systems(
             PreUpdate,
-            toggle_appearance.after(bevy::input::InputSystems),
+            (toggle_appearance, drive_editor).after(bevy::input::InputSystems),
         )
         .add_systems(Update, capture)
+        .add_systems(Last, verify_editor)
         .run()
 }
 fn toggle_appearance(progress: Res<Progress>, mut keys: ResMut<ButtonInput<KeyCode>>) {
+    if progress.stage == 3 {
+        if progress.frame == 1 {
+            keys.press(KeyCode::Escape);
+        }
+        if progress.frame == 2 {
+            keys.release(KeyCode::Escape);
+        }
+    }
     if matches!(progress.stage, 3 | 4) {
         let keys_to_press = if progress.stage == 3 {
             [KeyCode::KeyG, KeyCode::KeyL, KeyCode::KeyE, KeyCode::Space]
@@ -56,7 +72,7 @@ fn capture(
 ) {
     progress.frame += 1;
     assert!(progress.frame < 300);
-    if progress.stage == 5 {
+    if progress.stage == 6 {
         if progress.frame == 4 {
             device
                 .wgpu_device()
@@ -69,7 +85,16 @@ fn capture(
         }
         return;
     }
-    if progress.frame == if progress.stage >= 3 { 8 } else { 30 } {
+    if progress.frame >= 9 && progress.frame < 13 {
+        device
+            .wgpu_device()
+            .poll(bevy::render::render_resource::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(30)),
+            })
+            .unwrap();
+    }
+    if progress.frame == 8 {
         let mut shot = commands.spawn(Screenshot::primary_window());
         match progress.stage {
             0 => {
@@ -84,8 +109,11 @@ fn capture(
             3 => {
                 shot.observe(check_lit);
             }
-            _ => {
+            4 => {
                 shot.observe(check_fields);
+            }
+            _ => {
+                shot.observe(check_audit);
             }
         }
     }
@@ -243,7 +271,6 @@ fn check_lit(
 fn check_fields(
     event: On<ScreenshotCaptured>,
     mut progress: ResMut<Progress>,
-    mut cameras: Query<&mut Camera>,
     diagnostics: Query<(&bevy::sdf_ui::SdfInspection, &bevy::sdf_ui::SdfModifiers)>,
 ) {
     assert_eq!(
@@ -264,10 +291,88 @@ fn check_fields(
             .unwrap();
     }
     println!("Field diagnostics and shell edits active on all 44 shapes");
+    progress.stage = 5;
+    progress.frame = 0;
+}
+
+fn check_audit(
+    event: On<ScreenshotCaptured>,
+    mut progress: ResMut<Progress>,
+    mut cameras: Query<&mut Camera>,
+) {
+    let image = &event.image;
+    let at = |x, y| image.get_color_at(x, y).unwrap().to_linear();
+    let center = at(image.width() / 2, image.height() / 2);
+    assert!(center.red > 0.95 && center.green > 0.95 && center.blue > 0.95);
+    let far = at(image.width() / 4, image.height() / 4);
+    assert!(far.red < 0.02 && far.green < 0.02 && far.blue < 0.02);
+    println!("Audit viewer replaced the catalogue with the perpendicular smooth join");
     // Stop submitting new scene work before draining the last Metal frame.
     for mut camera in &mut cameras {
         camera.is_active = false;
     }
-    progress.stage = 5;
+    progress.stage = 6;
     progress.frame = 0;
+}
+
+// Use the real window's logical cursor coordinates and the normal input path.
+// The first tile is centered at (102,94) in the 900 by 636 fixture.
+fn drive_editor(
+    progress: Res<Progress>,
+    mut window: Single<&mut Window>,
+    mut mouse: ResMut<ButtonInput<MouseButton>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+) {
+    if progress.stage == 5 {
+        match progress.frame {
+            1 => keys.press(KeyCode::KeyA),
+            2 => keys.release(KeyCode::KeyA),
+            _ => {}
+        }
+    }
+    if progress.stage != 2 {
+        return;
+    }
+    match progress.frame {
+        1 => {
+            window.set_cursor_position(Some(Vec2::new(102., 94.)));
+            mouse.press(MouseButton::Left);
+        }
+        2 => window.set_cursor_position(Some(Vec2::new(122., 94.))),
+        3 => {
+            mouse.release(MouseButton::Left);
+            keys.press(KeyCode::ArrowDown);
+        }
+        4 => {
+            keys.release(KeyCode::ArrowDown);
+            keys.press(KeyCode::KeyR);
+        }
+        5 => {
+            keys.release(KeyCode::KeyR);
+            keys.press(KeyCode::Tab);
+        }
+        6 => keys.release(KeyCode::Tab),
+        _ => {}
+    }
+}
+fn verify_editor(
+    progress: Res<Progress>,
+    shapes: Query<&bevy::sdf_ui::SdfShape, With<showcase::expanded::Swatch>>,
+) {
+    if progress.stage != 2 {
+        return;
+    }
+    let r = match progress.frame {
+        3 => 55.,
+        4 => 54.,
+        5 => 50.,
+        _ => return,
+    };
+    assert!(
+        shapes
+            .iter()
+            .any(|s| s.0 == bevy::sdf::Shape::circle(r).unwrap()),
+        "Expected radius {r}"
+    );
+    println!("Editor radius {r} verified");
 }

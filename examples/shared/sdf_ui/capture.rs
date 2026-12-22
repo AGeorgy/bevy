@@ -88,7 +88,11 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Err("No GPU readback received".into())
 }
 
-fn setup(world: &mut World, camera: Entity, spec: &Capture) -> Result<(), &'static str> {
+pub(super) fn setup(
+    world: &mut World,
+    camera: Entity,
+    spec: &Capture,
+) -> Result<Entity, &'static str> {
     let [w, h] = spec.size;
     let scale = w.min(h) as f32 / 32.;
     let time = spec.frame as f32 / 60.;
@@ -184,7 +188,7 @@ fn setup(world: &mut World, camera: Entity, spec: &Capture) -> Result<(), &'stat
                 SdfShape(shape),
             ));
         }
-        return Ok(());
+        return Ok(root);
     }
     let mut entity = world.entity_mut(root);
     let shape = match case {
@@ -291,5 +295,5 @@ fn setup(world: &mut World, camera: Entity, spec: &Capture) -> Result<(), &'stat
         _ => return Err("Unsupported capture case"),
     };
     entity.insert(SdfShape(shape));
-    Ok(())
+    Ok(root)
 }

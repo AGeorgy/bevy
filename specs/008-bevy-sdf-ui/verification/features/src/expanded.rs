@@ -6,10 +6,14 @@ use bevy::{
         render_resource::{TextureFormat, TextureUsages},
         view::screenshot::{Screenshot, ScreenshotCaptured},
     },
-    sdf::{PolygonRadius, Shape},
+    sdf::{CornerProfile, PolygonRadius, Shape},
     sdf_ui::{SdfAntialias, SdfFill, SdfShape, SdfStroke, StrokeWidth},
     sdf_ui_render::SdfUiCamera,
 };
+#[allow(
+    dead_code,
+    reason = "Readback uses only the reset settings of the interactive editor."
+)]
 #[path = "../../../../../examples/shared/sdf_ui/catalogue.rs"]
 mod catalogue;
 #[derive(Resource)]

@@ -110,3 +110,52 @@ fn combine_decorated(a:Sample,b:Sample,style:vec4<f32>,detail:vec4<f32>)->Sample
     }
     return value;
 }
+
+// Differentiate the geometry, independently of paint selection. Components
+// are (field, dx, dy). An undefined direction travels as a zero vector.
+fn union_dual(a:vec3<f32>,b:vec3<f32>,style:vec4<f32>)->vec3<f32>{
+    let k=style.z;
+    let profile=u32(style.y);
+    let r=0.70710678118;
+    let h0=1.0-r;
+    if k==0.0 || (profile==8u && min(a.x,b.x)>=k/h0) {
+        if a.x==b.x && any(a.yz!=b.yz) {return vec3(a.x,0.0,0.0);}
+        return select(a,b,b.x<a.x);
+    }
+    let d=smooth_union(a.x,b.x,style).x;
+    let t=abs(a.x-b.x)/k;
+    let h=max(1.0-t*h0,0.0);
+    var w=0.0;
+    switch profile {
+        case 0u:{w=0.5*max(1.0-t/4.0,0.0);}
+        case 1u:{let u=max(1.0-t/6.0,0.0);w=0.5*u*u;}
+        case 2u:{let u=max(1.0-t*0.1875,0.0);w=0.25*u*u*(3.0-u);}
+        case 3u:{let e=exp2(-t);w=e/(1.0+e);}
+        case 4u:{w=0.5*(1.0-t/length(vec2(t,2.0)));}
+        case 5u:{
+            if t<0.01 {w=0.5-t/6.0;}
+            else {let e=exp(-t);w=e*(t-1.0+e)/((1.0-e)*(1.0-e));}
+        }
+        case 6u:{w=0.5*(1.0-(1.0-h)/sqrt(1.0+2.0*h-h*h));}
+        case 7u:{w=2.0*h*(3.25-4.0*r)+(0.75-r)*4.0*h*h*(h-3.0);}
+        default:{}
+    }
+    var weights=select(vec2(1.0-w,w),vec2(w,1.0-w),b.x<a.x);
+    if profile==8u {weights=normalize(max(k/h0-vec2(a.x,b.x),vec2(0.0)));}
+    if (weights.x!=0.0 && all(a.yz==vec2(0.0))) || (weights.y!=0.0 && all(b.yz==vec2(0.0))){
+        return vec3(d,0.0,0.0);
+    }
+    return vec3(d,weights.x*a.yz+weights.y*b.yz);
+}
+
+fn combine_gradient(a:Sample,b:Sample,da:vec2<f32>,db:vec2<f32>,style:vec4<f32>)->vec2<f32>{
+    if a.empty || b.empty {return select(da,db,a.empty);}
+    let x=vec3(a.d,da);
+    let y=vec3(b.d,db);
+    switch u32(style.x) {
+        case 1u:{return -union_dual(-x,-y,style).yz;}
+        case 2u:{return -union_dual(y,-x,style).yz;}
+        case 3u:{return union_dual(-union_dual(y,-x,style),-union_dual(x,-y,style),style).yz;}
+        default:{return union_dual(x,y,style).yz;}
+    }
+}
