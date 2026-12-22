@@ -1,0 +1,188 @@
+//! Per-view style storage. Offset zero is the absent style for every channel.
+use crate::extract::Leaf;
+use bevy_color::{ColorToComponents, Hsla, Hsva, Okhsla, Oklaba, Oklcha, Srgba};
+use bevy_math::{ops, UVec4, Vec2, Vec4};
+use bevy_sdf_ui::{Extent, Falloff, LightBlend, Ramp, SdfFill, SdfGradient};
+use bevy_ui::InterpolationColorSpace as Space;
+use core::f32::consts::TAU;
+
+fn color(c: SdfFill, space: Space) -> Vec4 {
+    let c = c.color();
+    let mut value = match space {
+        Space::LinearRgba => c.to_f32_array(),
+        Space::Srgba => Srgba::from(c).to_f32_array(),
+        Space::Oklaba => Oklaba::from(c).to_f32_array(),
+        Space::Oklcha | Space::OklchaLong => Oklcha::from(c).to_f32_array(),
+        Space::Hsla | Space::HslaLong => Hsla::from(c).to_f32_array(),
+        Space::Hsva | Space::HsvaLong => Hsva::from(c).to_f32_array(),
+        Space::Okhsla | Space::OkhslaLong => Okhsla::from(c).to_f32_array(),
+    };
+    match space {
+        Space::Oklcha | Space::OklchaLong => value[2] /= 360.,
+        Space::Hsla
+        | Space::HslaLong
+        | Space::Hsva
+        | Space::HsvaLong
+        | Space::Okhsla
+        | Space::OkhslaLong => value[0] /= 360.,
+        _ => {}
+    }
+    value.into()
+}
+fn gradient(data: &mut Vec<Vec4>, g: &SdfGradient, size: Vec2) -> u32 {
+    let start = data.len() as u32;
+    let (kind, axis, len) = match g.ramp() {
+        Ramp::Linear(angle) => {
+            let v = Vec2::new(ops::sin(angle), -ops::cos(angle));
+            let len = v.abs().dot(size);
+            (1., (v / len.max(f32::EPSILON)).extend(0.).extend(0.), len)
+        }
+        Ramp::Radial { center, extent } => {
+            let p = (Vec2::from(center) - 0.5) * size;
+            let near = (size * 0.5 - p.abs()).abs();
+            let far = size * 0.5 + p.abs();
+            let r = match extent {
+                Extent::ClosestCorner => near,
+                Extent::FarthestCorner => far,
+                Extent::ClosestSide => Vec2::splat(near.min_element()),
+                Extent::FarthestSide => Vec2::splat(far.max_element()),
+                Extent::Ellipse(r) => r.into(),
+            };
+            (2., Vec4::new(p.x, p.y, r.x, r.y), r.x)
+        }
+        Ramp::Conic { center, start } => {
+            let c = (Vec2::from(center) - 0.5) * size;
+            (3., Vec4::new(c.x, c.y, start, 0.), TAU)
+        }
+        Ramp::Distance(a, b) => (4., Vec4::new(a, b, 0., 0.), (a - b).abs()),
+        Ramp::Direction => (5., Vec4::ZERO, TAU),
+    };
+    let space = match g.space {
+        Space::LinearRgba => 0.,
+        Space::Srgba => 1.,
+        Space::Oklaba => 2.,
+        Space::Oklcha => 3.,
+        Space::OklchaLong => 4.,
+        Space::Hsla => 5.,
+        Space::HslaLong => 6.,
+        Space::Hsva => 7.,
+        Space::HsvaLong => 8.,
+        Space::Okhsla => 9.,
+        Space::OkhslaLong => 10.,
+    };
+    let stops = g.resolved(len);
+    data.extend([
+        Vec4::new(kind, space, f32::from_bits(stops.len() as u32), 0.),
+        axis,
+    ]);
+    for (x, stop) in stops {
+        data.extend([
+            Vec4::new(x, stop.hint.get(), 0., 0.),
+            color(stop.color, g.space),
+        ]);
+    }
+    start
+}
+/// Offsets for fill, stroke, lights and surface effects.
+pub(crate) fn encode(data: &mut Vec<Vec4>, leaf: &Leaf) -> UVec4 {
+    let mut offsets = UVec4::ZERO;
+    if let Some(g) = &leaf.gradients {
+        if let Some(fill) = &g.fill {
+            offsets.x = gradient(data, fill, leaf.size);
+        }
+        if let Some(stroke) = &g.stroke {
+            offsets.y = gradient(data, stroke, leaf.size);
+        }
+    }
+    if let Some(lighting) = &leaf.lighting
+        && !lighting.lights.is_empty()
+    {
+        offsets.z = data.len() as u32;
+        data.push(Vec4::new(
+            f32::from_bits(lighting.lights.len() as u32),
+            if lighting.blend == LightBlend::Add {
+                0.
+            } else {
+                1.
+            },
+            0.,
+            0.,
+        ));
+        let header = offsets.z as usize;
+        if let Some(occ) = &leaf.occlusion {
+            data[header].z = f32::from_bits(occ.blockers.len() as u32);
+            data[header].w = occ.softness.get();
+        }
+        let batches = leaf.mode.groups(lighting.lights.len() as u32);
+        data.push(Vec4::new(f32::from_bits(batches), 0., 0., 0.));
+        for light in &lighting.lights {
+            let [r, g, b] = light.radiance();
+            let falloff = match light.falloff {
+                Falloff::Linear => 0.,
+                Falloff::Squared => 1.,
+                Falloff::Inverse => 2.,
+            };
+            data.extend([light.geometry().into(), Vec4::new(r, g, b, falloff)]);
+        }
+        if let Some(occ) = &leaf.occlusion {
+            data.push(Vec4::new(
+                occ.ambient_radius.get(),
+                occ.strength.get(),
+                0.,
+                0.,
+            ));
+            for blocker in &occ.blockers {
+                let [x, y, r] = blocker.geometry();
+                data.push(Vec4::new(x, y, r, 0.));
+            }
+        }
+    }
+    if let Some(fx) = leaf.effects {
+        offsets.w = data.len() as u32;
+        let mut values = [Vec4::ZERO; 12];
+        if let Some(grid) = fx.grid {
+            let ([x, y], [u, v], width) = grid.geometry();
+            values[0].z = width;
+            values[8] = Vec4::new(x, y, u, v);
+            values[9] = color(grid.color, Space::LinearRgba);
+        }
+        if let Some(fog) = fx.fog {
+            let [x, y, r] = fog.geometry();
+            let mode = match fog.falloff {
+                Falloff::Linear => 0.,
+                Falloff::Squared => 1.,
+                Falloff::Inverse => 2.,
+            };
+            values[10] = Vec4::new(x, y, r, mode);
+            values[11] = color(fog.color, Space::LinearRgba);
+        }
+        values[0].x = fx.blur.get();
+        if let Some(lens) = fx.lens {
+            values[0].y = lens.softness.get() * lens.strength.get();
+            values[1] = lens.geometry().into();
+        }
+        if let Some(shadow) = fx.shadow {
+            let [x, y] = shadow.offset();
+            values[2] = Vec4::new(x, y, shadow.softness.get(), 1.);
+            values[3] = color(shadow.color, Space::LinearRgba);
+        }
+        for (index, halo) in [(4, fx.glow), (6, fx.bloom)] {
+            if let Some(h) = halo {
+                values[index] = Vec4::new(h.radius.get(), h.intensity.get(), 0., 0.);
+                values[index + 1] = color(h.color, Space::LinearRgba);
+            }
+        }
+        data.extend(values);
+    }
+    offsets
+}
+
+pub(crate) fn mask(data: &mut Vec<Vec4>, leaf: &Leaf) -> u32 {
+    let Some(mask) = &leaf.mask else { return 0 };
+    let position = data.len() as u32;
+    let ([w, h], texels, [x, y, z]) = mask.data();
+    data.push(Vec4::new(w as f32, h as f32, leaf.size.x, leaf.size.y));
+    data.push(Vec4::new(x, y, z, mask.strength.get()));
+    data.extend(texels.iter().map(|&c| color(c, Space::LinearRgba)));
+    position
+}

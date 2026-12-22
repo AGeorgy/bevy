@@ -12,6 +12,7 @@ use bevy::{
 #[derive(Resource, Default)]
 pub(crate) struct Page {
     pub visible: bool,
+    pub expanded: bool,
     profile: usize,
     shared: bool,
     hard_paint: bool,
@@ -33,6 +34,7 @@ pub(super) struct Front;
 #[derive(Component, Clone, Copy, PartialEq)]
 pub(super) enum Action {
     Page,
+    Expanded,
     Profile,
     Paint,
     Mix,
@@ -287,7 +289,7 @@ pub(super) fn update(
         actions
             .iter()
             .find(|(action, node, transform)| {
-                (**action == Action::Page || page.visible)
+                (matches!(**action, Action::Page | Action::Expanded) || page.visible)
                     && node.contains_point(**transform, pos * window.scale_factor())
             })
             .map(|(action, ..)| *action)
@@ -295,9 +297,14 @@ pub(super) fn update(
     let activated = |action, key| clicked == Some(action) || keys.just_pressed(key);
     if activated(Action::Page, KeyCode::KeyB) {
         page.visible = !page.visible;
+        page.expanded = false;
+    }
+    if activated(Action::Expanded, KeyCode::KeyV) {
+        page.visible = false;
+        page.expanded = !page.expanded;
     }
     for (mut v, is_board) in &mut visibility {
-        *v = if is_board == page.visible {
+        *v = if !page.expanded && is_board == page.visible {
             Visibility::Inherited
         } else {
             Visibility::Hidden

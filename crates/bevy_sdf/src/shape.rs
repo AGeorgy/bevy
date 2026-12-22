@@ -24,6 +24,10 @@ pub enum Shape {
     Sweep(Sweep),
     /// Open path or a path with explicit geometric thickness.
     Path(Path),
+    /// A validated analytic field.
+    Primitive(crate::Primitive),
+    /// A connected, open sequence of line segments.
+    Polyline(crate::Polyline),
 }
 
 /// Rounded box with validated adjacent radii.
@@ -31,8 +35,13 @@ pub enum Shape {
 pub struct RoundedBox {
     size: Vec2,
     radii: [f32; 4],
+    profile: crate::CornerProfile,
 }
 impl RoundedBox {
+    /// Selected corner curve.
+    pub fn profile(self) -> crate::CornerProfile {
+        self.profile
+    }
     /// Full dimensions.
     pub fn size(self) -> Vec2 {
         self.size
@@ -150,6 +159,10 @@ impl Shape {
     }
     /// Circular corners in clockwise order from the top left.
     pub fn rounded_box(w: f32, h: f32, radii: [f32; 4]) -> Build {
+        Self::profiled_box(w, h, radii, crate::CornerProfile::Circular)
+    }
+    /// Setbacks are clockwise from the top left and measured along each edge.
+    pub fn profiled_box(w: f32, h: f32, radii: [f32; 4], profile: crate::CornerProfile) -> Build {
         Length::try_from(w)?;
         Length::try_from(h)?;
         for (i, side) in [w, h, w, h].into_iter().enumerate() {
@@ -161,6 +174,7 @@ impl Shape {
         Ok(Self::RoundedBox(RoundedBox {
             size: Vec2::new(w, h),
             radii,
+            profile,
         }))
     }
     /// Closed polygon using the even-odd fill rule.
@@ -272,7 +286,9 @@ impl Shape {
 
     /// True for a trace with no Boolean area.
     pub fn is_open(&self) -> bool {
-        matches!(self, Self::Path(path) if path.radius==0.)
+        matches!(self,Self::Polyline(line) if line.radius()==0.)
+            || matches!(self, Self::Path(path) if path.radius==0.)
+            || matches!(self,Self::Primitive(p) if p.is_open())
     }
 
     /// Distance to a contour or an unsigned open trace. Empty shapes have no contour.
@@ -290,6 +306,8 @@ impl Shape {
             Self::RoundedBox(r) if r.size.min_element() > 0. => Some(distance::rounded(p, *r)),
             Self::Polygon(v) if !v.is_collinear() => distance::polygon(p, v.vertices()),
             Self::Sweep(s) => distance::sweep(p, *s),
+            Self::Polyline(line) => Some(line.distance(p)),
+            Self::Primitive(s) => Some(s.distance(p)),
             Self::Path(path) => distance::path(p, *path),
             _ => None,
         }

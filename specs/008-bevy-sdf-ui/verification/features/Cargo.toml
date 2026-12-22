@@ -65,3 +65,18 @@ required-features = ["drawing"]
 name = "live"
 path = "src/live.rs"
 required-features = ["drawing"]
+
+[[bin]]
+name = "expanded"
+path = "src/expanded.rs"
+required-features = ["drawing"]
+
+[[bin]]
+name = "appearance"
+path = "src/appearance.rs"
+required-features = ["drawing"]
+
+[[bin]]
+name = "ramps"
+path = "src/ramps.rs"
+required-features = ["drawing"]

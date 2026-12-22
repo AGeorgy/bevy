@@ -24,6 +24,14 @@ pub(crate) enum Item {
 
 pub(crate) struct Leaf {
     pub stack: u32,
+    pub size: Vec2,
+    pub mask: Option<bevy_sdf_ui::SdfMask>,
+    pub edits: Option<bevy_sdf_ui::SdfModifiers>,
+    pub gradients: Option<bevy_sdf_ui::SdfGradients>,
+    pub occlusion: Option<bevy_sdf_ui::SdfOcclusion>,
+    pub mode: bevy_sdf_ui::LightMode,
+    pub lighting: Option<bevy_sdf_ui::SdfLighting>,
+    pub effects: Option<bevy_sdf_ui::SdfEffects>,
     pub layers: Vec<(Entity, f32)>,
     pub inverse: Affine2,
     pub origin: Vec2,
@@ -140,6 +148,11 @@ pub(crate) fn extract(
                 Step::Finish(_) => Item::Finish,
                 Step::Empty => Item::Empty,
             };
+            let edits = if matches!(geometry, Item::Shape(_)) {
+                entity.get::<bevy_sdf_ui::SdfModifiers>().cloned()
+            } else {
+                None
+            };
             let open = matches!(&geometry,Item::Shape(s) if s.is_open());
             let mut layers = Vec::new();
             if !operand {
@@ -158,7 +171,39 @@ pub(crate) fn extract(
                 }
                 layers.reverse();
             }
+            let appearance = !matches!(geometry, Item::Combine(_) | Item::Empty);
             items.push(Leaf {
+                edits,
+                mask: if appearance {
+                    entity.get::<bevy_sdf_ui::SdfMask>().cloned()
+                } else {
+                    None
+                },
+                size: source.node.size() * source.node.inverse_scale_factor(),
+                gradients: if appearance {
+                    entity.get::<bevy_sdf_ui::SdfGradients>().cloned()
+                } else {
+                    None
+                },
+                occlusion: if !operand {
+                    entity.get::<bevy_sdf_ui::SdfOcclusion>().cloned()
+                } else {
+                    None
+                },
+                mode: entity
+                    .get::<bevy_sdf_ui::LightMode>()
+                    .copied()
+                    .unwrap_or_default(),
+                lighting: if !operand {
+                    entity.get::<bevy_sdf_ui::SdfLighting>().cloned()
+                } else {
+                    None
+                },
+                effects: if !operand {
+                    entity.get::<bevy_sdf_ui::SdfEffects>().copied()
+                } else {
+                    None
+                },
                 layers,
                 stack,
                 origin: viewport.min.as_vec2(),

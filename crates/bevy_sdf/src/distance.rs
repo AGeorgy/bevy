@@ -3,7 +3,7 @@ use crate::{Path, PathKind, RoundedBox, Sweep};
 use bevy_math::{ops, Vec2};
 use core::f32::consts::TAU;
 
-fn segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+pub(crate) fn segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     let ab = b - a;
     if ab == Vec2::ZERO {
         return p.distance(a);
@@ -61,8 +61,7 @@ pub(crate) fn rounded(p: Vec2, r: RoundedBox) -> f32 {
     .into_iter()
     .zip(r.radii())
     {
-        let corner = sign * p - half + radius;
-        d = d.max(corner.max(Vec2::ZERO).length() + corner.max_element().min(0.) - radius);
+        d = d.max(r.profile().corner(sign * p - half, radius));
     }
     d
 }
@@ -149,7 +148,7 @@ pub(crate) fn path(p: Vec2, path: Path) -> Option<f32> {
 
 // Stationary squared distances are roots of a cubic. Its derivative partitions
 // [0,1] into monotone intervals, including for a reversing collinear curve.
-fn quadratic(p: Vec2, a: Vec2, c: Vec2, b: Vec2) -> f32 {
+pub(crate) fn quadratic(p: Vec2, a: Vec2, c: Vec2, b: Vec2) -> f32 {
     let u = a - 2. * c + b;
     let v = c - a;
     let w = a - p;

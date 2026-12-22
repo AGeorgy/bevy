@@ -9,6 +9,11 @@ use bevy::{
 )]
 #[path = "../../../../../examples/ui/sdf_ui_showcase.rs"]
 mod showcase;
+#[derive(Resource, Default)]
+struct Progress {
+    stage: u8,
+    frame: u32,
+}
 fn main() -> AppExit {
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
@@ -19,22 +24,69 @@ fn main() -> AppExit {
             ..default()
         }))
         .add_plugins(showcase::gallery)
+        .init_resource::<Progress>()
+        .add_systems(
+            PreUpdate,
+            toggle_appearance.after(bevy::input::InputSystems),
+        )
         .add_systems(Update, capture)
         .run()
 }
-fn capture(mut commands: Commands, mut frame: Local<u32>) {
-    *frame += 1;
-    if *frame == 30 {
-        commands.spawn(Screenshot::primary_window()).observe(check);
+fn toggle_appearance(progress: Res<Progress>, mut keys: ResMut<ButtonInput<KeyCode>>) {
+    if progress.stage == 3 {
+        for key in [KeyCode::KeyG, KeyCode::KeyL, KeyCode::KeyE, KeyCode::Space] {
+            if progress.frame == 1 {
+                keys.press(key);
+            }
+            if progress.frame == 2 {
+                keys.release(key);
+            }
+        }
     }
-    if *frame == 60 {
-        commands
-            .spawn(Screenshot::primary_window())
-            .observe(check_boolean);
-    }
-    assert!(*frame < 300);
 }
-fn check(event: On<ScreenshotCaptured>, mut page: ResMut<showcase::booleans::Page>) {
+fn capture(
+    mut commands: Commands,
+    mut progress: ResMut<Progress>,
+    device: Res<bevy::render::renderer::RenderDevice>,
+) {
+    progress.frame += 1;
+    assert!(progress.frame < 300);
+    if progress.stage == 4 {
+        if progress.frame == 4 {
+            device
+                .wgpu_device()
+                .poll(bevy::render::render_resource::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(std::time::Duration::from_secs(30)),
+                })
+                .unwrap();
+            commands.write_message(AppExit::Success);
+        }
+        return;
+    }
+    if progress.frame == if progress.stage == 3 { 8 } else { 30 } {
+        let mut shot = commands.spawn(Screenshot::primary_window());
+        match progress.stage {
+            0 => {
+                shot.observe(check);
+            }
+            1 => {
+                shot.observe(check_boolean);
+            }
+            2 => {
+                shot.observe(check_expanded);
+            }
+            _ => {
+                shot.observe(check_lit);
+            }
+        }
+    }
+}
+fn check(
+    event: On<ScreenshotCaptured>,
+    mut page: ResMut<showcase::booleans::Page>,
+    mut progress: ResMut<Progress>,
+) {
     let image = &event.image;
     if let Some(path) = std::env::var_os("SDF_CAPTURE") {
         image
@@ -65,12 +117,14 @@ fn check(event: On<ScreenshotCaptured>, mut page: ResMut<showcase::booleans::Pag
         assert!(bright > 60, "missing sample {i}");
     }
     page.visible = true;
+    progress.stage = 1;
+    progress.frame = 0;
 }
 
 fn check_boolean(
     event: On<ScreenshotCaptured>,
-    mut commands: Commands,
-    page: Res<showcase::booleans::Page>,
+    mut page: ResMut<showcase::booleans::Page>,
+    mut progress: ResMut<Progress>,
 ) {
     assert!(page.visible);
     let image = &event.image;
@@ -102,5 +156,73 @@ fn check_boolean(
         println!("Boolean tile {i}: {count} bright samples");
         assert!(count > 100);
     }
-    commands.write_message(AppExit::Success);
+    page.visible = false;
+    page.expanded = true;
+    progress.stage = 2;
+    progress.frame = 0;
+}
+fn check_expanded(
+    event: On<ScreenshotCaptured>,
+    mut progress: ResMut<Progress>,
+    page: Res<showcase::booleans::Page>,
+) {
+    assert!(page.expanded);
+    let image = &event.image;
+    if let Some(path) = std::env::var_os("SDF_EXPANDED_CAPTURE") {
+        image
+            .clone()
+            .try_into_dynamic()
+            .unwrap()
+            .to_rgb8()
+            .save(path)
+            .unwrap();
+    }
+    for i in 0..48 {
+        let mut bright = 0;
+        for x in 0..86 {
+            for y in 0..76 {
+                let c = image
+                    .get_color_at(
+                        (59 + 99 * (i % 8) + x) * image.width() / 900,
+                        (56 + 89 * (i / 8) + y) * image.height() / 636,
+                    )
+                    .unwrap()
+                    .to_linear();
+                if c.red.max(c.green).max(c.blue) > 0.25 {
+                    bright += 1;
+                }
+            }
+        }
+        assert!(bright > 20, "missing tile {}", i + 1);
+    }
+    println!("All 44 shapes and four appearance controls visible");
+    progress.stage = 3;
+    progress.frame = 0;
+}
+fn check_lit(
+    event: On<ScreenshotCaptured>,
+    mut progress: ResMut<Progress>,
+    mut cameras: Query<&mut Camera>,
+    lit: Query<&bevy::sdf_ui::SdfLighting>,
+    effects: Query<&bevy::sdf_ui::SdfEffects>,
+) {
+    assert_eq!(lit.iter().count(), 44);
+    assert_eq!(effects.iter().count(), 44);
+    if let Some(path) = std::env::var_os("SDF_LIT_CAPTURE") {
+        event
+            .image
+            .clone()
+            .try_into_dynamic()
+            .unwrap()
+            .to_rgb8()
+            .save(path)
+            .unwrap();
+    }
+    println!("Lighting and effects enabled on all 44 shapes");
+    // Stop submitting new scene work before draining the last Metal frame.
+    for mut camera in &mut cameras {
+        camera.is_active = false;
+    }
+    progress.stage = 4;
+    progress.frame = 0;
 }

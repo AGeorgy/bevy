@@ -23,3 +23,14 @@ mod shape;
 pub use shape::*;
 pub mod boundary;
 pub mod composition;
+mod fields;
+
+mod primitives;
+pub use primitives::{CornerProfile, Formula, PolygonRadius, Primitive};
+
+mod bounds;
+mod paths;
+pub use bounds::{cubic_bounds, quadratic_bounds};
+pub use paths::Polyline;
+
+pub mod modifiers;

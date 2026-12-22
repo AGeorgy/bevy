@@ -23,6 +23,13 @@ impl Plugin for SdfUiRenderPlugin {
         );
         bevy_asset::embedded_asset!(app, "shaders/shape.wesl");
         bevy_shader::load_shader_library!(app, "shaders/paint.wesl");
+        bevy_shader::load_shader_library!(app, "shaders/gradients.wesl");
+        bevy_shader::load_shader_library!(app, "shaders/lights.wesl");
+        bevy_shader::load_shader_library!(app, "shaders/effects.wesl");
+        bevy_shader::load_shader_library!(app, "shaders/modifiers.wesl");
+        bevy_shader::load_shader_library!(app, "shaders/boxes.wesl");
+        bevy_shader::load_shader_library!(app, "shaders/radial.wesl");
+        bevy_shader::load_shader_library!(app, "shaders/curves.wesl");
         bevy_shader::load_shader_library!(app, "shaders/boundary.wesl");
         bevy_shader::load_shader_library!(app, "shaders/composition.wesl");
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
@@ -67,6 +74,7 @@ pub fn local_sample(
     Some(transform.try_inverse()?.transform_point2(viewport) * inverse_scale)
 }
 
+mod appearance;
 mod extract;
 mod pass;
 mod prepare;

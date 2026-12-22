@@ -8,12 +8,19 @@
 //! and Space pauses motion. G toggles grouping in the lower left. Up and
 //! Down adjust the smooth strength, and R restores automatic variation.
 
+//! V or the four-square icon opens the expanded catalogue. G changes gradient,
+//! L toggles lights, E toggles effects and Space pauses the moving source.
+
 #[path = "sdf_ui_showcase/booleans.rs"]
 pub(crate) mod booleans;
+#[path = "../shared/sdf_ui/catalogue.rs"]
+mod catalogue;
+#[path = "sdf_ui_showcase/expanded.rs"]
+mod expanded;
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     prelude::*,
-    sdf::Shape,
+    sdf::{PolygonRadius, Shape},
     sdf_ui::{SdfAntialias, SdfFill, SdfShape, SdfStroke, StrokeWidth},
     sdf_ui_render::SdfUiCamera,
 };
@@ -55,7 +62,10 @@ pub(crate) fn gallery(app: &mut App) {
     app.insert_resource(ClearColor(Color::srgb(0.035, 0.055, 0.10)))
         .add_systems(Startup, setup)
         .init_resource::<booleans::Page>()
-        .add_systems(Update, (booleans::update, navigate).chain());
+        .add_systems(
+            Update,
+            (booleans::update, expanded::update, navigate).chain(),
+        );
 }
 
 fn centered(w: f32, h: f32) -> Node {
@@ -113,6 +123,7 @@ fn setup(mut commands: Commands) {
             },
         ))
         .id();
+    expanded::spawn(&mut commands, root, canvas);
     booleans::spawn(&mut commands, root, canvas);
     for i in 0..COUNT + 2 {
         let tile = commands
@@ -267,7 +278,7 @@ fn navigate(
         };
         view.zoom_at(cursor - center, bevy::math::ops::exp(scroll.delta.y * rate));
     }
-    if page.visible {
+    if page.visible || page.expanded {
         view.pan(delta);
         canvas.translation = Val2::px(view.offset.x, view.offset.y);
         canvas.scale = Vec2::splat(view.zoom * fit);

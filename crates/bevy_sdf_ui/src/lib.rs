@@ -21,9 +21,18 @@ pub use layout::{LayoutNode, SdfNode};
 mod paint;
 mod shape;
 pub use paint::{SdfAntialias, SdfFill, SdfStroke, StrokeAlignment, StrokeWidth};
-pub use shape::SdfShape;
+pub use shape::{SdfModifiers, SdfShape};
 
 mod container;
 pub use container::*;
 mod references;
 pub use references::{SdfUse, Step};
+
+mod lights;
+pub use lights::*;
+
+mod gradients;
+pub use gradients::*;
+
+mod effects;
+pub use effects::*;

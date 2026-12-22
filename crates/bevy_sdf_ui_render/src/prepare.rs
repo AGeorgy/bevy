@@ -28,9 +28,12 @@ pub(crate) fn init(
     commands.insert_resource(Pipeline {
         layout: BindGroupLayoutDescriptor::new(
             "sdf scene",
-            &BindGroupLayoutEntries::single(
+            &BindGroupLayoutEntries::sequential(
                 ShaderStages::FRAGMENT,
-                storage_buffer_read_only_sized(false, None),
+                (
+                    storage_buffer_read_only_sized(false, None),
+                    storage_buffer_read_only_sized(false, None),
+                ),
             ),
         ),
         vertex: vertex.clone(),
@@ -73,6 +76,8 @@ struct Record {
     // Lower and upper signed distance of the band, then AA width in pixels.
     edges: Vec4,
     info: UVec4,
+    style: UVec4,
+    edits: UVec4,
 }
 impl Record {
     fn transform(t: Affine2) -> Self {
@@ -111,6 +116,7 @@ pub(crate) fn prepare(
             .try_fold(0usize, |n, (leaf, contour)| {
                 let points = match &leaf.geometry {
                     Item::Shape(Shape::Polygon(v)) => v.vertices().len(),
+                    Item::Shape(Shape::Polyline(line)) => line.points().len(),
                     _ => 0,
                 };
                 n.checked_add(contour.as_ref().map_or(0, Vec::len))?
@@ -123,12 +129,13 @@ pub(crate) fn prepare(
             .max_storage_buffer_binding_size
             .min(limits.max_buffer_size)
             / Record::min_size();
-        if limits.max_storage_buffers_per_shader_stage == 0
+        if limits.max_storage_buffers_per_shader_stage < 2
             || count.is_none_or(|n| n as u64 > capacity)
         {
             bevy_log::error_once!("SDF view exceeds device storage limits");
             continue;
         }
+        let mut styles = vec![Vec4::ZERO];
         let mut records = Vec::new();
         let mut depth = 0u32;
         let mut peak = 1u32;
@@ -143,6 +150,22 @@ pub(crate) fn prepare(
             let offset = Affine2::from_translation(-leaf.origin);
             let mut record = Record::transform(leaf.inverse * offset);
             let mut points = &[][..];
+            if let Some(edits) = &leaf.edits {
+                use bevy_sdf::modifiers::Operation;
+                record.edits.x = styles.len() as u32;
+                record.edits.y = edits.0.len() as u32;
+                for change in &edits.0 {
+                    let (op, values) = change.parameters();
+                    if (op == Operation::Shell && values.x == 0.)
+                        || (op == Operation::Bands && values.y == 0.)
+                    {
+                        record.edits.z = 1;
+                    }
+                    styles.extend([Vec4::splat(op as u32 as f32), values]);
+                }
+            }
+            record.edits.w = crate::appearance::mask(&mut styles, leaf);
+            record.style = crate::appearance::encode(&mut styles, leaf);
             record.info.y = clips.len() as u32;
             let scale = leaf.inverse.matrix2.x_axis.length().recip();
             record.x.w = scale;
@@ -166,17 +189,29 @@ pub(crate) fn prepare(
                     if !leaf.operand {
                         depth -= 1;
                     }
-                    if leaf.fill.is_some() {
+                    if leaf.fill.is_some() || record.style.x != 0 {
                         record.params.x = 1.;
                     }
                     (12, Vec4::ZERO)
                 }
                 Item::Shape(shape) => match shape {
+                    Shape::Polyline(line) => {
+                        points = line.points();
+                        record.info.w = points.len() as u32;
+                        record.edges.w = line.radius();
+                        (34, Vec4::ZERO)
+                    }
+                    Shape::Primitive(field) => {
+                        let (kind, data, params) = field.parameters();
+                        record.params = params;
+                        (kind as u32, data)
+                    }
                     Shape::Circle(r) => (0, Vec4::splat(r.get())),
                     Shape::Rectangle(w, h) => (1, Vec4::new(w.get() * 0.5, h.get() * 0.5, 0., 0.)),
                     Shape::Ellipse(x, y) => (2, Vec4::new(x.get(), y.get(), 0., 0.)),
                     Shape::RoundedBox(r) => {
                         record.params = Vec4::from_array(r.radii());
+                        record.edges.w = r.profile() as u32 as f32;
                         (3, (r.size() * 0.5).extend(0.).extend(0.))
                     }
                     Shape::Polygon(v) => {
@@ -208,7 +243,7 @@ pub(crate) fn prepare(
                     }
                 },
             };
-            if leaf.operand && kind <= 10 {
+            if leaf.operand && (kind <= 10 || kind >= 15) {
                 depth += 1;
                 peak = peak.max(depth);
             }
@@ -292,13 +327,23 @@ pub(crate) fn prepare(
         if records.is_empty() {
             continue;
         }
+        let max_vectors = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size)
+            / 16;
+        if styles.len() as u64 > max_vectors.min(u64::from(u32::MAX)) {
+            bevy_log::error_once!("SDF appearance data exceeds device storage limits");
+            continue;
+        }
+        let mut style_buffer = StorageBuffer::from(styles);
+        style_buffer.write_buffer(&device, &queue);
         let mut buffer = StorageBuffer::from(records);
         buffer.write_buffer(&device, &queue);
         let id = variants.specialize(&cache, &pipeline, (target.main_texture_format(), peak));
         let group = device.create_bind_group(
             "sdf scene",
             &cache.get_bind_group_layout(&pipeline.layout),
-            &BindGroupEntries::single(&buffer),
+            &BindGroupEntries::sequential((&buffer, &style_buffer)),
         );
         draws.0.insert(view, (id, group));
     }
@@ -314,7 +359,15 @@ fn prepare_contours(items: &[Leaf]) -> Vec<Option<Vec<Span>>> {
         match &item.geometry {
             Item::Shape(s) if item.operand => {
                 let transform = Affine2::from_translation(item.origin) * item.inverse.inverse();
-                stack.push(Boundary::new(s, transform));
+                stack.push(
+                    if item.edits.is_some()
+                        || item.mask.as_ref().is_some_and(|m| m.data().2 != [0.; 3])
+                    {
+                        None
+                    } else {
+                        Boundary::new(s, transform)
+                    },
+                );
             }
             Item::Empty => stack.push(Some(Boundary::empty())),
             Item::Combine(join) => {
