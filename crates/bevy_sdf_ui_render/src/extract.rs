@@ -23,6 +23,7 @@ pub(crate) enum Item {
 }
 
 pub(crate) struct Leaf {
+    pub source: Entity,
     pub stack: u32,
     pub decoration: Option<bevy_sdf_ui::SdfDecoration>,
     pub copies: Option<bevy_sdf_ui::SdfCopies>,
@@ -180,6 +181,7 @@ pub(crate) fn extract(
             }
             let appearance = !matches!(geometry, Item::Combine(_) | Item::Empty);
             items.push(Leaf {
+                source: id,
                 decoration: entity.get::<bevy_sdf_ui::SdfDecoration>().copied(),
                 copies: if matches!(geometry, Item::Shape(_)) {
                     entity.get::<bevy_sdf_ui::SdfCopies>().cloned()

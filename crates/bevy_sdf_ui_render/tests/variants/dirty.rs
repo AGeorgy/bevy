@@ -1,7 +1,7 @@
 //! Rebuild every frame independently as the membership oracle.
 use super::{grid::tiling as grid, tiled::direct};
 #[path = "../../src/variants/dirty.rs"]
-mod tracking;
+pub(super) mod tracking;
 use bevy_math::{Rect, UVec2, Vec2};
 use bevy_sdf_ui_render::diagnostics::Experiment;
 use grid::{Grid, Side};

@@ -319,3 +319,38 @@ One 1920 × 1080 Metal debug screen on Apple M1 Pro used the same 146-entry scen
 Each retained mode requires one 33,177,600-byte layer (31.64 MiB) at Full HD, excluding allocation overhead and existing scene buffers. A cold layer refreshes all 2,040 tiles. Warm-up excludes that cost from the sampled frame times. Saved pixels count the area where the SDF interpreter was skipped, not the final compositing pass or measured GPU instructions. The tile mode reused 1,959 tiles on every edit frame. All 369 tile frames met the budget in this short screen. It does not certify performance on other interactions, platforms or repeated runs. No production default changed.
 
 Elapsed runner time was 17.73 of 180 seconds including startup and all three modes. Raw reports are in `/private/tmp/sdf-persistent.scQFVi/screen`. Showcase SHA-256 `ee57e00fdc1d680b9f303d3cd99e0aecf7b997ce7c39950645d8efbdf3d9a8af` was built from **perf(sdf-ui): add opt-in incremental tile list updates** (`3e5023538`) plus the local O09 changes.
+
+## O10 selective membership
+
+The opt-in `o10-membership` mode uses the O09 retained tile layer and keeps pixel invalidation separate from changes to ordered tile lists. It merges the old and current record addresses. For each address, it removes links to tiles the command left and inserts links to tiles it entered. Retained links keep their sorted positions. Address shifts from payload edits participate in the comparison. The first draw and changes to the view grid require full initialization. Capacity errors discard the incomplete cache. Current scene data and the packed index are still prepared and uploaded each frame.
+
+### Image and edit checks
+
+The reference was the O07 full redraw. Both O09 tiles and O10 matched all 17 frames at 193 × 129. At Full HD, O10 also matched O09 on radius, smooth, scroll, zoom and nested opacity at frame 150. The raw images and logs are in `/private/tmp/sdf-membership.lIhryW/verified`.
+
+| Live edit | Tiles repainted | O10 address insertions and removals |
+|---|---:|---:|
+| Move disk | 6 | 6 |
+| Recolor disk | 4 | 0 |
+| Reparent | 8 | 8 |
+| Narrow clip | 4 | 0 |
+| Move Boolean operand | 8 | 8 |
+| Change light intensity | 35 | 0 |
+| Reorder overlapping disks | 4 | 0 |
+| Enlarge disk | 6 | 2 |
+| Recolor enlarged disk | 6 | 0 |
+
+The overlapping disks exchanged paint order without changing the address sets of the affected tiles. Their colors changed on screen. Lighting with unproven influence still invalidated every tile.
+
+### Full HD recolor screen
+
+One 1920 × 1080 scroll-free scene on Apple M1 Pro Metal, debug via SDF Forge. Ten rectangles changed color per frame among 146 top-level entries. All 292 O10 frames reported material-only changes. Both modes had 1,971 memberships and repainted 81 of 2,040 tiles per frame. The edit count includes each removal and insertion. O09 cleared 81 links and reinserted them each frame. Times are milliseconds.
+
+| Mode | Frames | Membership edits per frame | Median index build | Median frame | p95 frame | Within 16.67 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| O09 tiles | 294 | 162 | 0.274 | 10.066 | 12.420 | 294 |
+| O10 membership | 292 | 0 | 0.223 | 10.182 | 12.192 | 292 |
+
+The index timer covers tile preparation and packing. End-to-end timing also includes extraction, classification, uploads and rendering. The lower index cost did not produce a lower median frame time. This is a single exploratory comparison with no default change.
+
+The complete screen took 11.89 of 180 seconds including startup. Reports are in `/private/tmp/sdf-membership.lIhryW/screen`. Showcase SHA-256 `8e400e9365beb937cb6aea758c88a37343de084f7297ff7000bd878f3d77479a` was built from **perf(sdf-ui): add opt-in persistent tile and layer reuse** (`1b9380574`) plus local O10 changes. Dimensions, counters, activation, median and nearest-rank p95 were rechecked. Formal verification remains deferred.

@@ -1,10 +1,14 @@
 //! Retain ordered command addresses, never pixels. Scene records and styles
 //! stay current even when a tile's membership can be reused.
-use super::grid::{Grid, TileIndex};
+use super::grid::{self, Grid, TileIndex};
+#[path = "incremental.rs"]
+mod incremental;
 use bevy_math::{Rect, UVec2, Vec2, Vec4};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Stats {
+    /// Number of individual list insertions and removals.
+    pub edits: usize,
     /// Commands with changed content, address, or support, including removals.
     pub changed: usize,
     /// Union of old and new affected cells, counted once.
@@ -13,6 +17,7 @@ pub struct Stats {
 
 #[derive(Default, Debug)]
 pub struct Cache {
+    pub selective: bool,
     view: Option<(UVec2, u32, Vec2)>,
     previous: Vec<(usize, Option<Rect>)>,
     cells: Vec<Vec<u32>>,
@@ -88,11 +93,15 @@ impl Cache {
             next.cells.try_reserve_exact(count).ok()?;
             next.cells.resize_with(count, Vec::new);
         }
-        if dirty_tiles > 0 {
+        let mut edits = 0;
+        if next.selective && !reset && dirty_tiles > 0 {
+            edits = incremental::patch(g, origin, &next.previous, ids, bounds, &mut next.cells)?;
+        } else if dirty_tiles > 0 {
             // Rebuild affected cells from the current stream, preserving order
             // and repeated placements. Never retain a shifted record address.
             for (list, &refresh) in next.cells.iter_mut().zip(&dirty) {
                 if refresh {
+                    edits += list.len();
                     list.clear();
                 }
             }
@@ -100,6 +109,7 @@ impl Cache {
                 visit(g, origin, rect, |j| {
                     if dirty[j] {
                         next.cells[j].push(id as u32);
+                        edits += 1;
                     }
                 });
             }
@@ -131,6 +141,7 @@ impl Cache {
                 memberships: size - header,
             },
             Stats {
+                edits,
                 changed: changed_count,
                 dirty_tiles,
             },

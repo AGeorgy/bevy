@@ -197,12 +197,49 @@ pub(crate) struct SurfacePass {
 
 // Keep exact encoded values rather than hashes. A command owns its trailing
 // clip/geometry payload and the range of style vectors emitted for it.
+// Source identity and boundaries of each encoded section for diagnostics.
+// Offsets alone may shift when an earlier shape gains payload.
+struct Sections {
+    source: Entity,
+    start: usize,
+    geometry: core::ops::Range<usize>,
+    material: core::ops::Range<usize>,
+    shading: core::ops::Range<usize>,
+}
 pub(crate) struct Snapshot {
+    sections: Vec<Sections>,
     view: Entity,
     records: Vec<Record>,
     styles: Vec<Vec4>,
 }
 impl Snapshot {
+    fn classify(&self, records: &[Record], styles: &[Vec4], sections: &[Sections]) -> [bool; 5] {
+        let mut kinds = [false; 5];
+        kinds[3] = self.sections.len() != sections.len();
+        for (old, new) in self.sections.iter().zip(sections) {
+            if old.source != new.source {
+                kinds[3] = true;
+                continue;
+            }
+            let a = &self.records[old.start];
+            let b = &records[new.start];
+            kinds[0] |= a.x != b.x || a.y.truncate() != b.y.truncate();
+            let end_a = old.start + 1 + a.info.w as usize + a.info.y as usize;
+            let end_b = new.start + 1 + b.info.w as usize + b.info.y as usize;
+            kinds[1] |= a.info != b.info
+                || a.bounds != b.bounds
+                || a.params != b.params
+                || a.edges != b.edges
+                || self.records[old.start + 1..end_a] != records[new.start + 1..end_b]
+                || self.styles[old.geometry.clone()] != styles[new.geometry.clone()];
+            kinds[2] |= a.color != b.color
+                || a.stroke != b.stroke
+                || a.y.w != b.y.w
+                || self.styles[old.material.clone()] != styles[new.material.clone()];
+            kinds[4] |= self.styles[old.shading.clone()] != styles[new.shading.clone()];
+        }
+        kinds
+    }
     fn changes(
         &self,
         records: &[Record],
@@ -283,6 +320,10 @@ pub(crate) fn prepare(
             .as_deref()
             .is_some_and(crate::variants::Experiment::tracks_changes);
         let mut paint = Vec::new();
+        let selective = experiment
+            .as_deref()
+            .is_some_and(crate::variants::Experiment::selective);
+        let mut sections = Vec::new();
         let mut records = Vec::new();
         let mut depth = 0u32;
         let mut peak = 1u32;
@@ -370,6 +411,7 @@ pub(crate) fn prepare(
             }) {
                 record.filter.x = 1;
             }
+            let material_start = styles.len();
             record.style = crate::appearance::encode(&mut styles, leaf);
             record.info.y = clips.len() as u32;
             let scale = leaf.inverse.matrix2.x_axis.length().recip();
@@ -463,6 +505,19 @@ pub(crate) fn prepare(
             }
             if !leaf.operand && kind == 10 {
                 continue;
+            }
+            if selective {
+                let shading_start = [record.style.z, record.style.w]
+                    .into_iter()
+                    .find(|&v| v != 0)
+                    .map_or(styles.len(), |i| i as usize);
+                sections.push(Sections {
+                    source: leaf.source,
+                    start: records.len(),
+                    geometry: style_start..material_start,
+                    material: material_start..shading_start,
+                    shading: shading_start..styles.len(),
+                });
             }
             record.info.x = kind;
             record.bounds = bounds;
@@ -611,17 +666,22 @@ pub(crate) fn prepare(
         {
             if tracking {
                 let mut snapshot = if let Some(old) = previous.take().filter(|s| s.view == view) {
+                    if selective {
+                        exp.kinds = old.classify(&records, &styles, &sections);
+                    }
                     exp.changes = old.changes(&records, &styles, &paint);
                     old
                 } else {
                     exp.invalidate();
                     exp.changes.clear();
                     Snapshot {
+                        sections: Vec::new(),
                         view,
                         records: Vec::new(),
                         styles: Vec::new(),
                     }
                 };
+                snapshot.sections = sections;
                 snapshot.records.clone_from(&records);
                 snapshot.styles.clone_from(&styles);
                 *history = Some(snapshot);
@@ -1028,6 +1088,48 @@ mod tests {
 mod submission_tests {
     use super::*;
     #[test]
+    fn separate_edit_categories_do_not_depend_on_style_offsets() {
+        let section = |base| Sections {
+            source: Entity::PLACEHOLDER,
+            start: 0,
+            geometry: base..base + 1,
+            material: base + 1..base + 2,
+            shading: base + 2..base + 3,
+        };
+        let old = Snapshot {
+            view: Entity::PLACEHOLDER,
+            sections: vec![section(0)],
+            records: vec![Record::default()],
+            styles: vec![Vec4::ZERO; 3],
+        };
+        let check = |row: Record, styles: &[Vec4], sections: &[Sections]| {
+            old.classify(&[row], styles, sections)
+        };
+        let mut styles = vec![Vec4::ZERO; 4];
+        let mut current = [section(1)];
+        assert_eq!(check(Record::default(), &styles, &current), [false; 5]);
+        for (i, kind) in [(1, 1), (2, 2), (3, 4)] {
+            styles[i] = Vec4::X;
+            let mut expected = [false; 5];
+            expected[kind] = true;
+            assert_eq!(check(Record::default(), &styles, &current), expected);
+            styles[i] = Vec4::ZERO;
+        }
+        let moved = Record {
+            x: Vec4::Z,
+            ..Default::default()
+        };
+        assert_eq!(
+            check(moved, &styles, &current),
+            [true, false, false, false, false]
+        );
+        current[0].source = Entity::from_raw_u32(7).unwrap();
+        assert_eq!(
+            check(Record::default(), &styles, &current),
+            [false, false, false, true, false]
+        );
+    }
+    #[test]
     fn snapshot_tracks_style_and_clip_payload_changes() {
         let mut records = vec![Record::default(); 4];
         records[0].info.y = 1;
@@ -1035,6 +1137,7 @@ mod submission_tests {
         let mut styles = vec![Vec4::ZERO; 3];
         let paint = [(0, 1..2), (2, 2..3)];
         let old = Snapshot {
+            sections: Vec::new(),
             view: Entity::PLACEHOLDER,
             records: records.clone(),
             styles: styles.clone(),

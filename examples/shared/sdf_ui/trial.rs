@@ -124,6 +124,8 @@ pub struct TileObservation {
     pub cells: usize,
     pub empty: Option<(usize, usize)>,
     pub changes: Option<(usize, usize)>,
+    pub edits: Option<usize>,
+    pub kinds: Option<[bool; 5]>,
     pub reuse: Option<[usize; 4]>,
     pub memberships: usize,
     pub unrestricted: usize,
@@ -374,7 +376,7 @@ pub fn run<T>(
     }
     if let Some(name) = executed {
         let mut active = (rejected > 0 || bounded > 0) && fallback.is_none() && name == variant;
-        let persistent = matches!(variant, "o09-layer" | "o09-tiles");
+        let persistent = matches!(variant, "o09-layer" | "o09-tiles" | "o10-membership");
         let compact = persistent
             || variant.starts_with("o05-")
             || matches!(variant, "o06-tiled" | "o07-empty" | "o08-dirty");
@@ -392,6 +394,18 @@ pub fn run<T>(
                     && tile_samples
                         .iter()
                         .any(|t| t.changes.is_some_and(|(_, dirty)| dirty < t.cells));
+                if tile_samples.iter().all(|t| t.edits.is_some()) {
+                    record["membership_edits"] = json!(tile_samples
+                        .iter()
+                        .filter_map(|t| t.edits)
+                        .collect::<Vec<_>>());
+                }
+                if variant == "o10-membership" {
+                    record["change_kinds"] = json!(tile_samples
+                        .iter()
+                        .filter_map(|t| t.kinds)
+                        .collect::<Vec<_>>());
+                }
                 record["incremental"] = json!({
                     "changed_instructions":changes.iter().map(|t|t.0).collect::<Vec<_>>(),
                     "dirty_tiles":changes.iter().map(|t|t.1).collect::<Vec<_>>()

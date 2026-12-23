@@ -11,6 +11,7 @@ enum Mode {
     Direct,
     Empty,
     Dirty,
+    Membership,
     Persistent {
         partial: bool,
     },
@@ -27,6 +28,7 @@ impl Mode {
             Self::Tree => "o02-tree",
             Self::Persistent { partial: false } => "o09-layer",
             Self::Persistent { partial: true } => "o09-tiles",
+            Self::Membership => "o10-membership",
             Self::Dirty => "o08-dirty",
             Self::Empty => "o07-empty",
             Self::Direct => "o06-tiled",
@@ -56,6 +58,7 @@ pub struct Experiment {
     tile_data: Option<TileStats>,
     cache: dirty::Cache,
     pub(crate) changes: Vec<bool>,
+    pub(crate) kinds: [bool; 5],
 }
 /// Single-view tile classification before GPU submission.
 #[derive(Clone, Copy, Debug)]
@@ -66,6 +69,10 @@ pub struct TileStats {
     pub cells: usize,
     /// Changed instructions and refreshed tiles for incremental preparation.
     pub changes: Option<(usize, usize)>,
+    /// Address insertions and removals, separate from pixel damage.
+    pub membership_edits: Option<usize>,
+    /// Effective transform, geometry, material, ordering and shading changes.
+    pub change_kinds: Option<[bool; 5]>,
     /// Retained UI layer work, if available.
     pub reuse: Option<persistent::Stats>,
     /// Empty tile count and corresponding viewport pixels for early return.
@@ -92,6 +99,7 @@ impl Experiment {
             "o02-grid" => Mode::Grid,
             "o02-tree" => Mode::Tree,
             "o06-tiled" => Mode::Direct,
+            "o10-membership" => Mode::Membership,
             "o08-dirty" => Mode::Dirty,
             "o09-layer" => Mode::Persistent { partial: false },
             "o09-tiles" => Mode::Persistent { partial: true },
@@ -104,7 +112,7 @@ impl Experiment {
                 Mode::Tiles(grid::Side::new(pixels).ok_or("Unsupported tile width")?)
             }
             _ => {
-                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial, o05-parallel, o06-tiled, o07-empty, o08-dirty, o09-layer or o09-tiles")
+                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial, o05-parallel, o06-tiled, o07-empty, o08-dirty, o09-layer, o09-tiles or o10-membership")
             }
         };
         Ok(Self {
@@ -137,6 +145,7 @@ impl Experiment {
                     | Mode::Direct
                     | Mode::Empty
                     | Mode::Dirty
+                    | Mode::Membership
                     | Mode::Persistent { .. }
             )
         {
@@ -165,13 +174,14 @@ impl Experiment {
                 | Mode::Direct
                 | Mode::Empty
                 | Mode::Dirty
+                | Mode::Membership
                 | Mode::Persistent { .. }
         ) && self.bounded > 0)
             .then_some(&self.limits)
     }
     /// Distinguish active guards from viewport-wide fallback.
     pub fn engaged(&self) -> bool {
-        if matches!(self.requested, Mode::Persistent { .. }) {
+        if matches!(self.requested, Mode::Persistent { .. } | Mode::Membership) {
             return self
                 .tile_data
                 .and_then(|t| t.reuse)
@@ -197,6 +207,7 @@ impl Experiment {
                 | Mode::Direct
                 | Mode::Empty
                 | Mode::Dirty
+                | Mode::Membership
                 | Mode::Persistent { .. }
         ) {
             return self
@@ -227,16 +238,25 @@ impl Experiment {
         self.bounded = 0;
         self.grid = None;
         self.tile_data = None;
+        self.kinds = [false; 5];
+    }
+    pub(crate) fn selective(&self) -> bool {
+        self.actual == Mode::Membership
     }
     pub(crate) fn tracks_changes(&self) -> bool {
-        matches!(self.actual, Mode::Dirty | Mode::Persistent { .. })
+        matches!(
+            self.actual,
+            Mode::Dirty | Mode::Membership | Mode::Persistent { .. }
+        )
     }
     pub(crate) fn persistent(&self) -> bool {
-        matches!(self.actual, Mode::Persistent { .. })
+        matches!(self.actual, Mode::Persistent { .. } | Mode::Membership)
     }
     pub(crate) fn reuse_plan(&mut self, valid: bool) -> Option<persistent::Plan> {
-        let Mode::Persistent { partial } = self.actual else {
-            return None;
+        let partial = match self.actual {
+            Mode::Persistent { partial } => partial,
+            Mode::Membership => true,
+            _ => return None,
         };
         let plan = persistent::plan(self.grid?, &self.cache.dirty, valid, partial);
         self.tile_data.as_mut()?.reuse = Some(plan.stats);
@@ -251,13 +271,13 @@ impl Experiment {
     pub(crate) fn direct(&self) -> bool {
         matches!(
             self.actual,
-            Mode::Direct | Mode::Empty | Mode::Dirty | Mode::Persistent { .. }
+            Mode::Direct | Mode::Empty | Mode::Dirty | Mode::Membership | Mode::Persistent { .. }
         )
     }
     pub(crate) fn skips_empty(&self) -> bool {
         matches!(
             self.actual,
-            Mode::Empty | Mode::Dirty | Mode::Persistent { .. }
+            Mode::Empty | Mode::Dirty | Mode::Membership | Mode::Persistent { .. }
         )
     }
     pub(crate) fn fallback_to_bounds(&mut self) {
@@ -286,6 +306,7 @@ impl Experiment {
         let budget = max_vectors.saturating_sub(base + 1);
         let mut entries = self.limits.len();
         let mut changes = None;
+        let mut membership_edits = None;
         let index = if base <= 1 << 24 && budget > 0 {
             // The neighboring lane used by screen derivatives needs its field
             // even when that lane falls in a different tile.
@@ -300,12 +321,14 @@ impl Experiment {
                     .unzip();
                 entries = starts.len();
                 if self.tracks_changes() {
+                    self.cache.selective = self.actual == Mode::Membership;
                     let changed = &self.changes;
                     self.cache
                         .update(grid, origin, &support, &starts, budget, |i| {
                             changed.get(i).copied().unwrap_or(true)
                         })
                         .map(|(index, stats)| {
+                            membership_edits = Some(stats.edits);
                             changes = Some((stats.changed, stats.dirty_tiles));
                             index
                         })
@@ -339,6 +362,8 @@ impl Experiment {
             memberships: index.memberships,
             reuse: None,
             changes,
+            membership_edits,
+            change_kinds: self.selective().then_some(self.kinds),
             empty: self.skips_empty().then(|| empty::count(grid, &index)),
             unrestricted: if self.direct() {
                 0
@@ -361,6 +386,7 @@ impl Experiment {
             | Mode::Direct
             | Mode::Empty
             | Mode::Dirty
+            | Mode::Membership
             | Mode::Persistent { .. } => {
                 self.actual = self.requested;
                 if let Mode::Tiles(side) = self.requested {
@@ -562,6 +588,7 @@ mod tests {
 
     fn offscreen(stack: u32) -> Leaf {
         Leaf {
+            source: Entity::PLACEHOLDER,
             stack,
             decoration: None,
             copies: None,

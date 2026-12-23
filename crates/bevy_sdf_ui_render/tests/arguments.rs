@@ -149,3 +149,19 @@ fn reuse_is_a_development_only_showcase_script() {
     assert!(Request::parse(&args, false).is_err());
     assert!(Case::parse("reuse", true).is_err());
 }
+
+#[test]
+fn recolor_is_a_short_showcase_comparison() {
+    let args: Vec<_> = "--screen-v1 recolor --report /private/tmp/sdf-recolor-args.json"
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    let Request::Bench(b) = Request::parse(&args, true).unwrap() else {
+        panic!()
+    };
+    assert!(b.screen);
+    assert_eq!(b.id, "recolor");
+    assert_eq!(b.size, [1920, 1080]);
+    assert!(Request::parse(&args, false).is_err());
+    assert!(Case::parse("recolor", true).is_err());
+}

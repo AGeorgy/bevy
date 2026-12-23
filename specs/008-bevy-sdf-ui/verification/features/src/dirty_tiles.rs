@@ -32,7 +32,7 @@ fn main() -> AppExit {
     let mode = std::env::args().nth(1).unwrap();
     assert!(matches!(
         mode.as_str(),
-        "o07-empty" | "o08-dirty" | "o09-layer" | "o09-tiles"
+        "o07-empty" | "o08-dirty" | "o09-layer" | "o09-tiles" | "o10-membership"
     ));
     app.sub_app_mut(RenderApp)
         .insert_resource(Experiment::select(&mode).unwrap())
@@ -48,7 +48,10 @@ fn observe(e: Res<Experiment>) {
             println!("cache {stats:?}");
         }
         if let Some((changed, dirty)) = t.changes {
-            println!("changed {changed} dirty {dirty}/{}", t.cells);
+            println!(
+                "changed {changed} dirty {dirty}/{} edits {:?} kinds {:?}",
+                t.cells, t.membership_edits, t.change_kinds
+            );
         }
     }
 }
@@ -181,6 +184,34 @@ fn check(
         }
         11 => {
             color.0 = Color::srgb_u8(22, 155, 202);
+        }
+        12 => {
+            let disk = |x, color| {
+                (
+                    ChildOf(scene.panel),
+                    node(x, 27, 2, 2),
+                    SdfShape(Shape::circle(12.).unwrap()),
+                    SdfFill::solid(color).unwrap(),
+                )
+            };
+            let first = commands
+                .spawn(disk(20, LinearRgba::new(1., 0., 0., 0.7)))
+                .id();
+            commands.spawn(disk(28, LinearRgba::new(0., 0., 1., 0.7)));
+            scene.disk = first;
+        }
+        13 => {
+            commands.entity(scene.disk).insert(ZIndex(1));
+        }
+        14 => {
+            commands
+                .entity(scene.disk)
+                .insert(SdfShape(Shape::circle(18.).unwrap()));
+        }
+        15 => {
+            commands
+                .entity(scene.disk)
+                .insert(SdfFill::solid(LinearRgba::new(0., 1., 0., 0.7)).unwrap());
         }
         _ => {
             commands.write_message(AppExit::Success);

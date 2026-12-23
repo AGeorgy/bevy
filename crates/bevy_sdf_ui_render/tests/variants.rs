@@ -65,3 +65,6 @@ mod dirty;
 
 #[path = "variants/persistent.rs"]
 mod persistent;
+
+#[path = "variants/incremental.rs"]
+mod incremental;

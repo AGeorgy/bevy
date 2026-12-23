@@ -144,7 +144,7 @@ impl Request {
                 if !path.is_absolute() || path.exists() {
                     return Err("Expected new absolute report path");
                 }
-                let case = if show && id == "reuse" {
+                let case = if show && matches!(id.as_str(), "reuse" | "recolor") {
                     Case::Script("radius".into())
                 } else {
                     Case::parse(id, show)?

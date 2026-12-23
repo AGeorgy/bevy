@@ -481,6 +481,14 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
             };
             let angle = core::f32::consts::TAU * (t.rem_euclid(10.) / 10.) as f32;
             let u = (1. - Vec2::from_angle(angle).x) * 0.5;
+            if input.screen && input.id == "recolor" {
+                for &entity in entities.iter().take(130).skip(2).step_by(13) {
+                    *world
+                        .get_mut::<bevy::sdf_ui::SdfFill>(entity)
+                        .ok_or("Missing recolor fill")? = draw::fill([u, 0.2, 1. - u], 1.);
+                }
+                return Ok(());
+            }
             let list = match case {
                 Case::Stress {
                     count,
@@ -539,6 +547,8 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
                         cells: t.cells,
                         empty: t.empty,
                         changes: t.changes,
+                        edits: t.membership_edits,
+                        kinds: t.change_kinds,
                         reuse: t
                             .reuse
                             .map(|s| [s.bytes, s.misses, s.invalidated, s.saved_pixels]),

@@ -221,3 +221,18 @@ python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o09" --case r
 ```
 
 The development-only reuse script holds the radius scene still until 1.5 seconds, then begins local radius edits. Separate the phases by sample start time. Inspect `cache.layer_bytes`, `cache.invalidated`, `cache.misses` and `cache.saved_pixels`. Misses count tiles requiring a shape redraw. Check actual mode and fallback before drawing conclusions.
+
+### Selective tile membership
+
+Use a fresh evidence directory. Compare live edits against O07 and time one Full HD recolor sequence against O09 tiles.
+
+```sh
+for mode in o07-empty o09-tiles o10-membership; do
+    mkdir "$EVIDENCE/$mode"
+    SDF_EVIDENCE="$EVIDENCE/$mode" docs/agents/sdf-forge run --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml --features drawing --bin dirty_tiles -- "$mode"
+    diff -rq "$EVIDENCE/o07-empty" "$EVIDENCE/$mode"
+done
+python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o10" --case recolor --control o09-tiles --variants o10-membership
+```
+
+The development-only recolor scene animates the fill of ten rectangles without moving them. Each O10 `change_kinds` array lists transform, geometry (including clips), material, ordering and shading flags in that order. Check that the material flag is set, `membership_edits` remains zero and `incremental.dirty_tiles` stays positive. The edit count measures individual list insertions and removals. It does not include repacking or GPU upload.
