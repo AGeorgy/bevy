@@ -1,3 +1,6 @@
+//! Pass `--variant o10-membership` to try incremental tile membership in the
+//! interactive gallery. With no arguments the gallery uses the untuned renderer.
+//!
 //! Drag a tile horizontally to edit its shape. Drag the gaps to pan and zoom
 //! with a wheel or pinch. Select the bottom controls to edit geometry,
 //! thickness, rotation, opacity or edge softness. The last two large tiles toggle fixed width and
@@ -36,9 +39,10 @@ pub(crate) mod expanded;
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     prelude::*,
+    render::RenderApp,
     sdf::{CornerProfile, PolygonRadius, Shape},
     sdf_ui::{SdfAntialias, SdfFill, SdfShape, SdfStroke, StrokeWidth},
-    sdf_ui_render::SdfUiCamera,
+    sdf_ui_render::{diagnostics::Experiment, SdfUiCamera},
 };
 #[path = "../shared/sdf_ui/controls.rs"]
 mod controls;
@@ -72,9 +76,17 @@ mod capture;
 #[path = "../shared/sdf_ui/workload.rs"]
 mod workload;
 
+fn gallery_variant(args: &[String]) -> Option<&str> {
+    match args {
+        [] => Some("untuned"),
+        [flag, name] if flag == "--variant" && name == "o10-membership" => Some(name),
+        _ => None,
+    }
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if !args.is_empty() {
+    let Some(variant) = gallery_variant(&args) else {
         if let Err(e) = if args.get(1).is_some_and(|id| id.starts_with("audit-")) {
             workload::args::selection(&args)
                 .map_err(Into::into)
@@ -86,11 +98,14 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    };
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins).add_plugins(gallery);
+    if variant != "untuned" {
+        app.sub_app_mut(RenderApp)
+            .insert_resource(Experiment::select(variant).expect("known gallery variant"));
     }
-    App::new()
-        .add_plugins(DefaultPlugins)
-        .add_plugins(gallery)
-        .run();
+    app.run();
 }
 
 pub(crate) fn gallery(app: &mut App) {
@@ -486,6 +501,20 @@ fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gallery_accepts_only_the_standalone_o10_selector_or_no_arguments() {
+        assert_eq!(gallery_variant(&[]), Some("untuned"));
+        let selector = ["--variant", "o10-membership"].map(String::from);
+        assert_eq!(gallery_variant(&selector), Some("o10-membership"));
+        assert_eq!(gallery_variant(&selector[..1]), None);
+        assert_eq!(
+            gallery_variant(&["--variant".into(), "o06-tiled".into()]),
+            None
+        );
+        let capture = ["--capture-v1", "scroll", "--variant", "o10-membership"].map(String::from);
+        assert_eq!(gallery_variant(&capture), None);
+    }
+
     #[test]
     fn all_viewer_cases_build_and_remove_their_operands() {
         let mut world = World::new();
