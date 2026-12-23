@@ -231,3 +231,24 @@ The opt-in `o06-tiled` mode uses 32 px tiles and serial preparation. Each tile l
 The initial implementation copied all 88 Boolean steps to every tile. The revision bounds a complete eligible group as a unit and keeps unsupported programs unrestricted. At the same 1080p frame 150, the prepared table went from 180,463 memberships and 730,032 bytes to 1,743 memberships and 15,152 bytes. These counts describe the prepared data, not hardware fragment counters. The timing comparison includes the group-bound change and the traversal change. Neither effect is isolated by this screen.
 
 The first attempt took 19.67 seconds. The runner charged 20 seconds to the next attempt, which used another 14.38 seconds. Total charged time was 34.38 of 180 seconds. The short unpaired comparison is exploratory, especially the six-frame control. No frame met the 16.67 ms target. Other hardware and formal sweeps remain unverified. Showcase SHA-256 values were `602726842e047c51e99c2ef35f7028cc50f58f8c082f060c043e497983f360b7` and `6a6a048a7fbf2ea3b0ecb013ac0c88f1ee97debe3cf8f06578c0509edfc57519`, respectively.
+
+## O07 empty tile exits
+
+The opt-in `o07-empty` shader reads the complete tile interval before loading the draw base, seeking within the list or setting up the interpreter. Equal offsets return premultiplied transparent black. The render pass still performs the current camera clear or load and preserves the backdrop through blending. A nonempty global interval stays on the O06 path even if a particular draw contributes nothing. Layer markers and unknown support conservatively retain work.
+
+### Correctness
+
+Twelve byte-for-byte checks passed on macOS debug Metal. At 481 × 323 the new mode matched untuned scroll, zoom, sparse and dense frames at phase 150. At 1920 × 1080 it matched untuned scroll frames 0, 73, 150 and 299. Both O06 and O07 also matched a second 1080p scroll check at frame 150 and the archived 193 × 165 nested-opacity fixture at frame 150. The latter had no empty cells. The separate same-target probe verified black, red, green and blue backgrounds in order with no stale disk pixels.
+
+### Full HD development screen
+
+One 1920 × 1080 scroll screen on the Apple M1 Pro. The elapsed time including startup was 12.01 of 180 seconds. Both modes accounted for 146 entries and engaged without fallback. Times are milliseconds. The local reports are in `/private/tmp/sdf-empty.NhwnRX/screen`. Showcase SHA-256 `383c1a54bc31c82bb7fc15a4f3ae74e8d10d31e53dbc89401cfd9f18f1f67598`.
+
+| Mode | Frames | Median index build | Median frame | p95 frame | Within 16.67 ms |
+|---|---:|---:|---:|---:|---:|
+| O06 direct traversal | 119 | 0.211 | 25.30 | 34.58 | 0 |
+| O07 empty tile exit | 128 | 0.281 | 23.15 | 32.97 | 4 |
+
+The current-frame tables identified 837–1,080 empty cells out of 2,040. Accounting for the partial bottom row, an average of 943,328 pixels (45.5%) qualified for the shortcut. These are geometric counts, not measured GPU invocations. Both paths launch fullscreen fragments, so O07 avoids zero fragment launches. O06 already evaluates no distance fields for empty lists, so O07 saves zero additional field evaluations there. The change skips per-fragment setup for those pixels. Active-only dispatch remains O22.
+
+Raw medians, p95, dimensions, activation and empty-area accounting were checked. This one screen does not certify a speedup or satisfy the 60 Hz target. The original default is unchanged. No exhaustive sweep or other device test ran.

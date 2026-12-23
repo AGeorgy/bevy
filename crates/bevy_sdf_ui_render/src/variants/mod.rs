@@ -9,6 +9,7 @@ enum Mode {
     Tree,
     Bounds,
     Direct,
+    Empty,
     Tiles(grid::Side),
     Lists {
         parallel: bool,
@@ -20,6 +21,7 @@ impl Mode {
             Self::Untuned => "untuned",
             Self::Grid => "o02-grid",
             Self::Tree => "o02-tree",
+            Self::Empty => "o07-empty",
             Self::Direct => "o06-tiled",
             Self::Bounds => "o03-bounds",
             Self::Lists { parallel: false } => "o05-serial",
@@ -53,6 +55,9 @@ pub struct TileStats {
     pub side: u32,
     /// Number of tiles including empty cells.
     pub cells: usize,
+    /// Empty tile count and corresponding viewport pixels for early return.
+    /// These are coverage counts, not avoided GPU fragment invocations.
+    pub empty: Option<(usize, usize)>,
     /// Number of entry-to-tile links, including unrestricted expression steps.
     pub memberships: usize,
     /// Number of unrestricted entries retained in the interpreter.
@@ -73,7 +78,8 @@ impl Experiment {
             "untuned" => Mode::Untuned,
             "o02-grid" => Mode::Grid,
             "o02-tree" => Mode::Tree,
-            "o06-tiled"=>Mode::Direct,
+            "o06-tiled" => Mode::Direct,
+            "o07-empty" => Mode::Empty,
             "o03-bounds" => Mode::Bounds,
             "o05-serial" => Mode::Lists { parallel: false },
             "o05-parallel" => Mode::Lists { parallel: true },
@@ -82,7 +88,7 @@ impl Experiment {
                 Mode::Tiles(grid::Side::new(pixels).ok_or("Unsupported tile width")?)
             }
             _ => {
-                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial, o05-parallel or o06-tiled")
+                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial, o05-parallel, o06-tiled or o07-empty")
             }
         };
         Ok(Self {
@@ -107,7 +113,7 @@ impl Experiment {
         if self.actual == Mode::Bounds
             && matches!(
                 self.requested,
-                Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct
+                Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct | Mode::Empty
             )
         {
             return Some("Tile index exceeds capacity");
@@ -129,15 +135,22 @@ impl Experiment {
     pub(crate) fn limits(&self) -> Option<&[Option<Rect>]> {
         (matches!(
             self.actual,
-            Mode::Bounds | Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct
+            Mode::Bounds | Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct | Mode::Empty
         ) && self.bounded > 0)
             .then_some(&self.limits)
     }
     /// Distinguish active guards from viewport-wide fallback.
     pub fn engaged(&self) -> bool {
+        if self.requested == Mode::Empty {
+            return self.skips_empty()
+                && self
+                    .tile_data
+                    .and_then(|t| t.empty)
+                    .is_some_and(|(n, _)| n > 0);
+        }
         if matches!(
             self.requested,
-            Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct
+            Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct | Mode::Empty
         ) {
             return self
                 .tile_data
@@ -148,6 +161,7 @@ impl Experiment {
 }
 
 mod bounds;
+mod empty;
 mod grid;
 mod lists;
 mod tiled;
@@ -166,7 +180,10 @@ impl Experiment {
         self.tile_data = None;
     }
     pub(crate) fn direct(&self) -> bool {
-        self.actual == Mode::Direct
+        matches!(self.actual, Mode::Direct | Mode::Empty)
+    }
+    pub(crate) fn skips_empty(&self) -> bool {
+        self.actual == Mode::Empty
     }
     pub(crate) fn fallback_to_bounds(&mut self) {
         self.actual = Mode::Bounds;
@@ -232,6 +249,7 @@ impl Experiment {
             side: grid.side.pixels(),
             cells: grid.cols as usize * grid.rows as usize,
             memberships: index.memberships,
+            empty: self.skips_empty().then(|| empty::count(grid, &index)),
             unrestricted: if self.direct() {
                 0
             } else {
@@ -247,7 +265,7 @@ impl Experiment {
     pub(crate) fn filter(&mut self, leaves: &mut Vec<Leaf>, size: Vec2) {
         let index = match self.requested {
             Mode::Untuned => return,
-            Mode::Bounds | Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct => {
+            Mode::Bounds | Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct | Mode::Empty => {
                 self.actual = self.requested;
                 if let Mode::Tiles(side) = self.requested {
                     self.grid = grid::Grid::new(size.as_uvec2(), side);
@@ -503,6 +521,34 @@ mod tests {
         e.begin();
         e.filter(&mut leaves, Vec2::new(128., 32.));
         assert!(e.limits().is_none());
+    }
+
+    #[test]
+    fn early_return_requires_a_wholly_empty_tile() {
+        let mut mode = Experiment::select("o07-empty").unwrap();
+        let mut leaves = vec![offscreen(0), offscreen(1)];
+        for (i, leaf) in leaves.iter_mut().enumerate() {
+            leaf.inverse =
+                bevy_math::Affine2::from_translation(-Vec2::new(16. + i as f32 * 32., 16.));
+        }
+        let mut run = |leaves: &mut Vec<Leaf>| {
+            mode.begin();
+            mode.filter(leaves, Vec2::new(64., 32.));
+            let mut styles = vec![bevy_math::Vec4::ZERO];
+            assert!(mode.pack_tiles(
+                &mut styles,
+                Vec2::ZERO,
+                20,
+                (0..leaves.len()).map(|i| (i, Some(i)))
+            ));
+            (mode.engaged(), mode.tiles().unwrap().empty)
+        };
+        // One candidate per tile still leaves no empty cells.
+        assert_eq!(run(&mut leaves), (false, Some((0, 0))));
+        leaves.pop();
+        assert_eq!(run(&mut leaves), (true, Some((1, 1024))));
+        leaves[0].inverse = bevy_math::Affine2::from_translation(Vec2::splat(100.));
+        assert_eq!(run(&mut leaves), (true, Some((2, 2048))));
     }
 
     #[test]

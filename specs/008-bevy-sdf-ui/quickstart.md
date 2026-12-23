@@ -180,3 +180,14 @@ python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o06" --case s
 ```
 
 O06 stores explicit record addresses for every tile instruction. The reported `unrestricted` count is zero because no step is implicit. Membership counts describe the prepared stream. They do not measure shader invocations.
+
+### Empty tile exits
+
+Use `o07-empty` with the same direct tile lists as `o06-tiled`. Run the same-target check before the budgeted screen.
+
+```sh
+docs/agents/sdf-forge run --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml --features drawing --bin empty_tiles
+python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o07" --case scroll --control o06-tiled --variants o07-empty
+```
+
+The report's `early_exit` section counts empty cells and eligible viewport pixels per frame. A tile with any instruction remains eligible for traversal. Check activation and fallback separately. Do not equate eligible area with avoided fragment launches or saved distance evaluations.

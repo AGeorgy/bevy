@@ -528,6 +528,7 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
                     .map(|t| trial::TileObservation {
                         side: t.side,
                         cells: t.cells,
+                        empty: t.empty,
                         memberships: t.memberships,
                         unrestricted: t.unrestricted,
                         bands: t.bands,

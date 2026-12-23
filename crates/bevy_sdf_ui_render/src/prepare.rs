@@ -64,7 +64,7 @@ pub(crate) enum Evaluation {
     Bounds,
     Mask,
     Lists,
-    Candidates,
+    Candidates { skip_empty: bool },
 }
 impl SpecializedRenderPipeline for Pipeline {
     type Key = (TextureFormat, u32, Stage, bool, Evaluation);
@@ -90,9 +90,16 @@ impl SpecializedRenderPipeline for Pipeline {
                     ShaderDefVal::Bool("SDF_LISTS".into(), evaluation == Evaluation::Lists),
                     ShaderDefVal::Bool(
                         "SDF_CANDIDATES".into(),
-                        evaluation == Evaluation::Candidates,
+                        matches!(evaluation, Evaluation::Candidates { .. }),
                     ),
-                    ShaderDefVal::Bool("SDF_STANDARD".into(), evaluation != Evaluation::Candidates),
+                    ShaderDefVal::Bool(
+                        "SDF_EMPTY".into(),
+                        matches!(evaluation, Evaluation::Candidates { skip_empty: true }),
+                    ),
+                    ShaderDefVal::Bool(
+                        "SDF_STANDARD".into(),
+                        !matches!(evaluation, Evaluation::Candidates { .. }),
+                    ),
                     ShaderDefVal::Bool("SDF_SOURCE".into(), stage == Stage::Source),
                     ShaderDefVal::Bool("SDF_COMPOSITE".into(), stage == Stage::Composite),
                 ],
@@ -538,7 +545,9 @@ pub(crate) fn prepare(
                 instructions(&records),
             ) {
                 evaluation = if exp.direct() {
-                    Evaluation::Candidates
+                    Evaluation::Candidates {
+                        skip_empty: exp.skips_empty(),
+                    }
                 } else if exp.uses_lists() {
                     Evaluation::Lists
                 } else {
@@ -665,7 +674,7 @@ pub(crate) fn prepare(
                     .into_iter()
                     .map(|range| {
                         let mut chunk = records[range.clone()].to_vec();
-                        if evaluation == Evaluation::Candidates {
+                        if matches!(evaluation, Evaluation::Candidates { .. }) {
                             chunk.push(Record {
                                 info: UVec4::new(range.start as u32, 0, 0, 0),
                                 ..Default::default()

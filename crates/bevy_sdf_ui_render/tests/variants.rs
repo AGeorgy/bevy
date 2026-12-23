@@ -56,3 +56,6 @@ mod lists;
 
 #[path = "variants/tiled.rs"]
 mod tiled;
+
+#[path = "variants/empty.rs"]
+mod empty;

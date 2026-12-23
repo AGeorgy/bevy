@@ -122,6 +122,7 @@ pub mod comparisons;
 pub struct TileObservation {
     pub side: u32,
     pub cells: usize,
+    pub empty: Option<(usize, usize)>,
     pub memberships: usize,
     pub unrestricted: usize,
     pub bands: usize,
@@ -371,18 +372,25 @@ pub fn run<T>(
     }
     if let Some(name) = executed {
         let mut active = (rejected > 0 || bounded > 0) && fallback.is_none() && name == variant;
-        if variant.starts_with("o04-") || (variant.starts_with("o05-") || variant == "o06-tiled") {
+        let compact = variant.starts_with("o05-") || matches!(variant, "o06-tiled" | "o07-empty");
+        if variant.starts_with("o04-") || compact {
             let frame_count = if diagnostic { 1 } else { samples.len() };
             active &= tile_samples
                 .iter()
                 .any(|t| t.memberships < t.entries * t.cells)
                 && tile_samples.len() == frame_count;
+            if variant == "o07-empty" {
+                let empty: Vec<_> = tile_samples.iter().filter_map(|t| t.empty).collect();
+                active &= empty.len() == frame_count && empty.iter().any(|&(cells, _)| cells > 0);
+                record["early_exit"] = json!({
+                    "empty_cells":empty.iter().map(|t|t.0).collect::<Vec<_>>(),
+                    "eligible_pixels":empty.iter().map(|t|t.1).collect::<Vec<_>>(),
+                    "avoided_fragment_launches":0,
+                    "additional_field_evaluations_saved_vs_o06":0
+                });
+            }
             if let Some(first) = tile_samples.first() {
-                let storage = if variant.starts_with("o05-") || variant == "o06-tiled" {
-                    "list_bytes"
-                } else {
-                    "mask_bytes"
-                };
+                let storage = if compact { "list_bytes" } else { "mask_bytes" };
                 record["tiles"] = json!({"side":first.side,"cells":first.cells,"frames":tile_samples.len(),
                     "entries":tile_samples.iter().map(|t|t.entries).collect::<Vec<_>>(),
                     "memberships":tile_samples.iter().map(|t|t.memberships).collect::<Vec<_>>(),

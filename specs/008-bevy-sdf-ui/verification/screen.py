@@ -65,7 +65,7 @@ def main():
                 or row["binary"].split()[0] != meta["binary_sha256"]
                 or "ERROR" in path.with_suffix(".log").read_text()):
             raise RuntimeError(f"Check {path}")
-        if row["outcome"] == "screened" and mode.startswith(("o04-", "o05-", "o06-")):
+        if row["outcome"] == "screened" and mode.startswith(("o04-", "o05-", "o06-", "o07-")):
             if not row["experiment"]["fallback"]:
                 tile_counts(row)
         print(mode, row["outcome"], row["timing"], row.get("experiment"), flush=True)

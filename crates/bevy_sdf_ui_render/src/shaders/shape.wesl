@@ -1,5 +1,6 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import package::shaders::variants::bounds::outside_support;
+import package::shaders::variants::empty::empty_tile;
 import package::shaders::variants::tiled::{draw_range,quad_step};
 import package::shaders::variants::lists::{list_word,list_range,list_seek};
 import package::shaders::variants::grid::{tile_row,tile_contains};
@@ -554,13 +555,6 @@ fn neighbor_distance(leaf:Record,first:u32,start:u32,pixel:vec2<f32>)->f32{
 
 @fragment
 fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    var result = vec4(0.0);
-    var stack: array<Sample,STACK_DEPTH>;
-    var derivatives:array<vec2<f32>,STACK_DEPTH>;
-    var depth = 0u;
-    var layers: array<vec4<f32>,STACK_DEPTH>;
-    var layer_depth=0u;
-    var group_start=0u;
     var candidates=vec2(0u);
     @if(SDF_LISTS) {candidates=list_range(in.position.xy);}
     var row=0u;
@@ -568,10 +562,22 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var base=0u;
     var limit=arrayLength(&scene);
     @if(SDF_CANDIDATES) {
+        let offsets=list_range(in.position.xy);
+        @if(SDF_EMPTY) {
+            // Transparent premultiplied source preserves the current backdrop.
+            if empty_tile(offsets) {return vec4(0.0);}
+        }
         limit-=1u;
         base=scene[limit].info.x;
-        candidates=draw_range(in.position.xy,base,limit);
+        candidates=draw_range(offsets,base,limit);
     }
+    var result = vec4(0.0);
+    var stack: array<Sample,STACK_DEPTH>;
+    var derivatives:array<vec2<f32>,STACK_DEPTH>;
+    var depth = 0u;
+    var layers: array<vec4<f32>,STACK_DEPTH>;
+    var layer_depth=0u;
+    var group_start=0u;
     var index = 0u;
     while index < limit {
         @if(SDF_CANDIDATES) {

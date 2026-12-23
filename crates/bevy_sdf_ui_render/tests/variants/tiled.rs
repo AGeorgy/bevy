@@ -2,7 +2,7 @@
 //! straddling a tile boundary, including the final partial tile.
 use super::grid::tiling as grid;
 #[path = "../../src/variants/tiled.rs"]
-mod direct;
+pub(super) mod direct;
 use super::lists::compact as lists;
 use bevy_math::{Rect, UVec2, Vec2, Vec4};
 use bevy_sdf_ui_render::diagnostics::Experiment;

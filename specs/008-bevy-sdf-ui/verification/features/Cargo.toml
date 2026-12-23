@@ -116,3 +116,8 @@ required-features = ["drawing"]
 name = "edges"
 path = "src/edges.rs"
 required-features = ["drawing"]
+
+[[bin]]
+name = "empty_tiles"
+path = "src/empty_tiles.rs"
+required-features = ["drawing"]
