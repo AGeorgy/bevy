@@ -1,6 +1,29 @@
 # SDF UI validation guide
 
-The working renderer has passed the local [correctness gate](evidence/correctness.md). The [reduced baseline](evidence/baseline.md) controls entry into optimization. Run commands from the repository root.
+The working renderer has passed the local [correctness gate](evidence/correctness.md). The [reduced baseline](evidence/baseline.md) controls entry into optimization. Run commands from the repository root after [preparation](#preparation).
+
+## Preparation
+
+Use George’s Mac with Metal, the checkout toolchain and [LLVM with mbx](../../docs/agents/rust-tools.md). Confirm the Bevy Cargo shim is active. Leave `CARGO_TARGET_DIR` unset for root builds. Use the same managed `target/debug` sequentially. Stop before any command that would create a second target, change profile or start a simulator or cache experiment. Use a fresh ignored evidence directory for each run.
+
+```sh
+unset CARGO_TARGET_DIR
+command -v cargo
+rustc -V
+cargo clippy --version
+git status --short --branch
+git rev-parse HEAD
+export WGPU_BACKEND=metal
+mkdir -p "$PWD/.cargo/bevy-evidence"
+EVIDENCE=$(mktemp -d "$PWD/.cargo/bevy-evidence/sdf-ui.XXXXXX")
+export EVIDENCE
+```
+
+Confirm `EVIDENCE` exists before proceeding. Record the revision, backend and toolchain. Record any dirty build separately. Follow [focused verification](../../docs/agents/verification.md).
+
+Before nested manifests or optional Forge runs, [verify the managed root link](../../docs/agents/rust-tools.md#managed-targets). If the root target is absent, run `cargo build -p bevy_ptr` from the checkout root first. Require a live `target` link into `$HOME/src/bevy/.cargo/mbx-cache/targets`. Pass `--target-dir "$PWD/target"` only on individual nested commands. Never create a nested target or export a global override. Stop at the [50 GiB guard](../../docs/agents/rust-tools.md#target-size-guard).
+
+For new runs use the Cargo commands below. Earlier evidence notes include Forge reproduction commands. To reproduce them, use `docs/agents/sdf-forge` directly in place of `cargo` with the same arguments and target directory. Never stack Forge with mbx. Match the toolchain and compiler backend for each control and candidate. Rebuild both sides when switching backends and keep historical measurements separate.
 
 ## Routine optimization timing
 
@@ -12,29 +35,13 @@ python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o04"
 
 The default is scroll, 1920 × 1080 (Full HD), one bounds-only control followed by 8, 16, 32 and 64 pixel tiles. For a later step use `--case`, `--control` and `--variants` to choose one representative workload and its alternatives. Pass `--spent N` to charge earlier timing seconds to the same step. Never reset the deadline to complete missed runs. The runner includes startup and waits. Keep formal commands below for explicitly requested verification only.
 
-## Preparation
-
-Use George’s Mac with Metal, the checkout toolchain, the existing macOS debug target and the [SDF Forge wrapper](../../docs/agents/rust-tools.md). No alternate target, profile, simulator or cache experiment. Existing debug builds may still consume space. Stop before a command that would change the target location. Keep evidence outside the target tree.
-
-```sh
-export CARGO_TARGET_DIR="$PWD/target"
-docs/agents/sdf-forge doctor
-docs/agents/sdf-forge clippy --version
-git status --short --branch
-git rev-parse HEAD
-export WGPU_BACKEND=metal
-export EVIDENCE="$(mktemp -d "$HOME/Downloads/sdf-ui-evidence.XXXXXX")"
-```
-
-Expect Forge with Rust 1.100.1 and a known revision. Use an existing writable evidence parent if Downloads is unavailable. Archive reviewed evidence before cleanup. Record any dirty build separately. Follow [focused verification](../../docs/agents/verification.md).
-
 ## Feature isolation
 
 Use the same output directory sequentially.
 
 ```sh
-docs/agents/sdf-forge tree -p bevy --no-default-features --features sdf_ui -e normal
-docs/agents/sdf-forge run --features sdf_ui --example sdf_ui_showcase
+cargo tree -p bevy --no-default-features --features sdf_ui -e normal
+cargo run --features sdf_ui --example sdf_ui_showcase
 ```
 
 The first dependency tree must include layout and omit stock UI drawing. The second selects stock defaults as well, allowing the two-camera comparison. Inspect overlaid transparent regions, camera order and independent recovery on the same window. Timed SDF-only examples use the profile below.
@@ -44,14 +51,14 @@ The first dependency tree must include layout and omit stock UI drawing. The sec
 For each story first run its new assertion against the incomplete behavior, confirm the intended failure, then repeat against the change. Reject skipped or zero-test results. The planned integration test targets are listed in [the plan](plan.md#source-code-repository-root).
 
 ```sh
-docs/agents/sdf-forge test -p bevy_sdf --test geometry
-docs/agents/sdf-forge test -p bevy_sdf_ui --test composition
-docs/agents/sdf-forge test -p bevy_sdf_ui_render --test views
-docs/agents/sdf-forge test -p bevy_sdf_ui_render --test catalogue
-docs/agents/sdf-forge test -p bevy_sdf_ui_render --test fixtures
-docs/agents/sdf-forge clippy -p bevy_sdf -p bevy_sdf_ui -p bevy_sdf_ui_render --all-targets
-docs/agents/sdf-forge run --no-default-features --features sdf_ui --example sdf_ui_showcase
-docs/agents/sdf-forge run --no-default-features --features sdf_ui --example sdf_ui_stress -- --count 1000
+cargo test -p bevy_sdf --test geometry
+cargo test -p bevy_sdf_ui --test composition
+cargo test -p bevy_sdf_ui_render --test views
+cargo test -p bevy_sdf_ui_render --test catalogue
+cargo test -p bevy_sdf_ui_render --test fixtures
+cargo clippy -p bevy_sdf -p bevy_sdf_ui -p bevy_sdf_ui_render --all-targets
+cargo run --no-default-features --features sdf_ui --example sdf_ui_showcase
+cargo run --no-default-features --features sdf_ui --example sdf_ui_stress -- --count 1000
 ```
 
 - **Layout and views** — A stock camera remains unchanged beside a selected SDF view. Place one incompatible visual on each camera. Only those visuals are skipped and diagnosed. Correct targeting restores them without disrupting other content. Scroll nested clips, resize, rotate a 2× stretched ellipse by 45° and compare both stroke modes. Check fixed nodes and clip overrides.
@@ -59,7 +66,7 @@ docs/agents/sdf-forge run --no-default-features --features sdf_ui --example sdf_
 - **Catalogue** — Compare every [parameter entry](contracts/parameters.md) and every [source case](coverage.md#source-audit-acceptance-cases), both parts of case 4 included. Record ordinary and edge values, invalid edit recovery, zoom and effect toggles. Compare all nine profiles with [independent values](contracts/blending.md). Desktop interaction must be usable without text. Mobile behavior remains unverified until separately authorized.
 - **Fixtures** — Require exact counts per measured frame, fixed distributions and preserved edits after returning from benchmark mode. Validate phase snapshots, containment, repeated seed and overlap outside timed trials.
 
-For the native macOS debug gallery, use the [editor controls, Forge commands and verification matrix](evidence/catalogue.md#native-debug-verification). The reference drawings and Metal captures use the same phase identifiers.
+For the native macOS debug gallery, use the [editor controls and verification matrix](evidence/catalogue.md#native-debug-verification). The reference drawings and Metal captures use the same phase identifiers.
 
 See [the standalone stress application](evidence/fixtures.md) for the native debug controls, deterministic captures, input-only verification and stock adapter. Run the timing commands below only after the visual gate.
 
@@ -68,7 +75,7 @@ See [the standalone stress application](evidence/fixtures.md) for the native deb
 Build sequentially and retain copies of the resulting executables with their actual revision IDs and asset directory identities. Never attribute a dirty binary to clean HEAD. Example for one candidate still after a clean candidate build:
 
 ```sh
-docs/agents/sdf-forge build --no-default-features --features sdf_ui --example sdf_ui_showcase --example sdf_ui_stress
+cargo build --no-default-features --features sdf_ui --example sdf_ui_showcase --example sdf_ui_stress
 tools=.agents/tools/render-verification
 python3 "$tools/capture.py" "$EVIDENCE/candidate" --revision HEAD --backend metal --scene audit-05-frame0 --size 256 256 --frames 1 -- target/debug/examples/sdf_ui_showcase --capture-v1 audit-05 --size 256x256 --frame 0
 ```
@@ -91,7 +98,7 @@ target/debug/examples/sdf_ui_stress --bench-v1 100000-dense50-animated --size na
 target/debug/examples/sdf_ui_stress --bench-v1 match-02 --size 1920x1080 --repeat 1 --report "$EVIDENCE/match-02-1080-1.json"
 ```
 
-The stock-only adapter accepts the same match arguments. Link it to the pinned clean stock sources with the same example inputs and without the SDF package. Build sequentially through the repository SDF wrapper against the existing debug target. Do not create a second target or modify clean upstream. Retain the two binaries independently. If this is unavailable, stock parity stays open.
+The stock-only adapter accepts the same match arguments. Link it to the pinned clean stock sources with the same example inputs and without the SDF package. Build both sides sequentially with the same LLVM toolchain and mbx against the existing debug target. Do not create a second target or modify clean upstream. Retain the two binaries independently. If this is unavailable, stock parity stays open.
 
 For later exhaustive verification, each distinct size has four showcase, 18 stress and ten stock comparison cases. Use three repeats, five seconds warm-up then 30 seconds measured, matched AB pairs for comparisons. Require every showcase repeat to meet 60 FPS for at least 95% of frames. Stress measures scaling without an FPS floor. Hold incorrect output and crashes for correction. Record a 60-second stall as a timeout with no speedup claim. After attempting the available baselines, follow [the optimization contract](contracts/optimization.md) and repeat the same evidence collection. Use stock noise separately for median and p95. Report Mac debug results only, missing counters, unresolved stock equivalence and unavailable capabilities explicitly.
 
@@ -102,12 +109,13 @@ The exhaustive run is stopped. Preserve its evidence. For the shortened gate, `v
 Use the verified stock export and the isolated drawing consumer from [the fixture guide](evidence/fixtures.md). Keep the same native debug target for both builds.
 
 ```sh
-export CARGO_TARGET_DIR="$PWD/target" WGPU_BACKEND=metal RUST_LOG=warn
+export WGPU_BACKEND=metal RUST_LOG=warn
 v=specs/008-bevy-sdf-ui/verification
-docs/agents/sdf-forge build --manifest-path "$v/features/Cargo.toml" --features drawing --example sdf_ui_showcase --example sdf_ui_stress
-docs/agents/sdf-forge build --manifest-path "$v/stock/Cargo.toml"
+cargo build --target-dir "$PWD/target" --manifest-path "$v/features/Cargo.toml" --features drawing --example sdf_ui_showcase --example sdf_ui_stress
+cargo build --target-dir "$PWD/target" --manifest-path "$v/stock/Cargo.toml"
 # Compare the instrumented captures with gate C before collecting timings.
-export EVIDENCE="$(mktemp -d /private/tmp/sdf-baseline.XXXXXX)"
+EVIDENCE=$(mktemp -d "$PWD/.cargo/bevy-evidence/sdf-baseline.XXXXXX")
+export EVIDENCE
 python3 -B "$v/baseline.py" "$EVIDENCE/runs" > "$EVIDENCE/progress.log"
 ```
 
@@ -144,7 +152,7 @@ python3 -B specs/008-bevy-sdf-ui/verification/spatial_pairs.py scroll "$mode" "$
 
 ### Screen tiles
 
-Use `--variant o04-8`, `o04-16`, `o04-32` or `o04-64` on a capture or timed case. The number is the square tile side in physical pixels. Build the examples through the SDF Forge wrapper as above. These untimed checks use an odd-sized replay to exercise partial edge tiles. Routine timing uses Full HD.
+Use `--variant o04-8`, `o04-16`, `o04-32` or `o04-64` on a capture or timed case. The number is the square tile side in physical pixels. Build the examples through Cargo with mbx as above. These untimed checks use an odd-sized replay to exercise partial edge tiles. Routine timing uses Full HD.
 
 ```sh
 export SDF_BOUNDED_CAPTURE=1
@@ -186,7 +194,7 @@ O06 stores explicit record addresses for every tile instruction. The reported `u
 Use `o07-empty` with the same direct tile lists as `o06-tiled`. Run the same-target check before the budgeted screen.
 
 ```sh
-docs/agents/sdf-forge run --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml --features drawing --bin empty_tiles
+cargo run --target-dir "$PWD/target" --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml --features drawing --bin empty_tiles
 python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o07" --case scroll --control o06-tiled --variants o07-empty
 ```
 
@@ -199,7 +207,7 @@ Use a fresh evidence directory and the existing macOS debug target. The two unti
 ```sh
 for mode in o07-empty o08-dirty; do
     mkdir "$EVIDENCE/$mode"
-    SDF_EVIDENCE="$EVIDENCE/$mode" docs/agents/sdf-forge run --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml --features drawing --bin dirty_tiles -- "$mode"
+    SDF_EVIDENCE="$EVIDENCE/$mode" cargo run --target-dir "$PWD/target" --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml --features drawing --bin dirty_tiles -- "$mode"
 done
 diff -rq "$EVIDENCE/o07-empty" "$EVIDENCE/o08-dirty"
 python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o08" --case radius --control o07-empty --variants o08-dirty
@@ -214,7 +222,7 @@ Use the O08 full-redraw control and the two retained modes. Keep the existing ma
 ```sh
 for mode in o08-dirty o09-layer o09-tiles; do
     mkdir "$EVIDENCE/$mode"
-    SDF_EVIDENCE="$EVIDENCE/$mode" docs/agents/sdf-forge run --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml --features drawing --bin dirty_tiles -- "$mode"
+    SDF_EVIDENCE="$EVIDENCE/$mode" cargo run --target-dir "$PWD/target" --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml --features drawing --bin dirty_tiles -- "$mode"
     diff -rq "$EVIDENCE/o08-dirty" "$EVIDENCE/$mode"
 done
 python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o09" --case reuse --control o08-dirty --variants o09-layer o09-tiles
@@ -229,7 +237,7 @@ Use a fresh evidence directory. Compare live edits against O07 and time one Full
 ```sh
 for mode in o07-empty o09-tiles o10-membership; do
     mkdir "$EVIDENCE/$mode"
-    SDF_EVIDENCE="$EVIDENCE/$mode" docs/agents/sdf-forge run --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml --features drawing --bin dirty_tiles -- "$mode"
+    SDF_EVIDENCE="$EVIDENCE/$mode" cargo run --target-dir "$PWD/target" --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml --features drawing --bin dirty_tiles -- "$mode"
     diff -rq "$EVIDENCE/o07-empty" "$EVIDENCE/$mode"
 done
 python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o10" --case recolor --control o09-tiles --variants o10-membership
@@ -244,7 +252,7 @@ Use the O10 full-detail control. Capture the same persistent entities as they pa
 ```sh
 for mode in o10-membership o11-auto; do
     mkdir "$EVIDENCE/$mode"
-    SDF_EVIDENCE="$EVIDENCE/$mode" docs/agents/sdf-forge run --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml --features drawing --bin lod_motion -- "$mode"
+    SDF_EVIDENCE="$EVIDENCE/$mode" cargo run --target-dir "$PWD/target" --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml --features drawing --bin lod_motion -- "$mode"
 done
 diff -rq "$EVIDENCE/o10-membership" "$EVIDENCE/o11-auto"
 python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o11" --case lod --control o10-membership --variants o11-simple o11-silhouette o11-aggregate o11-negligible o11-auto
@@ -270,12 +278,12 @@ For application-side experiments call `Experiment::set_display` with a `DisplayP
 
 ### Fixed-zoom compound screen
 
-Use the same Forge debug showcase binary for all four paths. From the repository root, set `OUT` to an existing evidence directory outside `target`. Verify images before starting the single timed step.
+Use the same LLVM debug showcase binary for all four paths and a fresh directory from [preparation](#preparation). Verify images before starting the single timed step.
 
 ```sh
 for scene in cards-half cards-full; do
   for mode in fx-full fx-geometry fx-effects fx-both; do
-    SDF_BOUNDED_CAPTURE=1 WGPU_BACKEND=metal DUMP="$OUT/$scene-$mode.rgba" \
+    SDF_BOUNDED_CAPTURE=1 WGPU_BACKEND=metal DUMP="$EVIDENCE/$scene-$mode.rgba" \
       target/debug/examples/sdf_ui_showcase --capture-v1 "$scene" --size 1920x1080 --frame 0 --variant "$mode"
   done
 done
@@ -284,7 +292,7 @@ done
 Check the reductions in each receipt, then compare the four RGBA8 images at each size under SC-002. The full-size control should keep full detail. For the half-size timing cell use a fresh output directory and charge prior attempts with `--spent`.
 
 ```sh
-python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$OUT/fixed" \
+python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/fixed" \
   --case cards-half --control fx-full --variants fx-geometry fx-effects fx-both
 ```
 
@@ -295,8 +303,8 @@ The same clock covers the four trials and four separate O01 profiles. Apply the 
 From the repository root, use a fresh absolute evidence directory outside the target tree. Keep the same Metal adapter and debug binaries throughout. The live probe captures the first submitted frame of each pose, including repeated poses after movement.
 
 ```sh
-export CARGO_TARGET_DIR="$PWD/target" WGPU_BACKEND=metal
-docs/agents/sdf-forge build --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml \
+export WGPU_BACKEND=metal
+cargo build --target-dir "$PWD/target" --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml \
   --features drawing --bin pan_motion --example sdf_ui_showcase
 for mode in o06-tiled o12-shift o12-resample o12-world; do
   mkdir "$EVIDENCE/$mode"
@@ -320,8 +328,8 @@ The timing script holds each pose for 200 ms. Separate first frames after a tran
 Use a fresh absolute evidence directory outside the target tree. Build the drawing probe from the repository root. Compare the same finite copies under fractional scroll and zoom before timing.
 
 ```sh
-export CARGO_TARGET_DIR="$PWD/target" WGPU_BACKEND=metal
-docs/agents/sdf-forge build --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml \
+export WGPU_BACKEND=metal
+cargo build --target-dir "$PWD/target" --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml \
   --features drawing --example sdf_ui_showcase
 python3 -B specs/008-bevy-sdf-ui/verification/compare_patterns.py "$EVIDENCE/images"
 ```
@@ -355,12 +363,12 @@ Both commands accept `--cases` with identifiers such as `repeat-10-animated` or 
 
 ### Pre-O14 correctness replay
 
-These probes are untimed. From the repository root set `EVIDENCE` to a new absolute directory outside the build tree. Use an empty directory for each readback. The ordinary controls run without a selector.
+These probes are untimed. From the repository root repeat [preparation](#preparation) to create a fresh `EVIDENCE` directory. Use an empty directory for each readback. The ordinary controls run without a selector.
 
 ```sh
 set -e
-export CARGO_TARGET_DIR="$PWD/target" WGPU_BACKEND=metal
-docs/agents/sdf-forge build --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml \
+export WGPU_BACKEND=metal
+cargo build --target-dir "$PWD/target" --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml \
   --features drawing --bin strokes --bin compound --bin contours --bin appearance --bin lens --bin fields
 for probe in strokes compound contours appearance fields; do
   mkdir -p "$EVIDENCE/control-$probe"

@@ -32,11 +32,16 @@ before expanding. Keep read-only reviews read-only.
 
 ## Implementation and review
 
-- For native SDF UI development and tests on this Mac, use
-  `docs/agents/sdf-forge` in place of `cargo`, including for the showcase.
-  Keep LLVM with Mr Boxington (mbx) for release builds and other Bevy work.
-  Follow [Rust tools](docs/agents/rust-tools.md) and pass the backend choice
-  and original flags to fresh-context agents.
+- Default to LLVM with Mr Boxington (mbx) for local Bevy work, including
+  native SDF UI development, tests and the showcase. On this Mac leave
+  `CARGO_TARGET_DIR` unset for [managed targets](docs/agents/rust-tools.md#managed-targets).
+  For nested SDF manifests use `--target-dir "$PWD/target"` only after
+  verifying the managed root link. Keep evidence in fresh directories under
+  `.cargo/bevy-evidence/`. Forge remains optional via `docs/agents/sdf-forge`.
+  Never stack it with mbx. Stop at the [50 GiB target guard](docs/agents/rust-tools.md#target-size-guard).
+  Leave automatic collection to mbx. Do not bypass the guard or delete
+  outputs yourself. Pass the backend, target policy and original flags
+  to fresh-context agents.
 - Before handing off Rust changes follow [focused verification](docs/agents/verification.md).
   For rendering or performance claims use [rendering checks](docs/agents/rendering-verification.md).
 - For all SDF UI development, the coordinating agent must delegate implementation

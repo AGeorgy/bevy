@@ -1,5 +1,5 @@
 #!/bin/sh
-# Native SDF UI development on Apple Silicon. Keep Cargo and mbx separate.
+# Optional native SDF UI development on Apple Silicon. Keep Forge and mbx separate.
 set -eu
 forge="$HOME/.forge/bin/forge"
 toolchain="${RUSTUP_HOME:-$HOME/.rustup}/toolchains/1.100.1-aarch64-apple-darwin/bin"
@@ -8,13 +8,18 @@ if [ ! -x "$forge" ] || [ ! -x "$toolchain/cargo" ] || [ ! -x "$toolchain/rustc"
     exit 1
 fi
 
+guard="$HOME/.local/share/bevy-tools/bin/bevy-target-guard"
+if [ -x "$guard" ]; then
+    "$guard" "$@"
+fi
+
 export PATH="$toolchain:$HOME/.forge/bin:$PATH"
 export FORGE_CARGO="$toolchain/cargo" FORGE_RUSTC="$toolchain/rustc"
 export FORGE_BACKEND="$HOME/.forge/backend" FORGE_NO_LLVM_FALLBACK=1
 # Restricted agents cannot write the shared Forge store.
 if [ -z "${FORGE_HOME:-}" ] && [ ! -w "$HOME/.forge" ]; then
     root=$(git rev-parse --show-toplevel)
-    export FORGE_HOME="$root/target/sdf-forge-home"
+    export FORGE_HOME="$root/.cargo/sdf-forge-home"
     mkdir -p "$FORGE_HOME"
 fi
 exec "$forge" "$@"

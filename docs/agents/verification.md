@@ -5,17 +5,22 @@ toolchain. Check the [backend selection](rust-tools.md) first. On a clean PR che
 invoke the script by absolute path from a development checkout. Keep private
 tooling off the PR branch.
 
-For native SDF UI work on this Mac, run the focused Clippy and test commands
-directly through `docs/agents/sdf-forge`. The verification script below selects
-mbx internally. Keep the same rustfmt, test selection and result checks.
-For example, to verify the SDF camera integration tests, run
+For native SDF UI work on this Mac, default to LLVM with mbx. Run from
+the repository root. For the SDF camera integration tests, run
 
 ```sh
-docs/agents/sdf-forge clippy --no-deps -p bevy_sdf_ui_render --test views -- -D warnings
-docs/agents/sdf-forge test -p bevy_sdf_ui_render --test views
+unset CARGO_TARGET_DIR
+cargo clippy --no-deps -p bevy_sdf_ui_render --test views -- -D warnings
+cargo test -p bevy_sdf_ui_render --test views
 ```
 
-For the default mbx workflow, use
+For nested SDF manifests follow the [managed target checks](rust-tools.md#managed-targets)
+first. Pass `--target-dir "$PWD/target"` only to those commands.
+
+The verification script selects the local Cargo shim when installed.
+Its standalone mbx fallback disables managed targets. For an explicit Forge check,
+replace `cargo` in the direct commands above with `docs/agents/sdf-forge`.
+Keep the same rustfmt, test selection and result checks. For mbx, use
 
 ```sh
 python3 .agents/tools/verify-changes.py --dry-run

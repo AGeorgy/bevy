@@ -8,30 +8,107 @@ such as `cargo +1.100.0 check -p bevy_ecs` if it lacks the directory override.
 
 ## Native SDF UI development on Apple Silicon
 
-Use `docs/agents/sdf-forge` from the checkout root for development builds,
-checks and tests of `bevy_sdf`, `bevy_sdf_ui`, `bevy_sdf_ui_render`, the
-SDF UI showcase and related feature probes. Preserve the requested features
-and test filters. This takes precedence over the general mbx default.
+Default to LLVM with Mr Boxington (mbx) for development builds, checks and
+tests of `bevy_sdf`, `bevy_sdf_ui`, `bevy_sdf_ui_render`, the showcase and
+related probes. Use the existing macOS `target/debug` sequentially. Run
+from the checkout root with the [Cargo shim](#default-cargo-path) active.
+Leave the root target under [mbx management](#managed-targets).
 
 ```sh
-docs/agents/sdf-forge doctor
-docs/agents/sdf-forge test -p bevy_sdf -p bevy_sdf_ui -p bevy_sdf_ui_render --lib --tests
-docs/agents/sdf-forge run --example sdf_ui_showcase --no-default-features --features sdf_ui
+unset CARGO_TARGET_DIR
+command -v cargo
+cargo test -p bevy_sdf -p bevy_sdf_ui -p bevy_sdf_ui_render --lib --tests
+cargo run --example sdf_ui_showcase --no-default-features --features sdf_ui
 ```
 
-The launcher uses the installed Forge backend with Rust 1.100.1 directly.
-It leaves Cargo's incremental settings alone and disables LLVM fallback.
-If the plugin or toolchain is unavailable, report the failure. Keep release
-builds, cross-compilation and explicit LLVM comparisons on the usual toolchain.
-Do not stack Forge with mbx.
+Keep evidence in [fresh directories](rendering-verification.md) under
+`.cargo/bevy-evidence/`. Do not create another target directory,
+switch profiles or clean existing outputs or caches yourself. Record
+the toolchain and backend. Match both for control and candidate builds,
+including stock comparisons. Rebuild both sides when switching backends.
 
-Run `docs/agents/sdf-forge store status` to inspect reuse. Restricted sessions
-use `target/sdf-forge-home` when the shared Forge home is unwritable.
-Deleting `target/` also clears that local store.
+For an explicit Forge run or reproduction, first verify the managed root
+link as described below. Check `docs/agents/sdf-forge doctor`
+and replace only `cargo` above with `docs/agents/sdf-forge`. Preserve all flags
+and test filters. The launcher uses Forge with Rust 1.100.1 directly, leaves
+Cargo's incremental settings alone and disables LLVM fallback. Report missing
+toolchains or plugins. Never stack Forge with mbx. Keep release builds and
+cross-compilation on LLVM with mbx.
 
-## Default Cargo path for other work
+Run `docs/agents/sdf-forge store status` to inspect reuse. Forge uses
+`~/.forge` or, in restricted sessions without write access to that store,
+`.cargo/sdf-forge-home`. Keep both stores outside the managed target.
 
-Use mbx for other local Bevy Cargo work, including routine edits and final
+## Managed targets
+
+On this Mac the Bevy shim uses one mbx cache for terminal and sandbox
+builds at `$HOME/src/bevy/.cargo/mbx-cache`.
+Run root builds from the checkout root with `CARGO_TARGET_DIR` unset and
+omit `--target-dir` so mbx can maintain the `target` symlink. The shim
+strips a stale `CARGO_TARGET_DIR` that names the checkout's root target.
+
+Initialize each checkout from its root before any subdirectory build,
+nested SDF probe or Forge run. The guard stops for a nonempty unmanaged
+`target`, including in linked worktrees. Review its contents before any
+adoption. If the root target is absent, create it with a small root build.
+
+```sh
+unset CARGO_TARGET_DIR
+if [ ! -L "$PWD/target" ]; then
+    cargo build -p bevy_ptr
+fi
+ls -ld "$PWD/target"
+```
+
+Proceed only if `target` is a live symlink into
+`$HOME/src/bevy/.cargo/mbx-cache/targets/v1`.
+Stop and report a remaining regular directory, broken link or unexpected
+destination. For each nested drawing consumer or stock adapter command,
+pass the existing root link explicitly so its binaries land in
+`target/debug`. For example, from the checkout root run
+
+```sh
+cargo build --target-dir "$PWD/target" \
+  --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml \
+  --features drawing --example sdf_ui_showcase
+```
+
+Nested SDF probes borrow the existing target without acquiring a managed
+lease. The shim disables managed views and automatic garbage collection
+for that invocation only. Run probes sequentially, with no simultaneous
+mbx or Forge builds that could collect or modify the shared target.
+
+Root builds use automatic mbx garbage collection with a 12 GiB
+managed-target budget inside a 20 GiB combined mbx budget. Collection
+can evict unused build state. Active builds and protected data can leave
+usage above either budget. Keep evidence outside the cache and preserve
+any required binaries before switching builds.
+
+## Target size guard
+
+On this Mac the `bevy-mbx` launcher, including the Cargo shim, and
+`docs/agents/sdf-forge` use the local guard when installed at
+`$HOME/.local/share/bevy-tools/bin/bevy-target-guard`. It checks supported
+build commands such as `build`, `run`, `test`, `check` and `clippy`.
+The guard measures only the checkout's `target/`, following the root
+symlink. Other mbx data, Forge stores and evidence are outside this check.
+An in-flight build can exceed the limit because the check runs at startup.
+
+Custom Cargo aliases, IDEs and direct Cargo invocations can skip the check.
+For these paths or when the guard is unavailable, check manually from the
+repository root before building. On macOS, follow the root target symlink
+if present.
+
+```sh
+du -skH "$PWD/target"
+```
+
+Stop at 50 GiB (52,428,800 KiB). This separate preflight guard never
+deletes files. Do not bypass it or clean the target or caches yourself.
+
+## Default Cargo path
+
+Use mbx for local Bevy Cargo work, including routine edits and final
 checks. Keep Cargo's original arguments and the normal LLVM backend.
 Run commands from inside the checkout. On this Mac, new Zsh sessions put
 `$HOME/.local/share/bevy-tools/shims/cargo` first in the repository and
@@ -46,10 +123,9 @@ linked worktrees. Check `command -v cargo` in the actual agent shell.
   by the Cargo arguments. If mbx is unavailable or conflicts with another
   compiler wrapper, report the limitation. Avoid stacking wrappers.
 
-The launcher keeps managed targets disabled. It uses the shared Bevy cache
-when writable and an ignored `.cargo/mbx-cache/` per checkout in restricted
-sessions. A sandbox may use FIFO transport. Verify reuse with mbx's cache
-summary on two matching builds with separate empty target directories.
+The local launcher uses [managed targets](#managed-targets).
+A sandbox may use FIFO transport. Inspect mbx's cache summary
+for actual reuse on builds that invoke the compiler.
 An unchanged Cargo run can skip compilation entirely. Some subcommands
 pass through without cacheable work. Use `MBX_DISABLE=1 cargo ...` for an
 explicitly requested stock Cargo control or to diagnose an mbx failure. Report
@@ -81,6 +157,6 @@ continue the required checks with the selected backend and report any verificati
 
 Keep the existing Bevy lint configuration, test selection and verification
 requirements. Skip automatic setup, repository scaffolding, blanket gates and
-cache cleanup. Test one build accelerator at a time in a disposable directory.
+cache cleanup. Use one build accelerator at a time.
 Preserve the user's existing targets and report compiler fallbacks. For rendering
 claims verify output on the relevant backend.

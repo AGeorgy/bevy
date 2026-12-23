@@ -4,7 +4,16 @@ Use an existing scene harness or a small adapter in a development checkout.
 The helpers run commands supplied by the caller. They do not build binaries,
 check out revisions or publish results. Confirm each binary's source revision,
 adapter, backend and configuration independently. Record dirty experiments
-separately. Use fresh output directories under an ignored target directory.
+separately. Keep evidence and any binaries needed for replay outside
+[managed targets](rust-tools.md#managed-targets) and their cache. From the
+repository root create a fresh local directory for each comparison.
+
+```sh
+tools=.agents/tools/render-verification
+mkdir -p "$PWD/.cargo/bevy-evidence"
+EVIDENCE=$(mktemp -d "$PWD/.cargo/bevy-evidence/render.XXXXXX")
+```
+
 Review paths and data before sharing evidence.
 
 ## Compare matched frames
@@ -16,12 +25,11 @@ to the file named by `DUMP`. The wrapper sets `REVISION` and `WGPU_BACKEND`.
 For example, with two prebuilt capture binaries and their corresponding refs,
 
 ```sh
-tools=.agents/tools/render-verification
-python3 "$tools/capture.py" target/reference --revision "$BASE" --backend metal \
+python3 "$tools/capture.py" "$EVIDENCE/reference" --revision "$BASE" --backend metal \
   --scene resize --size 256 256 --frames 4 -- "$BASE_CAPTURE"
-python3 "$tools/capture.py" target/candidate --revision "$HEAD_REF" --backend metal \
+python3 "$tools/capture.py" "$EVIDENCE/candidate" --revision "$HEAD_REF" --backend metal \
   --scene resize --size 256 256 --frames 4 -- "$HEAD_CAPTURE"
-python3 "$tools/compare_pixels.py" target/reference target/candidate target/diff --tolerance 1
+python3 "$tools/compare_pixels.py" "$EVIDENCE/reference" "$EVIDENCE/candidate" "$EVIDENCE/diff" --tolerance 1
 ```
 
 Use the agreed per-channel tolerance. The default is exact equality. The
@@ -40,9 +48,9 @@ workloads. Keep build time outside the measurement. Run one scene at a time.
 The example assumes one executable per full Git SHA.
 
 ```sh
-python3 "$tools/benchmark.py" target/timing --baseline "$BASE" --candidate "$HEAD_REF" \
+python3 "$tools/benchmark.py" "$EVIDENCE/timing" --baseline "$BASE" --candidate "$HEAD_REF" \
   --scene centered --rounds 6 -- "$BIN_DIR/{revision}/bench" centered
-python3 "$tools/benchmark.py" target/timing --summarize
+python3 "$tools/benchmark.py" "$EVIDENCE/timing" --summarize
 ```
 
 The runner substitutes the full SHA for `{revision}` and sets `REVISION`.
