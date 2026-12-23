@@ -314,3 +314,23 @@ python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/screen" \
 ```
 
 The timing script holds each pose for 200 ms. Separate first frames after a transform change from stationary frames when interpreting the results.
+
+### O13 procedural backgrounds
+
+Use a fresh absolute evidence directory outside the target tree. Build the drawing probe from the repository root. Compare the same finite copies under fractional scroll and zoom before timing.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/target" WGPU_BACKEND=metal
+docs/agents/sdf-forge build --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml \
+  --features drawing --example sdf_ui_showcase
+python3 -B specs/008-bevy-sdf-ui/verification/compare_patterns.py "$EVIDENCE/images"
+```
+
+Check six exact image matches and the execution receipts. Only after these pass, run the two modes together under the [shared deadline](contracts/benchmarks.md#routine-optimization-budget). Charge earlier timing attempts with `--spent`.
+
+```sh
+python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/screen" \
+  --case patterns --control o06-tiled --variants o13-patterns
+```
+
+Expect nine top-level entries. The six pattern counters count grid fields, dot fields, indicators, dash rows, exceptional endpoints and fallback fields in that order. The expected vector is `[2, 1, 1, 1, 3, 0]`. The independent circle has no copies and contributes to none of these counters.

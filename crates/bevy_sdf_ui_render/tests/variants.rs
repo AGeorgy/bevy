@@ -74,3 +74,6 @@ mod lod;
 
 #[path = "variants/pan_zoom.rs"]
 mod pan_zoom;
+
+#[path = "variants/patterns.rs"]
+mod patterns;

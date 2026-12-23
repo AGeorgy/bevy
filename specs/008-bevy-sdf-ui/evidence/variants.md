@@ -496,3 +496,26 @@ Stationary frames dominate the whole-run distribution. Every candidate showed a 
 Local evidence root `/private/tmp/sdf-pan.N8iPS7` contains `final` for live captures and `screen` for timing. Showcase SHA-256 `7548c8f724727b8e4279918f9af3a0e56700039a562456833fee6759f4cf331a`.
 
 After tightening directory checks, the final capture-only rerun under `recheck` matched all 45 candidate images again. Probe SHA-256 `c21c916188f92ea646f67ee1fa0cd734595c1f7ce731b24cfe5cdb32df7c8d34`. The timing binary was unchanged.
+
+## O13 procedural backgrounds
+
+[Reproduction](../quickstart.md#o13-procedural-backgrounds) · [Test record](tests.md#o13-procedural-backgrounds) · [Rationale](../research.md#o13--procedural-backgrounds)
+
+Compare `o06-tiled` with `o13-patterns` on identical authored placements. O13 recognizes complete, finite, row-major translation grids of solid circles or axis-aligned boxes and rows of horizontal, centered, nonoverlapping round-ended dashes. The regular copies require unit scale and integral local centers within ±65,536. Recognition accepts 2 to 65,536 placements. A circle array can have one differently scaled first or last copy if the remaining placements form a regular lattice of at least two cells. Unsupported layouts keep the explicit loop. These restrictions apply only to the optimization.
+
+The probe contains two crossing grid fields, dots, indicators, dashes and three rows with exceptional endpoints, including one distance inspection. The eight fields contain 40 explicit placements. One independent circle brings the total to nine top-level entries. The common parent scrolls and zooms over three seconds. At each field query, regular copies need one primitive distance and an exceptional endpoint needs one additional distance. Evaluating all eight fields once therefore takes 11 primitive distances instead of 40. These are algorithm counts. The explicit transform payload remains available for derivatives and fallback. The probe does not measure isolated GPU costs.
+
+### Matched pattern screen
+
+The final Full HD RGBA8 captures at frames 0, 1, 45, 90, 135 and 179 (60 Hz replay clock) were distinct across phases and byte-identical across implementations. The control passed foreground and finite-end probes, including both orientations of the larger endpoint. An independent calculation of the nearest signed distance agreed within one grayscale level on all 620 sampled pixels of the control at frame zero.
+
+Apple M1 Pro, macOS 27.3, Metal, SDF Forge debug, 1920 × 1080 offscreen. The one-second warm-up and three-second measurement per mode took 13.002 seconds total including launches and waits, within the shared 180-second ceiling.
+
+| Mode | Frames | Median ms | p95 ms | Frames within 16.67 ms |
+|---|---:|---:|---:|---:|
+| O06 explicit | 34 | 86.89 | 97.57 | 0 |
+| O13 procedural | 34 | 79.15 | 144.97 | 0 |
+
+All 34 O13 frames reported `[2, 1, 1, 1, 3, 0]` and neither mode fell back. Both reported 16,329–16,336 memberships, 73,504–73,536 list bytes and 76,816–76,848 upload bytes. The smaller observed median accompanied a higher p95. This single short run does not establish a speedup or a regression. Keep O13 opt-in and defer formal verification.
+
+Local evidence under `/private/tmp/sdf-patterns.xGo4fk` includes `final/images.json`, `screen` and `final-check0` through `final-check3`. Both captures and timing used showcase SHA-256 `131da238fcc7618d5730d31304e5b18256edae6f608197aa7445092fb6caf2bd`.

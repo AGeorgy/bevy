@@ -93,7 +93,11 @@ pub(crate) enum Evaluation {
     Bounds,
     Mask,
     Lists,
-    Candidates { skip_empty: bool, detail: bool },
+    Candidates {
+        skip_empty: bool,
+        detail: bool,
+        patterns: bool,
+    },
 }
 impl SpecializedRenderPipeline for Pipeline {
     type Key = (TextureFormat, u32, Stage, bool, Evaluation);
@@ -148,6 +152,10 @@ impl SpecializedRenderPipeline for Pipeline {
                     ShaderDefVal::Bool(
                         "SDF_LOD".into(),
                         matches!(evaluation, Evaluation::Candidates { detail: true, .. }),
+                    ),
+                    ShaderDefVal::Bool(
+                        "SDF_PATTERNS".into(),
+                        matches!(evaluation, Evaluation::Candidates { patterns: true, .. }),
                     ),
                     ShaderDefVal::Bool("PANEL_SOURCE".into(), stage == Stage::PanelSource),
                     ShaderDefVal::Bool("PANEL_COMPOSITE".into(), stage == Stage::PanelComposite),
@@ -391,6 +399,8 @@ pub(crate) fn prepare(
         let mut continuous = true;
         let mut hard = true;
         let mut implicit = false;
+        let patterns = experiment.as_ref().is_some_and(|e| e.patterns);
+        let mut counts = [0usize; 6];
         for (i, (leaf, contour)) in leaves.iter().zip(contours).enumerate() {
             match &leaf.geometry {
                 Item::Shape(s) if leaf.operand => {
@@ -559,6 +569,36 @@ pub(crate) fn prepare(
                     }
                 },
             };
+            if patterns && let Some(copies) = &leaf.copies {
+                // Use unused parameters on circles, boxes and capsules only.
+                // Keep the explicit transforms for analytic derivatives and
+                // for the original path if the tile index exceeds capacity.
+                let layout = match &leaf.geometry {
+                    Item::Shape(s)
+                        if !leaf.operand
+                            && leaf.edits.is_none()
+                            && leaf.mask.is_none()
+                            && leaf.effects.is_none()
+                            && leaf.stroke.is_none()
+                            && leaf.lighting.is_none()
+                            && leaf.gradients.is_none()
+                            && matches!(
+                                leaf.inspection,
+                                bevy_sdf_ui::SdfInspection::Paint
+                                    | bevy_sdf_ui::SdfInspection::Distance
+                            ) =>
+                    {
+                        crate::variants::patterns::recognize(s, copies.0.copies())
+                    }
+                    _ => None,
+                };
+                if let Some((params, kind)) = layout {
+                    record.params = params;
+                    counts[kind] += 1;
+                } else {
+                    counts[5] += 1;
+                }
+            }
             if leaf.operand && (kind <= 10 || kind >= 15) {
                 depth += 1;
                 peak = peak.max(depth);
@@ -788,10 +828,14 @@ pub(crate) fn prepare(
                 max_vectors as usize,
                 instructions(&records),
             ) {
+                if patterns {
+                    exp.record_patterns(counts);
+                }
                 evaluation = if exp.direct() {
                     Evaluation::Candidates {
                         skip_empty: exp.skips_empty(),
                         detail: exp.detail(),
+                        patterns,
                     }
                 } else if exp.uses_lists() {
                     Evaluation::Lists

@@ -23,6 +23,8 @@ mod matched;
 mod offscreen;
 #[path = "pan_zoom.rs"]
 pub mod pan_zoom;
+#[path = "patterns.rs"]
+mod patterns;
 #[path = "scripts.rs"]
 mod scripts;
 #[path = "verify.rs"]
@@ -66,13 +68,20 @@ fn capture(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let receipt = SdfSubmission::default();
     enum Scene {
+        Patterns,
         Layers,
         Matched(matched::Stimulus),
         Items(Vec<fixtures::Item>),
     }
     let mask = matches!(case, Case::Matched(_)) && std::env::var_os("SDF_COVERAGE").is_some();
     let expected;
-    let input = if matches!(case,Case::Script(id) if id=="tile-layers") {
+    let input = if matches!(case,Case::Script(id) if id=="patterns") {
+        if size != [1920, 1080] {
+            return Err("Pattern replay requires Full HD".into());
+        }
+        expected = patterns::COUNT;
+        Scene::Patterns
+    } else if matches!(case,Case::Script(id) if id=="tile-layers") {
         expected = 3;
         Scene::Layers
     } else if let Case::Matched(id) = case {
@@ -106,6 +115,7 @@ fn capture(
             let camera = world.spawn((SdfUiCamera, target, Msaa::Off)).id();
             let root = root(world, camera);
             match input {
+                Scene::Patterns => patterns::spawn(world, root, f64::from(frame) / 60.)?,
                 Scene::Layers => draw::tile_layers(world, root, frame)?,
                 Scene::Matched(data) => draw::matched_scene(world, root, &data)?,
                 Scene::Items(list) => {
@@ -404,6 +414,36 @@ fn update(world: &mut World, mut drain: Local<u8>) {
 mod tests {
     use super::*;
     #[test]
+    fn pattern_capture_and_screen_share_a_script() {
+        let path = std::env::temp_dir().join(format!("patterns-{}.json", std::process::id()));
+        for args in [
+            vec![
+                "--screen-v1",
+                "patterns",
+                "--report",
+                path.to_str().unwrap(),
+            ],
+            vec![
+                "--capture-v1",
+                "patterns",
+                "--size",
+                "1920x1080",
+                "--frame",
+                "0",
+            ],
+        ] {
+            let args = args.into_iter().map(String::from).collect::<Vec<_>>();
+            assert!(Request::parse(&args, false).is_err());
+            let case = match Request::parse(&args, true).unwrap() {
+                Request::Bench(input) => input.case,
+                Request::Capture { case, .. } => case,
+                _ => panic!("Expected a replay"),
+            };
+            assert!(matches!(case, Case::Script(id) if id=="patterns"));
+        }
+    }
+
+    #[test]
     fn pan_zoom_screen_has_a_live_foreground_and_exposed_strip() {
         let path = std::env::temp_dir().join(format!("pan-zoom-{}.json", std::process::id()));
         let args = [
@@ -477,7 +517,9 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
     use fixtures::Group;
     let size = input.size;
     let case = &input.case;
-    let expected = if let Case::Matched(n) = case {
+    let expected = if input.id == "patterns" {
+        patterns::COUNT
+    } else if let Case::Matched(n) = case {
         matched::stimulus(*n, size, 0)?.items.len()
     } else {
         items(case, size, 0)?.len()
@@ -506,7 +548,10 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
                 return pan_zoom::spawn(world, camera);
             }
             let root = root(world, camera);
-            if let Case::Matched(n) = case {
+            if input.id == "patterns" {
+                patterns::spawn(world, root, 0.)?;
+                Ok(vec![root])
+            } else if let Case::Matched(n) = case {
                 draw::matched_scene(world, root, &matched::stimulus(*n, size, 0)?)?;
                 Ok(vec![])
             } else {
@@ -514,6 +559,12 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
             }
         },
         |world, entities, t| {
+            if input.id == "patterns" {
+                *world
+                    .get_mut::<UiTransform>(entities[0])
+                    .ok_or("Missing pattern root")? = patterns::pose(t);
+                return Ok(());
+            }
             if input.id == "pan-zoom" {
                 return pan_zoom::advance(world, entities, pan_zoom::step(t));
             }
@@ -610,6 +661,7 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
                         upload_bytes: t.upload_bytes,
                         reductions: t.reductions,
                         pan_zoom: t.pan_zoom,
+                        patterns: t.patterns,
                         changes: t.changes,
                         edits: t.membership_edits,
                         kinds: t.change_kinds,

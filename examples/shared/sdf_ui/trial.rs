@@ -126,6 +126,7 @@ pub struct TileObservation {
     pub detail: Option<[usize; 5]>,
     pub reductions: Option<[usize; 5]>,
     pub pan_zoom: Option<[usize; 6]>,
+    pub patterns: Option<[usize; 6]>,
     pub upload_bytes: u64,
     pub changes: Option<(usize, usize)>,
     pub edits: Option<usize>,
@@ -143,6 +144,21 @@ pub struct Observation {
     pub tiles: Option<TileObservation>,
     pub count: usize,
     pub mode: Option<(&'static str, Option<&'static str>, usize, usize)>,
+}
+
+#[test]
+fn folded_arrays_do_not_require_tile_rejection() {
+    let active = [0, 1, 0, 0, 0, 1];
+    let fallback = [0, 0, 0, 0, 0, 2];
+    assert!(patterns_active(&[active], 1));
+    assert!(!patterns_active(&[active], 2));
+    assert!(!patterns_active(&[active, fallback], 2));
+    assert!(!patterns_active(&[], 0));
+}
+
+// Each field can span the whole screen. Folding still avoids copy evaluations.
+fn patterns_active(counts: &[[usize; 6]], frames: usize) -> bool {
+    frames > 0 && counts.len() == frames && counts.iter().all(|c| c[..5].iter().any(|&v| v > 0))
 }
 
 pub fn run<T>(
@@ -219,7 +235,7 @@ pub fn run<T>(
         "scene":format!("{:?}",input.case),"phases":{"warmup_s":clock.warmup(),"sample_s":clock.interval(),"stall_s":clock.timeout(),"period_s":10},
         "samples":[], "stable":false,"outcome":"pending","diagnostic":diagnostic
     });
-    if matches!(input.id.as_str(), "lod-10000" | "pan-zoom") {
+    if matches!(input.id.as_str(), "lod-10000" | "pan-zoom" | "patterns") {
         record["phases"]["period_s"] = json!(3);
     }
     if input.id == "lod-10000" {
@@ -391,6 +407,7 @@ pub fn run<T>(
             || matches!(variant, "o09-layer" | "o09-tiles" | "o10-membership");
         let compact = variant.starts_with("fx-")
             || variant.starts_with("o12-")
+            || variant == "o13-patterns"
             || persistent
             || variant.starts_with("o05-")
             || matches!(variant, "o06-tiled" | "o07-empty" | "o08-dirty");
@@ -449,6 +466,12 @@ pub fn run<T>(
                         "saved_pixels":reuse.iter().map(|r|r[3]).collect::<Vec<_>>()
                     });
                 }
+            }
+            if variant == "o13-patterns" {
+                let counts: Vec<_> = tile_samples.iter().filter_map(|t| t.patterns).collect();
+                active =
+                    name == variant && fallback.is_none() && patterns_active(&counts, frame_count);
+                record["patterns"] = json!(counts);
             }
             if variant.starts_with("o12-") {
                 let counts: Vec<_> = tile_samples.iter().filter_map(|t| t.pan_zoom).collect();

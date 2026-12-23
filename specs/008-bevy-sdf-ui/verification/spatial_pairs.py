@@ -16,7 +16,8 @@ def tile_counts(row):
     frames = row["timing"]["frames"]
     lod = row["variant"].startswith("o11-")
     pan = row["variant"].startswith("o12-")
-    compact = pan or lod or row["variant"] in ("o05-serial", "o05-parallel", "o06-tiled", "o07-empty", "o08-dirty", "o09-layer", "o09-tiles", "o10-membership")
+    patterns = row["variant"] == "o13-patterns"
+    compact = patterns or pan or lod or row["variant"] in ("o05-serial", "o05-parallel", "o06-tiled", "o07-empty", "o08-dirty", "o09-layer", "o09-tiles", "o10-membership")
     storage = "list_bytes" if compact else "mask_bytes"
     fields = ["entries", "memberships", storage, "build_ns"]
     if compact:
@@ -42,6 +43,16 @@ def tile_counts(row):
                 or data[storage][i] != 16 * (1 + words)):
             raise ValueError("Invalid tile membership, storage or timing")
         skipped += cells * entries - links
+    if patterns:
+        counts = row["patterns"]
+        if len(counts) != frames or any(len(c) != 6 or min(c) < 0 or sum(c) > n
+                                       for c, n in zip(counts, data["entries"])):
+            raise ValueError("Invalid O13 pattern counts")
+        active = (frames > 0 and row["experiment"]["actual"] == row["variant"]
+                  and not row["experiment"]["fallback"] and all(sum(c[:5]) > 0 for c in counts))
+        if active != row["experiment"]["engaged"]:
+            raise ValueError("Inconsistent O13 pattern activation")
+        return sum(sum(c[:5]) for c in counts) if active else 0
     if pan:
         counts = row["pan_zoom"]["pixels"]
         if len(counts) != frames:

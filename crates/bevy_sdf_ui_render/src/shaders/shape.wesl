@@ -4,6 +4,7 @@ import package::shaders::variants::empty::empty_tile;
 import package::shaders::variants::lod::{silhouette,over_sample};
 import package::shaders::variants::tiled::{draw_range,quad_step};
 import package::shaders::variants::lists::{list_word,list_range,list_seek};
+import package::shaders::variants::patterns::folded_point;
 import package::shaders::variants::grid::{tile_row,tile_contains};
 import package::shaders::paint::{coverage, coats};
 
@@ -286,7 +287,19 @@ fn field(leaf:Record,p:vec2<f32>,start:u32)->f32{
     if leaf.inspect.w==0u {
         d=primitive_distance(leaf,q,start);
     }else{
-        for(var i=0u;i<leaf.inspect.w;i++){
+        var begin=0u;
+        var end=leaf.inspect.w;
+        @if(SDF_PATTERNS) {
+            if (leaf.info.x<=1u || leaf.info.x==7u) && leaf.params.w>0.0 {
+                d=primitive_distance(leaf,folded_point(q,leaf.params,leaf.inspect.zw),start);
+                // One exceptional endpoint may be the nearest contour even
+                // when its center is several cells away. Always test it.
+                if leaf.params.w==1.0 {return d;}
+                if leaf.params.w==2.0 {end=1u;}
+                else {begin=end-1u;}
+            }
+        }
+        for(var i=begin;i<end;i++){
             let base=leaf.inspect.z+i*2u;
             let x=styles[base];
             let y=styles[base+1u];

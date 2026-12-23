@@ -66,6 +66,7 @@ pub struct Experiment {
     counts: [usize; 5],
     pub(crate) fixed: Option<&'static str>,
     pub(crate) crop: bool,
+    pub(crate) patterns: bool,
     pub(crate) pan: Option<pan_zoom::Policy>,
     requested: Mode,
     actual: Mode,
@@ -99,6 +100,8 @@ pub struct TileStats {
     pub reductions: Option<[usize; 5]>,
     /// Reused, regenerated, shifted, resampled, settled and world-level hit pixels.
     pub pan_zoom: Option<[usize; 6]>,
+    /// Grids, dots, indicators, dashes, endpoint variations and exhaustive fallback arrays.
+    pub patterns: Option<[usize; 6]>,
     /// Retained UI layer work, if available.
     pub reuse: Option<persistent::Stats>,
     /// Empty tile count and corresponding viewport pixels for early return.
@@ -134,7 +137,7 @@ impl Experiment {
             "untuned" => Mode::Untuned,
             "o02-grid" => Mode::Grid,
             "o02-tree" => Mode::Tree,
-            "o06-tiled" => Mode::Direct,
+            "o06-tiled" | "o13-patterns" => Mode::Direct,
             "o11-extended" => Mode::Detail(lod::Policy::Extended),
             "o11-simple"=>Mode::Detail(lod::Policy::SimpleOnly),
             "o11-silhouette"=>Mode::Detail(lod::Policy::SilhouetteOnly),
@@ -154,12 +157,13 @@ impl Experiment {
                 Mode::Tiles(grid::Side::new(pixels).ok_or("Unsupported tile width")?)
             }
             _ => {
-                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial, o05-parallel, o06-tiled, o07-empty, o08-dirty, o09-layer, o09-tiles o10-membership, o12-{shift,resample,world} or o11-{simple,silhouette,aggregate,negligible,auto,extended}")
+                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial, o05-parallel, o06-tiled, o07-empty, o08-dirty, o09-layer, o09-tiles o10-membership, o12-{shift,resample,world}, o13-patterns or o11-{simple,silhouette,aggregate,negligible,auto,extended}")
             }
         };
         Ok(Self {
             requested,
             fixed,
+            patterns: name == "o13-patterns",
             pan,
             ..Self::default()
         })
@@ -179,6 +183,9 @@ impl Experiment {
     }
     /// Name supplied by the experiment runner.
     pub fn requested(&self) -> &'static str {
+        if self.patterns {
+            return "o13-patterns";
+        }
         match self.pan {
             Some(pan_zoom::Policy::Shift) => "o12-shift",
             Some(pan_zoom::Policy::Resample) => "o12-resample",
@@ -189,7 +196,9 @@ impl Experiment {
     /// Executed implementation for this scene.
     pub fn actual(&self) -> &'static str {
         if self.actual == Mode::Direct {
-            if self.tiles().is_some_and(|t| t.pan_zoom.is_some()) {
+            if self.tiles().is_some_and(|t| {
+                t.pan_zoom.is_some() || t.patterns.is_some_and(|c| c[..5].iter().any(|&v| v > 0))
+            }) {
                 self.requested()
             } else {
                 self.fixed.unwrap_or(self.actual.label())
@@ -200,6 +209,9 @@ impl Experiment {
     }
     /// Missing support never counts as engagement.
     pub fn fallback(&self) -> Option<&'static str> {
+        if self.patterns && self.actual == Mode::Direct && self.actual() != self.requested() {
+            return Some("No compatible procedural arrays");
+        }
         if self.pan.is_some() && self.actual == Mode::Direct && self.requested() != self.actual() {
             return Some("Motion cache requires one unfiltered view of flat circles");
         }
@@ -252,11 +264,14 @@ impl Experiment {
                 | Mode::Membership
                 | Mode::Detail(_)
                 | Mode::Persistent { .. }
-        ) && self.bounded > 0)
+        ) && (self.bounded > 0 || self.patterns))
             .then_some(&self.limits)
     }
     /// Distinguish active guards from viewport-wide fallback.
     pub fn engaged(&self) -> bool {
+        if self.patterns {
+            return self.fallback().is_none();
+        }
         if self.pan.is_some() {
             return self
                 .tiles()
@@ -316,6 +331,7 @@ mod grid;
 mod lists;
 pub(crate) mod lod;
 pub(crate) mod pan_zoom;
+pub(crate) mod patterns;
 pub(crate) mod persistent;
 mod tiled;
 mod viewport;
@@ -402,6 +418,11 @@ impl Experiment {
             self.actual,
             Mode::Dirty | Mode::Membership | Mode::Detail(_) | Mode::Persistent { .. }
         )
+    }
+    pub(crate) fn record_patterns(&mut self, counts: [usize; 6]) {
+        if let Some(t) = self.tile_data.as_mut() {
+            t.patterns = Some(counts);
+        }
     }
     pub(crate) fn record_motion(&mut self, counts: [usize; 6], mapped: bool) {
         if let Some(t) = self.tile_data.as_mut() {
@@ -544,6 +565,7 @@ impl Experiment {
             memberships: index.memberships,
             reuse: None,
             pan_zoom: None,
+            patterns: None,
             changes,
             membership_edits,
             change_kinds: self.selective().then_some(self.kinds),
