@@ -437,3 +437,29 @@ At the first sampled zoom, original O11 used 2,000 silhouettes and kept 8,000 fu
 The smaller upload reflects the first zoom only. Extended uploads were 16,045,648 bytes on each later sample. GPU field evaluation counts, solver iterations and device memory traffic were unavailable. The curve count records eligibility, not measured solver calls. The benchmark consumed 34.87 seconds plus 35 seconds charged for the flat screen, totaling 69.87 of 180 seconds. No timeout or exhaustive run occurred.
 
 Local evidence root on the Mac is `/private/tmp/sdf-lod.jQmUnl`. Final images and reports are under `verified`. Earlier `large-*` files in the parent directory used only separated secondary cutters and are excluded from the final comparison. Final showcase SHA-256 `3375b749cd4571a27942855c6de6780453813502311841cd8f5da16b64b0c7e3`, from **perf(sdf-ui): update tile membership selectively** (`bc91339a8`) plus the local O11 changes.
+
+## Fixed-zoom compounds
+
+T114a–b, macOS debug Metal, 1920 × 1080 offscreen, one UI unit per pixel, physical-pixel fallback. [Reproduction](../quickstart.md#fixed-zoom-compound-screen). The timed showcase SHA-256 was `a755c769024cee961a9d7211c47b933a340abee7c70a5d86b560f85ce455caf9`. Local raw reports are under `/private/tmp/sdf-lod.jQmUnl/fixed`. The shared clock recorded 42.194 seconds including four separate profiles.
+
+All four paths drew the same static grid of 100 clipped results and 400 primitive operands. Each smooth polygon/circle base has two overlapping circular cutters, a gradient, a thin border, lighting, shadow, glow and blur. The 56 × 32 UI node at half zoom occupies 28 × 16 physical pixels before paint overflow. No retained layers or cache changes. Each mode uses 100 padded 128 × 128 RGBA16F surfaces (13,107,200 bytes before overhead), 101 passes and the same 32-pixel tile policy.
+
+| Mode | Frames | Median ms | p95 ms | Geometry / blur reductions per frame | Upload bytes |
+|---|---:|---:|---:|---:|---:|
+| Full | 12 | 265.56 | 283.04 | 0 / 0 | 1,930,192 |
+| Geometry | 14 | 226.39 | 229.76 | 100 / 0 | 936,400 |
+| Effects | 16 | 194.66 | 198.83 | 0 / 100 | 1,930,192 |
+| Both | 19 | 160.24 | 161.75 | 100 / 100 | 936,400 |
+
+**Inconclusive.** All four modes had fewer than 20 samples and zero frames within 16.67 ms. Observed median/p95 differences in milliseconds relative to full were −39.17/−53.28 for geometry, −70.90/−84.21 for effects and −105.33/−121.29 for both. Both relative to geometry was −66.15/−68.01 and relative to effects was −34.43/−37.08. No default selection or speedup claim.
+
+| Separate one-frame profile, ms | Extract | Prepare | Upload | Encode | App update | Completion wait | Draws |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Full | 7.71 | 17.67 | 8.92 | 0.32 | 47.42 | 217.49 | 102 |
+| Geometry | 8.25 | 13.70 | 6.22 | 0.28 | 42.90 | 183.36 | 101 |
+| Effects | 7.58 | 17.91 | 9.10 | 0.35 | 45.97 | 153.39 | 102 |
+| Both | 8.14 | 13.24 | 6.00 | 0.29 | 41.45 | 117.97 | 101 |
+
+Stages overlap. Geometry removed 2,300 redundant collinear vertices per frame and changed the draw count. At half scale the 4.25-unit blur samples every quarter texel. Folding bilinear weights gives 25 texel loads in place of 289 filtered samples per kernel invocation. These are algorithm counts. GPU timestamps, actual memory traffic and fragment counts were unavailable. No unexpected fallback occurred.
+
+At half zoom geometry matched the complete full-detail RGBA8 image exactly. Effects and both differed in 432 channels each by at most 1/255. At full zoom all four images matched exactly and all 100 results retained full detail. Full zoom is an inactive control. These checks use the same cropped reference and cannot independently validate the crop. T114c retains full-size timing, animated and larger cells, display simulations, independent visual review and transition checks. Larger cells require bounded batching or packing before execution.

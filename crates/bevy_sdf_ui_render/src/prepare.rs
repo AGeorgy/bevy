@@ -67,6 +67,8 @@ pub(crate) enum Stage {
     Direct,
     Source,
     Composite,
+    PanelSource,
+    PanelComposite,
     Retain,
     Present,
 }
@@ -88,7 +90,7 @@ impl SpecializedRenderPipeline for Pipeline {
             label: Some("fullscreen SDF UI".into()),
             layout: if stage == Stage::Present {
                 vec![self.retained.clone()]
-            } else if stage == Stage::Composite {
+            } else if matches!(stage, Stage::Composite | Stage::PanelComposite) {
                 vec![self.layout.clone(), self.surfaces.clone()]
             } else {
                 vec![self.layout.clone()]
@@ -128,12 +130,20 @@ impl SpecializedRenderPipeline for Pipeline {
                         "SDF_LOD".into(),
                         matches!(evaluation, Evaluation::Candidates { detail: true, .. }),
                     ),
-                    ShaderDefVal::Bool("SDF_SOURCE".into(), stage == Stage::Source),
-                    ShaderDefVal::Bool("SDF_COMPOSITE".into(), stage == Stage::Composite),
+                    ShaderDefVal::Bool("PANEL_SOURCE".into(), stage == Stage::PanelSource),
+                    ShaderDefVal::Bool("PANEL_COMPOSITE".into(), stage == Stage::PanelComposite),
+                    ShaderDefVal::Bool(
+                        "SDF_SOURCE".into(),
+                        matches!(stage, Stage::Source | Stage::PanelSource),
+                    ),
+                    ShaderDefVal::Bool(
+                        "SDF_COMPOSITE".into(),
+                        matches!(stage, Stage::Composite | Stage::PanelComposite),
+                    ),
                 ],
                 targets: vec![Some(ColorTargetState {
                     format,
-                    blend: (!matches!(stage, Stage::Source | Stage::Retain))
+                    blend: (!matches!(stage, Stage::Source | Stage::PanelSource | Stage::Retain))
                         .then_some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: ColorWrites::ALL,
                 })],
@@ -298,6 +308,12 @@ pub(crate) fn prepare(
             .as_deref()
             .and_then(crate::variants::Experiment::limits);
         let bounded = guards.is_some();
+        let cropped = experiment.as_ref().is_some_and(|e| e.crop);
+        if !cropped && experiment.as_ref().is_some_and(|e| e.fixed.is_some()) {
+            bevy_log::error_once!("Unsupported fixed-zoom scene, refusing full-size effect layers");
+            continue;
+        }
+        let reduced = experiment.as_ref().is_some_and(|e| e.reduce_blur());
         let tiles = experiment
             .as_deref()
             .is_some_and(crate::variants::Experiment::wants_tiles);
@@ -627,6 +643,16 @@ pub(crate) fn prepare(
             if tracking {
                 paint.push((records.len(), style_start..styles.len()));
             }
+            if cropped && !leaf.operand && kind == 12 {
+                let center = leaf.inverse.inverse().translation + leaf.origin;
+                let origin = (center * 0.5).floor() * 2. - 64.;
+                record.params.z = origin.x;
+                record.params.w = origin.y;
+                if reduced && scale == 0.5 {
+                    let w = crate::variants::lod::blur_weights();
+                    record.bounds = Vec4::new(w[0], w[1], w[2], 1.);
+                }
+            }
             records.push(record);
             for span in contour.into_iter().flatten() {
                 let (bounds, sweep) = match span {
@@ -790,8 +816,17 @@ pub(crate) fn prepare(
                 continue;
             }
             let size = Extent3d {
+                width: if cropped {
+                    128
+                } else {
+                    target.main_texture().width()
+                },
+                height: if cropped {
+                    128
+                } else {
+                    target.main_texture().height()
+                },
                 depth_or_array_layers: count,
-                ..target.main_texture().size()
             };
             let format = TextureFormat::Rgba16Float;
             let surface = textures.get(
@@ -811,7 +846,17 @@ pub(crate) fn prepare(
             let id = variants.specialize(
                 &cache,
                 &pipeline,
-                (format, peak, Stage::Source, implicit, Evaluation::Full),
+                (
+                    format,
+                    peak,
+                    if cropped {
+                        Stage::PanelSource
+                    } else {
+                        Stage::Source
+                    },
+                    implicit,
+                    Evaluation::Full,
+                ),
             );
             for (layer, items) in sources.into_iter().enumerate() {
                 let view = surface.texture.create_view(&TextureViewDescriptor {
@@ -851,7 +896,9 @@ pub(crate) fn prepare(
         let dims = bevy_math::UVec2::new(size.width, size.height);
         let format = target.main_texture_format();
         let mut layer = None;
-        let mut stage = if filtered {
+        let mut stage = if cropped && filtered {
+            Stage::PanelComposite
+        } else if filtered {
             Stage::Composite
         } else {
             Stage::Direct

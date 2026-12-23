@@ -64,6 +64,8 @@ pub struct Experiment {
     previous: bevy_ecs::entity::EntityHashMap<lod::Level>,
     tags: Vec<u8>,
     counts: [usize; 5],
+    pub(crate) fixed: Option<&'static str>,
+    pub(crate) crop: bool,
     requested: Mode,
     actual: Mode,
     rejected: usize,
@@ -115,7 +117,11 @@ pub struct TileStats {
 impl Experiment {
     /// Start with the control until the requested implementation runs.
     pub fn select(name: &str) -> Result<Self, &'static str> {
+        let fixed = ["fx-full", "fx-geometry", "fx-effects", "fx-both"]
+            .into_iter()
+            .find(|&v| v == name);
         let requested = match name {
+            _ if fixed.is_some()=>Mode::Direct,
             "untuned" => Mode::Untuned,
             "o02-grid" => Mode::Grid,
             "o02-tree" => Mode::Tree,
@@ -144,6 +150,7 @@ impl Experiment {
         };
         Ok(Self {
             requested,
+            fixed,
             ..Self::default()
         })
     }
@@ -162,11 +169,15 @@ impl Experiment {
     }
     /// Name supplied by the experiment runner.
     pub fn requested(&self) -> &'static str {
-        self.requested.label()
+        self.fixed.unwrap_or(self.requested.label())
     }
     /// Executed implementation for this scene.
     pub fn actual(&self) -> &'static str {
-        self.actual.label()
+        if self.actual == Mode::Direct {
+            self.fixed.unwrap_or(self.actual.label())
+        } else {
+            self.actual.label()
+        }
     }
     /// Missing support never counts as engagement.
     pub fn fallback(&self) -> Option<&'static str> {
@@ -292,6 +303,11 @@ impl Experiment {
         self.grid = None;
         self.tile_data = None;
         self.kinds = [false; 5];
+        self.crop = false;
+        self.reductions = [0; 5];
+    }
+    pub(crate) fn reduce_blur(&self) -> bool {
+        self.crop && self.reductions[1] > 0
     }
     pub(crate) fn detail(&self) -> bool {
         matches!(self.actual, Mode::Detail(_))
@@ -490,7 +506,7 @@ impl Experiment {
             change_kinds: self.selective().then_some(self.kinds),
             upload_bytes: 0,
             detail: self.detail().then_some(self.counts),
-            reductions: (self.actual == Mode::Detail(lod::Policy::Extended))
+            reductions: (self.crop || self.actual == Mode::Detail(lod::Policy::Extended))
                 .then_some(self.reductions),
             empty: self.skips_empty().then(|| empty::count(grid, &index)),
             unrestricted: if self.direct() {
@@ -535,6 +551,22 @@ impl Experiment {
                         if program.len() > 1 {
                             self.limits[first..end].fill(compound_guard(program));
                         }
+                        first = end;
+                    }
+                }
+                if let Some(mode) = self.fixed {
+                    self.crop = true;
+                    let mut first = 0;
+                    for program in leaves.split_inclusive_mut(|l| !l.operand) {
+                        let end = first + program.len();
+                        let Some(limit) =
+                            fixed_panel(program, mode, size, self.display, &mut self.reductions)
+                        else {
+                            self.crop = false;
+                            self.limits.fill(None);
+                            break;
+                        };
+                        self.limits[first..end].fill(Some(limit));
                         first = end;
                     }
                 }
@@ -886,6 +918,75 @@ impl Experiment {
             keep
         });
     }
+}
+
+// Restricted to the fixed comparison fixture. The clip plus all source
+// taps must lie inside a 128px crop centered on this compound.
+fn fixed_panel(
+    program: &mut [Leaf],
+    mode: &str,
+    size: Vec2,
+    display: lod::DisplayPolicy,
+    stats: &mut [usize; 5],
+) -> Option<Rect> {
+    let last = program.last()?;
+    if !matches!(last.geometry, Item::Finish)
+        || last.operand
+        || last.effects?.blur.get() != 4.25
+        || last.stroke.is_none()
+        || last.gradients.is_none()
+        || last.lighting.is_none()
+    {
+        return None;
+    }
+    let t = last.inverse.inverse();
+    let scale = t.matrix2.x_axis.x;
+    if !(0.5..=1.).contains(&scale)
+        || t.matrix2 != bevy_math::Mat2::from_diagonal(Vec2::splat(scale))
+    {
+        return None;
+    }
+    let clip = last.clips.rects()?.first()?;
+    let limit = bounds::clip(
+        Rect {
+            min: Vec2::ZERO,
+            max: size,
+        },
+        clip.rect,
+        clip.world_to_clip_local,
+    );
+    let center = t.translation;
+    if (limit.min - center).abs().max_element() > 54.
+        || (limit.max - center).abs().max_element() > 54.
+    {
+        return None;
+    }
+    let extent = Rect {
+        min: limit.min + last.origin,
+        max: limit.max + last.origin,
+    };
+    let small = display.size(56. * scale) <= 32.;
+    stats[2] += 1;
+    if small && matches!(mode, "fx-geometry" | "fx-both") {
+        for leaf in program {
+            if let Item::Shape(Shape::Polygon(p)) = &leaf.geometry {
+                let points = lod::simplify(p.vertices());
+                if points.len() < p.vertices().len() {
+                    let new =
+                        Shape::polygon(&points.iter().map(Vec2::to_array).collect::<Vec<_>>())
+                            .ok()?;
+                    stats[3] += p.vertices().len() - points.len();
+                    stats[0] += 1;
+                    leaf.geometry = Item::Shape(new);
+                    break;
+                }
+            }
+        }
+    }
+    if small && scale == 0.5 && matches!(mode, "fx-effects" | "fx-both") {
+        stats[1] += 1;
+    }
+    Some(extent)
 }
 
 #[cfg(test)]

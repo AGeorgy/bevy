@@ -468,6 +468,22 @@ fn filter_surface(leaf:Record,first:u32,start:u32,pixel:vec2<f32>,normal:vec2<f3
                   radius:f32,edge_spread:f32,open:bool)->vec4<f32>{
     // Each tap represents the area around it, including when a large
     // filter radius separates adjacent taps by several render pixels.
+    @if(PANEL_COMPOSITE) {
+        // At fixed quarter-texel spacing the 17 linear samples per
+        // axis touch only five texels. Integrate their weights exactly.
+        if leaf.bounds.w==1.0 {
+            let weights=array(leaf.bounds.x,leaf.bounds.y,leaf.bounds.z,leaf.bounds.y,leaf.bounds.x);
+            let center=vec2<i32>(pixel-leaf.params.zw);
+            var total_color=vec4(0.0);
+            for(var j=0u;j<5u;j++){
+                for(var i=0u;i<5u;i++){
+                    let coord=center+vec2<i32>(i32(i)-2,i32(j)-2);
+                    total_color+=textureLoad(surfaces,coord,i32(leaf.filter_info.x)-1,0)*weights[i]*weights[j];
+                }
+            }
+            return total_color;
+        }
+    }
     let units=select(1.0,leaf.x.w,leaf.info.x==12u || leaf.info.z==1u);
     let spacing=radius/8.5;
     let spread=max(edge_spread,spacing*1.5*units);
@@ -481,8 +497,10 @@ fn filter_surface(leaf:Record,first:u32,start:u32,pixel:vec2<f32>,normal:vec2<f3
         let at=pixel+screen_vector(leaf,delta);
         @if(SDF_COMPOSITE) {
             let size=vec2<f32>(textureDimensions(surfaces));
-            if all(at>=vec2(0.5)) && all(at<=size-0.5) {
-                let sample_color=textureSampleLevel(surfaces,surface_sampler,at/size,i32(leaf.filter_info.x)-1,0.0);
+            var sample_at=at;
+            @if(PANEL_COMPOSITE) {sample_at-=leaf.params.zw;}
+            if all(sample_at>=vec2(0.5)) && all(sample_at<=size-0.5) {
+                let sample_color=textureSampleLevel(surfaces,surface_sampler,sample_at/size,i32(leaf.filter_info.x)-1,0.0);
                 result+=sample_color*weight;
                 continue;
             }
@@ -556,14 +574,18 @@ fn neighbor_distance(leaf:Record,first:u32,start:u32,pixel:vec2<f32>)->f32{
 
 @fragment
 fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    var screen_pixel=in.position.xy;
+    @if(PANEL_SOURCE) {
+        screen_pixel+=scene[arrayLength(&scene)-1u].params.zw;
+    }
     var candidates=vec2(0u);
-    @if(SDF_LISTS) {candidates=list_range(in.position.xy);}
+    @if(SDF_LISTS) {candidates=list_range(screen_pixel);}
     var row=0u;
-    @if(SDF_TILED) {row=tile_row(in.position.xy);}
+    @if(SDF_TILED) {row=tile_row(screen_pixel);}
     var base=0u;
     var limit=arrayLength(&scene);
     @if(SDF_CANDIDATES) {
-        let offsets=list_range(in.position.xy);
+        let offsets=list_range(screen_pixel);
         @if(SDF_EMPTY) {
             // Transparent premultiplied source preserves the current backdrop.
             if empty_tile(offsets) {return vec4(0.0);}
@@ -588,7 +610,7 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         }
         let leaf = scene[index];
         let first = index+1u;
-        let p = local_point(leaf, in.position.xy);
+        let p = local_point(leaf, screen_pixel);
         let kind = leaf.info.x;
         if depth==0u {group_start=index;}
         if kind==13u {
@@ -638,10 +660,10 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 }
                 if !excluded {
                     let support=styles[leaf.filter_info.z];
-                    excluded=outside_support(in.position.xy,support);
+                    excluded=outside_support(screen_pixel,support);
                     // Evaluate the helper lanes next to the last painted pixel.
                     // A zero substitute in that quad would inflate dpdx or dpdy.
-                    skip_field=outside_support(in.position.xy,support+vec4(-1.0,-1.0,1.0,1.0));
+                    skip_field=outside_support(screen_pixel,support+vec4(-1.0,-1.0,1.0,1.0));
                 }
             }
         }
@@ -691,7 +713,7 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 var nearest=1e30;
                 for (var i=0u; i<leaf.info.w; i++) {
                     let span=scene[index+1u+i];
-                    nearest=min(nearest,span_distance(in.position.xy,span.bounds,span.params.x));
+                    nearest=min(nearest,span_distance(screen_pixel,span.bounds,span.params.x));
                 }
                 if leaf.params.y==1.0 || d>=0.0 {d=select(nearest,-nearest,d<=0.0);}
             }
@@ -706,9 +728,9 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         @if(SDF_STANDARD) {footprint=vec2(dpdx(d),dpdy(d));}
         @if(SDF_CANDIDATES) {
             if !simple && !excluded && leaf.info.z!=2u {
-                let step=quad_step(in.position.xy);
-                let dx=neighbor_distance(leaf,first,group_start,in.position.xy+vec2(step.x,0.0));
-                let dy=neighbor_distance(leaf,first,group_start,in.position.xy+vec2(0.0,step.y));
+                let step=quad_step(screen_pixel);
+                let dx=neighbor_distance(leaf,first,group_start,screen_pixel+vec2(step.x,0.0));
+                let dy=neighbor_distance(leaf,first,group_start,screen_pixel+vec2(0.0,step.y));
                 footprint=(vec2(dx,dy)-d)*step;
             }
         }
@@ -765,7 +787,7 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         @if(SDF_IMPLICIT)
         if leaf.filter_info.y==1u && !empty && (d>=0.0 || leaf.filter_info.z==0u) {
             let radius=max(abs(leaf.edges.x),abs(leaf.edges.y))+leaf.edges.z+1.0;
-            let refined=refine_band(group_start,index,in.position.xy,d,radius);
+            let refined=refine_band(group_start,index,screen_pixel,d,radius);
             distance=refined.x;
             unresolved=refined.y!=0.0;
             if !unresolved {spread=leaf.edges.z;}
@@ -773,7 +795,7 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         index += 1u + leaf.info.w;
         for (var j = 0u; j < leaf.info.y; j += 1u) {
             let clip = scene[index];
-            let c = local_point(clip, in.position.xy);
+            let c = local_point(clip, screen_pixel);
             if any(c < clip.bounds.xy) || any(c > clip.bounds.zw) { visible = false; }
             index += 1u;
         }
@@ -803,14 +825,14 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             }
             if leaf.style.w!=0u {
                 let blur=styles[leaf.style.w].x;
-                if blur>0.0 {paint=filter_surface(leaf,first,group_start,in.position.xy,normal,blur,spread,open);}
+                if blur>0.0 {paint=filter_surface(leaf,first,group_start,screen_pixel,normal,blur,spread,open);}
                 paint=decorate(leaf.style.w,p,paint);
                 let shadow=styles[leaf.style.w+2u];
                 var shadow_d=local_d;
                 if shadow.w>0.0 {
                     if kind==12u {
                         let shift=screen_vector(leaf,shadow.xy);
-                        shadow_d=compound_sample(group_start,first-1u,in.position.xy-shift,normal).d/leaf.x.w;
+                        shadow_d=compound_sample(group_start,first-1u,screen_pixel-shift,normal).d/leaf.x.w;
                     }else{
                         shadow_d=field(leaf,p-shadow.xy,first);
                     }
@@ -819,7 +841,7 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 let bloom=styles[leaf.style.w+6u];
                 var emission=vec3(0.0);
                 if bloom.x>0.0 && bloom.y>0.0 {
-                    let light=filter_surface(leaf,first,group_start,in.position.xy,normal,bloom.x,spread,open);
+                    let light=filter_surface(leaf,first,group_start,screen_pixel,normal,bloom.x,spread,open);
                     emission=light.rgb*styles[leaf.style.w+7u].rgb*styles[leaf.style.w+7u].a*bloom.y;
                 }
                 paint=finish_surface(leaf.style.w,paint,local_d,shadow_d,emission);
@@ -829,7 +851,7 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 paint=vec4(paint.rgb*tint.rgb,paint.a)*tint.a;
             }
             if leaf.inspect.x!=0u && all(abs(p)<=styles[leaf.inspect.y].xy) {
-                paint=inspect_field(leaf.inspect.x,leaf.inspect.y,in.position.xy,local_d,normal,paint);
+                paint=inspect_field(leaf.inspect.x,leaf.inspect.y,screen_pixel,local_d,normal,paint);
                 if unresolved && leaf.inspect.x==7u {paint=vec4(1.0,0.7,0.0,1.0);}
             }
             paint*=leaf.y.w;

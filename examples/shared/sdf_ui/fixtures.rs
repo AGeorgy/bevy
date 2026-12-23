@@ -7,6 +7,7 @@ pub const PALETTE: [[f32; 3]; 3] = [[0.85, 0.15, 0.1], [0.1, 0.55, 0.95], [0.2, 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Group {
     NestedCut,
+    Card,
     Painted,
     Pair {
         op: usize,

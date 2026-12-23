@@ -182,3 +182,7 @@ Supplementary diagnostic scenes from the roadmap include 1,000 sparse shapes, 5,
 ### Evidence limits
 
 U10’s browser view ends at an offer to claim a free post after the distortion and smooth blending discussion. The text beyond that point is unverified. V1 covers the verified public portion. The continuation is a nonblocking research follow-up under CHK033. No subscription or account change was made. This inventory covers the accessible source material and does not establish that the techniques have shipped or met any performance target.
+
+### Fixed-zoom compound coverage
+
+[T114a–c](tasks.md) cross both geometry settings with both effect settings on the same nested results. Measure each main effect and the combined path at fixed zoom. Require nonzero reductions on effect-bearing compounds, paired image checks, separate fallback counts, resource dimensions and frame evidence per the [contract](contracts/benchmarks.md#fixed-zoom-compounds). Coordinate with O11, O15, O16 and O27–29. A tap-count reduction is distinct from a resolution change.

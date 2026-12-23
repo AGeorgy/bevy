@@ -386,7 +386,8 @@ pub fn run<T>(
         let mut active = (rejected > 0 || bounded > 0) && fallback.is_none() && name == variant;
         let persistent = variant.starts_with("o11-")
             || matches!(variant, "o09-layer" | "o09-tiles" | "o10-membership");
-        let compact = persistent
+        let compact = variant.starts_with("fx-")
+            || persistent
             || variant.starts_with("o05-")
             || matches!(variant, "o06-tiled" | "o07-empty" | "o08-dirty");
         if variant.starts_with("o04-") || compact {
@@ -444,6 +445,20 @@ pub fn run<T>(
                         "saved_pixels":reuse.iter().map(|r|r[3]).collect::<Vec<_>>()
                     });
                 }
+            }
+            if variant.starts_with("fx-") {
+                let counts: Vec<_> = tile_samples.iter().filter_map(|t| t.reductions).collect();
+                let geometry = matches!(variant, "fx-geometry" | "fx-both");
+                let effects = matches!(variant, "fx-effects" | "fx-both");
+                active = active
+                    && counts.len() == frame_count
+                    && frame_count > 0
+                    && counts.iter().all(|c| {
+                        c[2] == expected
+                            && c[0] == usize::from(geometry) * expected
+                            && c[1] == usize::from(effects) * expected
+                    });
+                record["fixed"] = json!({"counts":counts,"layers":expected,"width":128,"height":128,"bytes":expected*128*128*8,"scale":if input.id=="cards-half"{0.5}else{1.0}});
             }
             if variant.starts_with("o11-") {
                 let levels: Vec<_> = tile_samples.iter().filter_map(|t| t.detail).collect();

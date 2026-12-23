@@ -7,6 +7,20 @@ pub fn scene(id: &str, size: [u32; 2], frame: u32) -> Result<Vec<Item>> {
     scene_at(id, size, progress(frame))
 }
 pub fn scene_at(id: &str, size: [u32; 2], u: f32) -> Result<Vec<Item>> {
+    if matches!(id, "cards-half" | "cards-full") {
+        if size != [1920, 1080] {
+            return Err("Fixed composition screen requires Full HD");
+        }
+        return Ok((0..100)
+            .map(|i| {
+                let mut item = Item::new(Shape::circle(1.).unwrap(), Vec2::splat(44.));
+                item.center = Vec2::new(96. + (i % 10) as f32 * 192., 54. + (i / 10) as f32 * 108.);
+                item.scale = if id == "cards-half" { 0.5 } else { 1. };
+                item.group = Some(Group::Card);
+                item
+            })
+            .collect());
+    }
     if id == "lod" {
         return detail_scene(size, u);
     }

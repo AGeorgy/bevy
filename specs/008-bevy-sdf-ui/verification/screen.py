@@ -37,15 +37,24 @@ def main():
     if platform.system() != "Darwin" or root.is_relative_to(Path("target").resolve()):
         parser.error("Use a fresh output directory outside target on macOS")
     root.mkdir(parents=True, exist_ok=False)
-    binary = SHOWCASE if args.case in SCRIPTS or args.case in ("reuse", "recolor", "lod", "lod-10000") else STRESS
+    fixed = args.case in ("cards-half", "cards-full")
+    if fixed and modes != ["fx-full", "fx-geometry", "fx-effects", "fx-both"]:
+        parser.error("Use fx-full followed by fx-geometry, fx-effects and fx-both")
+    binary = SHOWCASE if fixed or args.case in SCRIPTS or args.case in ("reuse", "recolor", "lod", "lod-10000") else STRESS
     meta = dict(limit_s=LIMIT, spent_s=args.spent, fixture=args.case, modes=modes,
                 control=args.control, binary_sha256=digest(binary), dimensions=[1920, 1080])
     save(root / "session.json", meta)
     env = dict(os.environ, WGPU_BACKEND="metal", RUST_LOG="warn", SDF_SESSION=json.dumps(meta))
     for flag in ("SDF_COVERAGE", "SDF_O01", "SDF_BOUNDED_CAPTURE", "DUMP"):
         env.pop(flag, None)
-    for mode in modes:
-        path = root / f"{mode}.json"
+    attempts = [(mode, False) for mode in modes]
+    if fixed:
+        attempts.extend((mode, True) for mode in modes)
+    for mode, profile in attempts:
+        if profile:
+            env["SDF_O01"] = "1"
+        suffix = "-profile" if profile else ""
+        path = root / f"{mode}{suffix}.json"
         if remaining(START, args.spent, time.monotonic()) <= 0:
             print(mode, "deferred")
             continue

@@ -133,3 +133,8 @@ pub fn simplify(points: &[Vec2]) -> Vec<Vec2> {
 pub fn deviation(a: Vec2, c: Vec2, b: Vec2) -> f32 {
     (c - 0.5 * (a + b)).length() * 0.5
 }
+// Exact bilinear collapse of the normalized 17-tap axis at 1/4 px spacing.
+// The five nonzero texels retain the original two-pixel reach.
+pub fn blur_weights() -> [f32; 5] {
+    [0.022411946, 0.23205367, 0.49106878, 0.23205367, 0.022411946]
+}

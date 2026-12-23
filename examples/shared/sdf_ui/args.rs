@@ -112,7 +112,11 @@ impl Request {
                     return Err("Expected a replay frame in 0..1800");
                 }
                 Ok(Self::Capture {
-                    case: if show && matches!(id.as_str(), "tile-layers" | "lod" | "lod-10000") {
+                    case: if show
+                        && matches!(
+                            id.as_str(),
+                            "tile-layers" | "lod" | "lod-10000" | "cards-half" | "cards-full"
+                        ) {
                         Case::Script(id.clone())
                     } else {
                         Case::parse(id, show)?
@@ -144,7 +148,11 @@ impl Request {
                 if !path.is_absolute() || path.exists() {
                     return Err("Expected new absolute report path");
                 }
-                let case = if show && matches!(id.as_str(), "lod" | "lod-10000") {
+                let case = if show
+                    && matches!(
+                        id.as_str(),
+                        "lod" | "lod-10000" | "cards-half" | "cards-full"
+                    ) {
                     Case::Script(id.clone())
                 } else if show && matches!(id.as_str(), "reuse" | "recolor") {
                     Case::Script("radius".into())

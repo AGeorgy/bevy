@@ -267,3 +267,25 @@ python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/large" --case
 ```
 
 For application-side experiments call `Experiment::set_display` with a `DisplayPolicy` from the rendering diagnostics module. The default uses physical pixels. Supply reliable values explicitly. The display policy changes selection units only. Never convert AA or the zero-coverage proof to logical pixels.
+
+### Fixed-zoom compound screen
+
+Use the same Forge debug showcase binary for all four paths. From the repository root, set `OUT` to an existing evidence directory outside `target`. Verify images before starting the single timed step.
+
+```sh
+for scene in cards-half cards-full; do
+  for mode in fx-full fx-geometry fx-effects fx-both; do
+    SDF_BOUNDED_CAPTURE=1 WGPU_BACKEND=metal DUMP="$OUT/$scene-$mode.rgba" \
+      target/debug/examples/sdf_ui_showcase --capture-v1 "$scene" --size 1920x1080 --frame 0 --variant "$mode"
+  done
+done
+```
+
+Check the reductions in each receipt, then compare the four RGBA8 images at each size under SC-002. The full-size control should keep full detail. For the half-size timing cell use a fresh output directory and charge prior attempts with `--spent`.
+
+```sh
+python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$OUT/fixed" \
+  --case cards-half --control fx-full --variants fx-geometry fx-effects fx-both
+```
+
+The same clock covers the four trials and four separate O01 profiles. Apply the [fixed-zoom contract](contracts/benchmarks.md#fixed-zoom-compounds) before interpreting results.

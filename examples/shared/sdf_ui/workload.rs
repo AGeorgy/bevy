@@ -155,6 +155,13 @@ pub fn run(args: &[String], show: bool) -> Result<(), Box<dyn std::error::Error>
     }
     let (args, mode) = args::selection(args)?;
     let mut variant = Experiment::select(mode)?;
+    if mode.starts_with("fx-")
+        != args
+            .get(1)
+            .is_some_and(|s| matches!(s.as_str(), "cards-half" | "cards-full"))
+    {
+        return Err("Use fx-* selectors only with fixed compound screens".into());
+    }
     if args.get(1).is_some_and(|id| id == "lod-10000") {
         variant.stream_only();
     }
@@ -474,6 +481,9 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
             }
         },
         |world, entities, t| {
+            if input.id.starts_with("cards-") {
+                return Ok(());
+            }
             // One common clock for idle and local-edit development samples.
             let t = if input.screen && input.id == "reuse" {
                 if t < 1.5 {

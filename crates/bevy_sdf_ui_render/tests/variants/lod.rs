@@ -131,3 +131,30 @@ fn chord_envelope_contains_every_sample_of_the_curve() {
         assert!(q.distance(a.lerp(b, t)) <= bound + 0.00001);
     }
 }
+
+#[test]
+fn reduced_blur_conserves_bilinear_weights_and_extent() {
+    let weights = detail::blur_weights();
+    let mut reference = [0f32; 5];
+    let mut sum = 0.;
+    for i in -8i32..=8 {
+        let w = bevy_math::ops::exp(-0.0625 * (i * i) as f32);
+        let x = (i + 8) as usize;
+        reference[x / 4] += w * (1. - (x % 4) as f32 / 4.);
+        if !x.is_multiple_of(4) {
+            reference[x / 4 + 1] += w * (x % 4) as f32 / 4.;
+        }
+        sum += w;
+    }
+    for i in 0..5 {
+        assert!((weights[i] - reference[i] / sum).abs() < 0.000001);
+    }
+    assert!(weights[0] > 0. && weights[4] > 0.);
+}
+
+#[test]
+fn four_independent_compound_paths() {
+    for mode in ["fx-full", "fx-geometry", "fx-effects", "fx-both"] {
+        assert_eq!(Experiment::select(mode).unwrap().requested(), mode);
+    }
+}

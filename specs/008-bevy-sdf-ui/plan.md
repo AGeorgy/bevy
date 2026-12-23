@@ -95,3 +95,7 @@ No constitution waiver requested. The material costs are a second UI drawing pat
 ## O11 extension
 
 Keep the flat selectors as controls. Apply display normalization only to the selection thresholds. Use the existing physical coverage and damage tracking, keep unsupported input at full detail, and re-evaluate safety after edits. Share conservative curve tests with O14/O17/O18 and expression bounds with O15/O16. These first reductions do not close the later optimization matrix. Exercise all three input policies on simulated displays and compare the same 10,000-result zoom workload on macOS debug. See [the contract](contracts/benchmarks.md#extended-lod).
+
+## Fixed-zoom compound experiment
+
+T114a–c isolate geometry cost from effect cost in a matched four-way design. Use a single shared input generator and uncached output. Bound intermediate storage before allocation. Prioritize a complete 100-result set at reduced size. Retain the full-size comparison, scale simulations and larger workloads as explicit follow-ups when they cannot fit. Reuse O11 contour proofs. O15–16 own general expression and subtree changes. O27–29 own mask reuse, sampled field storage and resolution comparisons. Neither the old mixed zoom screen nor a single reduced-size run closes those tasks.

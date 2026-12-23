@@ -52,6 +52,7 @@ fn group(
             .id()
     };
     match *group {
+        Group::Card => return Err("Card needs its clip parent"),
         Group::NestedCut => {
             world.entity_mut(parent).insert(SdfComposition(Join {
                 operation: Boolean::Subtract,
@@ -143,6 +144,10 @@ fn group(
 pub fn spawn(world: &mut World, root: Entity, items: &[Item]) -> Result<Vec<Entity>> {
     let mut entities = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
+        if matches!(item.group, Some(Group::Card)) {
+            entities.push(card(world, root, item, i)?);
+            continue;
+        }
         let color = fill(PALETTE[i % 3], item.alpha);
         let id = world
             .spawn((ChildOf(root), node([2.; 2]), transform(item), color))
@@ -273,4 +278,123 @@ pub fn tile_layers(world: &mut World, root: Entity, frame: u32) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+// A clipped control with a smooth tab and two overlapping punches. Only
+// the finished difference owns paint, stroke, lights and surface effects.
+fn card(world: &mut World, root: Entity, item: &Item, i: usize) -> Result<Entity> {
+    let clip = world
+        .spawn((
+            ChildOf(root),
+            Node {
+                overflow: Overflow::clip(),
+                ..node([88.; 2])
+            },
+            UiTransform::from_xy(px(item.center.x - 44.), px(item.center.y - 44.)),
+        ))
+        .id();
+    let mut gradient = SdfGradient::new(
+        Ramp::Linear(0.9),
+        vec![
+            Stop::auto(fill(PALETTE[i % 3], 1.)),
+            Stop::auto(fill(PALETTE[(i + 1) % 3], 1.)),
+        ],
+    )?;
+    gradient.space = InterpolationColorSpace::LinearRgba;
+    let white = fill([1.; 3], 1.);
+    let result = world
+        .spawn((
+            ChildOf(clip),
+            node([56., 32.]),
+            UiTransform {
+                translation: Val2::px(16., 28.),
+                scale: Vec2::splat(item.scale),
+                ..default()
+            },
+            SdfComposition(Join {
+                operation: Boolean::Subtract,
+                ..default()
+            }),
+            SdfGradients {
+                fill: Some(gradient),
+                stroke: None,
+            },
+            SdfOpacity(0.9_f32.try_into()?),
+            SdfStroke {
+                width: StrokeWidth::Scaled(1.5_f32.try_into()?),
+                paint: white,
+                ..default()
+            },
+            SdfEffects {
+                blur: 4.25_f32.try_into()?,
+                shadow: Some(Shadow::new(
+                    [2., 3.],
+                    fill([0.; 3], 0.7),
+                    2_f32.try_into()?,
+                )?),
+                glow: Some(Halo {
+                    color: fill(PALETTE[(i + 2) % 3], 0.6),
+                    radius: 3_f32.try_into()?,
+                    intensity: 0.65_f32.try_into()?,
+                }),
+                ..default()
+            },
+            SdfLighting {
+                lights: vec![
+                    SdfLight::ambient(white, 0.65)?,
+                    SdfLight::disk(white, 0.35, [8., -6.], 0., 32., Falloff::Inverse)?,
+                ],
+                ..default()
+            },
+        ))
+        .id();
+    for x in [-8., -1.] {
+        world.spawn((
+            ChildOf(result),
+            node([2.; 2]),
+            UiTransform::from_xy(px(27. + x), px(15)),
+            SdfShape(Shape::circle(7.)?),
+        ));
+    }
+    let base = world
+        .spawn((
+            ChildOf(result),
+            node([2.; 2]),
+            UiTransform::from_xy(px(27), px(15)),
+            SdfComposition(Join {
+                strength: 1.5_f32.try_into()?,
+                ..default()
+            }),
+        ))
+        .id();
+    let corners = [
+        [-22., -14.],
+        [18., -14.],
+        [22., -10.],
+        [22., 10.],
+        [18., 14.],
+        [-22., 14.],
+        [-26., 10.],
+        [-26., -10.],
+    ];
+    let mut points = Vec::new();
+    for j in 0..8 {
+        let a = Vec2::from(corners[j]);
+        let b = Vec2::from(corners[(j + 1) % 8]);
+        for k in 0..4 {
+            points.push(a.lerp(b, k as f32 / 4.).to_array());
+        }
+    }
+    world.spawn((
+        ChildOf(base),
+        node([2.; 2]),
+        SdfShape(Shape::polygon(&points)?),
+    ));
+    world.spawn((
+        ChildOf(base),
+        node([2.; 2]),
+        UiTransform::from_xy(px(21), px(0)),
+        SdfShape(Shape::circle(9.)?),
+    ));
+    Ok(result)
 }
