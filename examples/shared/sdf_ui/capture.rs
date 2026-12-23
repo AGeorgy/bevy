@@ -21,7 +21,7 @@ use bevy::{
 use core::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6};
 use std::path::Path;
 
-pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(args: &[String], variant: &str) -> Result<(), Box<dyn std::error::Error>> {
     let request = Capture::parse(args)?;
     let path = std::env::var_os("DUMP").ok_or("Missing DUMP path")?;
     let path = Path::new(&path);
@@ -43,6 +43,11 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             .disable::<WinitPlugin>(),
     )
     .insert_resource(ClearColor(Color::BLACK));
+    if variant != "untuned" {
+        app.sub_app_mut(bevy::render::RenderApp).insert_resource(
+            bevy::sdf_ui_render::diagnostics::Experiment::select(variant)?,
+        );
+    }
     app.finish();
     app.cleanup();
     let [w, h] = request.size;

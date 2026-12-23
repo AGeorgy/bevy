@@ -76,7 +76,9 @@ fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if !args.is_empty() {
         if let Err(e) = if args.get(1).is_some_and(|id| id.starts_with("audit-")) {
-            capture::run(&args)
+            workload::args::selection(&args)
+                .map_err(Into::into)
+                .and_then(|(request, variant)| capture::run(request, variant))
         } else {
             workload::run(&args, true)
         } {

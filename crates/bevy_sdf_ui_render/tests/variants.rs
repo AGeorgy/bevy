@@ -44,3 +44,6 @@ fn schedule_is_versioned() {
 }
 #[path = "variants/viewport.rs"]
 mod viewport;
+
+#[path = "variants/bounds.rs"]
+mod bounds;

@@ -59,8 +59,11 @@ pub(crate) enum Stage {
     Composite,
 }
 impl SpecializedRenderPipeline for Pipeline {
-    type Key = (TextureFormat, u32, Stage, bool);
-    fn specialize(&self, (format, depth, stage, implicit): Self::Key) -> RenderPipelineDescriptor {
+    type Key = (TextureFormat, u32, Stage, bool, bool);
+    fn specialize(
+        &self,
+        (format, depth, stage, implicit, bounded): Self::Key,
+    ) -> RenderPipelineDescriptor {
         RenderPipelineDescriptor {
             label: Some("fullscreen SDF UI".into()),
             layout: if stage == Stage::Composite {
@@ -74,6 +77,7 @@ impl SpecializedRenderPipeline for Pipeline {
                 shader_defs: vec![
                     ShaderDefVal::UInt("SDF_DEPTH".into(), depth),
                     ShaderDefVal::Bool("SDF_IMPLICIT".into(), implicit),
+                    ShaderDefVal::Bool("SDF_BOUNDS".into(), bounded),
                     ShaderDefVal::Bool("SDF_SOURCE".into(), stage == Stage::Source),
                     ShaderDefVal::Bool("SDF_COMPOSITE".into(), stage == Stage::Composite),
                 ],
@@ -135,6 +139,7 @@ pub(crate) struct SurfacePass {
 }
 
 pub(crate) fn prepare(
+    experiment: Option<Res<crate::variants::Experiment>>,
     profile: Option<Res<crate::diagnostics::FrameProfile>>,
     mut draws: ResMut<Draws>,
     scenes: Res<Scenes>,
@@ -153,6 +158,9 @@ pub(crate) fn prepare(
         let Ok(target) = targets.get(view) else {
             continue;
         };
+        let guards = experiment
+            .as_deref()
+            .and_then(crate::variants::Experiment::limits);
         let contours = prepare_contours(leaves);
         let count = leaves
             .iter()
@@ -185,7 +193,7 @@ pub(crate) fn prepare(
         let mut continuous = true;
         let mut hard = true;
         let mut implicit = false;
-        for (leaf, contour) in leaves.iter().zip(contours) {
+        for (i, (leaf, contour)) in leaves.iter().zip(contours).enumerate() {
             match &leaf.geometry {
                 Item::Shape(s) if leaf.operand => {
                     use bevy_sdf::modifiers::Operation;
@@ -411,6 +419,18 @@ pub(crate) fn prepare(
                 };
                 record.info.w = spans.len() as u32;
             }
+            // filter.z belongs to the implicit solver on Finish records only.
+            // Independent shapes can use it for an optional style-buffer index.
+            if let Some(extent) = guards.and_then(|g| g[i]) {
+                debug_assert!(!leaf.operand && matches!(leaf.geometry, Item::Shape(_)));
+                record.filter.z = styles.len() as u32;
+                styles.push(Vec4::new(
+                    extent.min.x,
+                    extent.min.y,
+                    extent.max.x,
+                    extent.max.y,
+                ));
+            }
             records.push(record);
             for span in contour.into_iter().flatten() {
                 let (bounds, sweep) = match span {
@@ -527,8 +547,11 @@ pub(crate) fn prepare(
                     texture_binding_view_dimension: None,
                 },
             );
-            let id =
-                variants.specialize(&cache, &pipeline, (format, peak, Stage::Source, implicit));
+            let id = variants.specialize(
+                &cache,
+                &pipeline,
+                (format, peak, Stage::Source, implicit, false),
+            );
             for (layer, items) in sources.into_iter().enumerate() {
                 let view = surface.texture.create_view(&TextureViewDescriptor {
                     dimension: Some(TextureViewDimension::D2),
@@ -567,7 +590,13 @@ pub(crate) fn prepare(
         let id = variants.specialize(
             &cache,
             &pipeline,
-            (target.main_texture_format(), peak, stage, implicit),
+            (
+                target.main_texture_format(),
+                peak,
+                stage,
+                implicit,
+                guards.is_some(),
+            ),
         );
         draws.0.insert(
             view,

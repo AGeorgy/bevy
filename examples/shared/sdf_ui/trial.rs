@@ -121,7 +121,7 @@ pub fn compare_files(paths: &[String]) -> Result<()> {
 pub mod comparisons;
 pub struct Observation {
     pub count: usize,
-    pub mode: Option<(&'static str, Option<&'static str>, usize)>,
+    pub mode: Option<(&'static str, Option<&'static str>, usize, usize)>,
 }
 
 pub fn run<T>(
@@ -229,6 +229,7 @@ pub fn run<T>(
     let mut executed = None;
     let mut fallback = None;
     let mut rejected = 0u64;
+    let mut bounded = 0u64;
     let run = (|| -> Result<&str> {
         loop {
             let begin = Instant::now();
@@ -286,11 +287,12 @@ pub fn run<T>(
                 continue;
             }
             if (diagnostic || matches!(phase, Phase::Sample(_)))
-                && let Some((name, reason, n)) = observation.mode
+                && let Some((name, reason, n, guards)) = observation.mode
             {
                 executed = Some(name);
                 fallback = fallback.or(reason);
                 rejected += n as u64;
+                bounded += guards as u64;
             }
             if diagnostic {
                 record["profile"] = json!({"t":t,"advance_ns":updated.duration_since(begin).as_nanos(),"layout_window_ns":app.world().resource::<Layout>().1,
@@ -338,8 +340,8 @@ pub fn run<T>(
         }
     }
     if let Some(name) = executed {
-        let active = rejected > 0 && fallback.is_none() && name == variant;
-        record["experiment"] = json!({"actual":name,"fallback":fallback,"rejected_total":rejected,"engaged":active,
+        let active = (rejected > 0 || bounded > 0) && fallback.is_none() && name == variant;
+        record["experiment"] = json!({"actual":name,"fallback":fallback,"rejected_total":rejected,"bounded_total":bounded,"engaged":active,
             "eligible_for_pairing":comparisons::eligible(active,name==variant,record["outcome"]=="complete" && record["stable"]==true)});
     }
     save(&input.path, &record)?;

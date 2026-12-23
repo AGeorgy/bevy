@@ -112,3 +112,22 @@ DUMP="$EVIDENCE/scroll-grid.rgba" SDF_BOUNDED_CAPTURE=1 target/debug/examples/sd
 ```
 
 Check the actual mode, fallback and rejection count. A variant with no rejection supplies no evidence of saved work. A completed single run cannot justify a default change. See [initial comparisons](evidence/variants.md).
+
+### Transformed bounds and paired spatial checks
+
+Use the same drawing consumer and target as the viewport experiments. Append `--variant o03-bounds` to an SDF capture or measurement to enable the conservative fragment guard. The independent audit examples accept the same option. An untuned replay has no guard. The audit oracle always runs independently without variant arguments. Compare the output before timing.
+
+```sh
+DUMP="$EVIDENCE/arch.rgba" target/debug/examples/sdf_ui_showcase --capture-v1 audit-03 --size 256x256 --frame 17 --variant o03-bounds
+DUMP="$EVIDENCE/arch-reference.rgba" target/debug/examples/sdf_reference --capture-v1 audit-03 --size 256x256 --frame 17
+cmp "$EVIDENCE/arch.rgba" "$EVIDENCE/arch-reference.rgba"
+```
+
+For targeted A4 pairs, preserve the executable and source fingerprint. Supply `SDF_SESSION` as JSON with the same `source_sha256`, `fixture` case ID and schedule 1 on each side. Run the same 1080p case with the same executable, alternating untuned and selected mode for repeats 1 through 3. Save a sibling .log for each .json. The following audits six reports in acquisition order. It reads no other benchmark series.
+
+```sh
+mode=o03-bounds
+python3 -B specs/008-bevy-sdf-ui/verification/spatial_pairs.py scroll "$mode" "$EVIDENCE/$mode"-{1,2,3}-{untuned,"$mode"}.json
+```
+
+`bounded_total` counts entries with a partial-screen guard across sampled frames. It does not measure fragments skipped. `rejected_total` counts whole entries removed by viewport indexing. These are separate measures. Inspections, unbounded fields and unsupported influence retain full evaluation.

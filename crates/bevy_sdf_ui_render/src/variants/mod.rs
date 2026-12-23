@@ -7,6 +7,7 @@ enum Mode {
     Untuned,
     Grid,
     Tree,
+    Bounds,
 }
 impl Mode {
     fn label(self) -> &'static str {
@@ -14,6 +15,7 @@ impl Mode {
             Self::Untuned => "untuned",
             Self::Grid => "o02-grid",
             Self::Tree => "o02-tree",
+            Self::Bounds => "o03-bounds",
         }
     }
 }
@@ -24,6 +26,8 @@ pub struct Experiment {
     requested: Mode,
     actual: Mode,
     rejected: usize,
+    limits: Vec<Option<Rect>>,
+    bounded: usize,
 }
 impl Experiment {
     /// Start with the control until the requested implementation runs.
@@ -32,7 +36,8 @@ impl Experiment {
             "untuned" => Mode::Untuned,
             "o02-grid" => Mode::Grid,
             "o02-tree" => Mode::Tree,
-            _ => return Err("Expected untuned, o02-grid or o02-tree"),
+            "o03-bounds" => Mode::Bounds,
+            _ => return Err("Expected untuned, o02-grid, o02-tree or o03-bounds"),
         };
         Ok(Self {
             requested,
@@ -59,12 +64,20 @@ impl Experiment {
     pub fn rejected(&self) -> usize {
         self.rejected
     }
-    /// Require actual saved work for an activation claim.
+    /// Entries with a nontrivial coverage guard, separate from CPU rejections.
+    pub fn bounded(&self) -> usize {
+        self.bounded
+    }
+    pub(crate) fn limits(&self) -> Option<&[Option<Rect>]> {
+        (self.actual == Mode::Bounds && self.bounded > 0).then_some(&self.limits)
+    }
+    /// Distinguish active guards from viewport-wide fallback.
     pub fn engaged(&self) -> bool {
-        self.fallback().is_none() && self.rejected > 0
+        self.fallback().is_none() && (self.rejected > 0 || self.bounded > 0)
     }
 }
 
+mod bounds;
 mod viewport;
 use crate::extract::{Item, Leaf};
 use bevy_math::{Rect, Vec2};
@@ -74,10 +87,18 @@ impl Experiment {
     pub(crate) fn begin(&mut self) {
         self.actual = Mode::Untuned;
         self.rejected = 0;
+        self.limits.clear();
+        self.bounded = 0;
     }
     pub(crate) fn filter(&mut self, leaves: &mut Vec<Leaf>, size: Vec2) {
         let index = match self.requested {
             Mode::Untuned => return,
+            Mode::Bounds => {
+                self.actual = Mode::Bounds;
+                self.limits = leaves.iter().map(|leaf| guard(leaf, size)).collect();
+                self.bounded = self.limits.iter().flatten().count();
+                return;
+            }
             Mode::Grid => viewport::Index::Grid,
             Mode::Tree => viewport::Index::Tree,
         };
@@ -96,6 +117,48 @@ impl Experiment {
         self.rejected = before - leaves.len();
         self.actual = self.requested;
     }
+}
+
+// Do not truncate operands, even of finite smooth joins. Their distance and
+// paint ownership can still affect a parent far beyond their own silhouette.
+fn guard(leaf: &Leaf, size: Vec2) -> Option<Rect> {
+    use bounds::{Query, Support};
+    let Item::Shape(shape) = &leaf.geometry else {
+        return None;
+    };
+    if leaf.mask.is_some()
+        || leaf.copies.is_some()
+        || leaf.decoration.is_some()
+        || leaf.probe.is_some()
+        || leaf.lighting.is_some()
+        || leaf.occlusion.is_some()
+    {
+        return None;
+    }
+    let query = if leaf.operand || !matches!(leaf.inspection, bevy_sdf_ui::SdfInspection::Paint) {
+        Query::Exact
+    } else {
+        Query::Coverage
+    };
+    let edits = leaf
+        .edits
+        .as_ref()
+        .map_or(&[][..], |edits| edits.0.as_slice());
+    let mut support = Support::new(shape, leaf.inverse.inverse(), edits)?;
+    support.stroke = leaf.stroke;
+    support.aa = leaf.aa;
+    support.effects = leaf.effects;
+    let mut r = support.extent(query)?;
+    for clip in leaf.clips.rects()? {
+        r = bounds::clip(r, clip.rect, clip.world_to_clip_local);
+    }
+    if r.min.cmple(Vec2::splat(0.5)).all() && r.max.cmpge(size - 0.5).all() {
+        return None;
+    }
+    Some(Rect {
+        min: r.min + leaf.origin,
+        max: r.max + leaf.origin,
+    })
 }
 
 // Restrict initial rejection to independently painted, unmodified contours.
@@ -180,6 +243,32 @@ mod tests {
             aa: Default::default(),
             clips: Default::default(),
         }
+    }
+
+    #[test]
+    fn coverage_guards_do_not_reject_operands_or_count_as_removed_entries() {
+        let mut selection = Experiment::select("o03-bounds").unwrap();
+        let mut leaves: Vec<_> = (0..5).map(offscreen).collect();
+        leaves[0].origin = Vec2::new(200., 120.);
+        leaves[1].operand = true;
+        leaves[2].inspection = bevy_sdf_ui::SdfInspection::Distance;
+        leaves[3].effects = Some(bevy_sdf_ui::SdfEffects {
+            blur: 4_f32.try_into().unwrap(),
+            ..Default::default()
+        });
+        leaves[4].edits = Some(bevy_sdf_ui::SdfModifiers(vec![
+            bevy_sdf::modifiers::Modifier::grid([10.; 2], [0.; 2]).unwrap(),
+        ]));
+        selection.filter(&mut leaves, Vec2::splat(128.));
+        assert_eq!(selection.bounded(), 1);
+        assert!(selection.limits().unwrap()[0]
+            .unwrap()
+            .contains(Vec2::new(192., 130.)));
+        assert_eq!(selection.rejected(), 0);
+        assert_eq!(leaves.len(), 5);
+        selection.begin();
+        assert!(selection.limits().is_none());
+        assert!(!selection.engaged());
     }
 
     #[test]

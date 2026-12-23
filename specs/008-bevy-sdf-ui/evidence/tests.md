@@ -172,3 +172,18 @@ All 24 eligible full-size paint captures (01–06, both renderers, both sizes) m
 ## T092–T095 · Initial spatial experiments
 
 The selector test initially lacked the registry and schedule. A keep-all implementation failed the panning reference. The selector, schedule, argument and viewport tests passed after implementation. The renderer unit tests additionally exercise actual control restoration with offscreen geometry. Focused Clippy passed for the renderer library and tests, isolated drawing examples, stress_live and the stock adapter. The example harnesses passed 12 tests. The final focused library, argument and variant rerun passed 11 tests. See [the viewport evidence](variants.md) for image coverage and remaining formal comparisons.
+
+## T095–T097 · Viewport measurements and transformed bounds
+
+The macOS debug commands used the existing target and `docs/agents/sdf-forge`. The control revision was `80fb1e48f`. For T096, `test -p bevy_sdf_ui_render --test variants` against a geometry-only test interface reproduced five failures. The clip, finite-range, exact-query, stroke/shadow and wave footprint tests failed. The sampled deformed circle reached (−15.5, −12.5) outside the initial y minimum of −10.93. The existing U4 analytic extrema check passed before changes.
+
+After T097 all ten variant tests passed. The U4 test transforms samples from triangle, oriented box, segment, sector, quadratic, flattened cubic, bounded parabola, cut disk, egg, star and oriented vesica contours. It checks the unbounded parabola fallback separately. The renderer unit test keeps operands, field inspection, blur and repeated grids unrestricted and checks viewport origin and reset. Commands after wiring the shader included the following.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/target" WGPU_BACKEND=metal
+docs/agents/sdf-forge test -p bevy_sdf_ui_render --lib --test variants --test views --test arguments --test reports --test timing --test effects --test reference --test catalogue --test compound
+docs/agents/sdf-forge clippy --no-deps -p bevy_sdf_ui_render --lib --tests -- -D warnings
+docs/agents/sdf-forge test --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml --features drawing --example sdf_ui_showcase --example sdf_ui_stress
+```
+
+The focused renderer run passed 65 tests and the example harnesses passed 12, with no ignores. Clippy also passed for both drawing examples, stress_live and stock with the previously documented allowances. The focused variants rerun passed after changing trigonometry to Bevy math. See [the spatial evidence](variants.md) for executable identity, image checks and timing coverage.

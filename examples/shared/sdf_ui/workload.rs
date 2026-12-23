@@ -10,7 +10,7 @@ use bevy::{
     window::{MonitorSelection, PresentMode, WindowMode, WindowResolution},
 };
 #[path = "args.rs"]
-mod args;
+pub(super) mod args;
 #[path = "diagnostics.rs"]
 mod diagnostics;
 #[path = "draw.rs"]
@@ -110,10 +110,11 @@ fn capture(
                 .and_then(|a| a.world().get_resource::<Experiment>());
             if let Some(e) = mode {
                 println!(
-                    "requested={} actual={} rejected={} fallback={:?}",
+                    "requested={} actual={} rejected={} bounded={} fallback={:?}",
                     e.requested(),
                     e.actual(),
                     e.rejected(),
+                    e.bounded(),
                     e.fallback()
                 );
             }
@@ -516,7 +517,7 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
             let mode = app.sub_app(RenderApp).world().get_resource::<Experiment>();
             trial::Observation {
                 count: receipt.accounted(mode),
-                mode: mode.map(|e| (e.actual(), e.fallback(), e.rejected())),
+                mode: mode.map(|e| (e.actual(), e.fallback(), e.rejected(), e.bounded())),
             }
         },
         |app| {

@@ -26,4 +26,106 @@ One independent 1080p repeat per strategy. Both used the same version-one stimul
 | o02-grid | 46 | 324 | 663.923 | 695.975 | 0 |
 | o02-tree | 46 | 324 | 667.586 | 695.274 | 0 |
 
-These exploratory observations cannot establish a speedup or a winner. T095 remains open for later paired A4 measurements and full-size comparisons. The 1080p dense control timed out. The control and experimental binaries have different identities. No production default changed.
+These exploratory observations cannot establish a speedup or a winner. The paired A4 measurements below supersede these initial timings. The 1080p dense control timed out. The control and experimental binaries have different identities. No production default changed.
+
+## Paired A4 scroll checks · T095 and T097
+
+The scene is version 1 scroll at 1920 × 1080 on the reference Apple M1 Pro, Metal, Forge macOS debug, RGBA8 unorm, MSAA off and independent completion waits. For each alternative the immediate control is the same executable with `--variant untuned`. There is no cumulative mode in this comparison. Each pair starts in a fresh process with five seconds of warm-up and 30 seconds sampled. The three pairs ran serially in control/variant order. The [pair audit](../verification/spatial_pairs.py) checks identities, mode, fallback, actual entry counts, sample timestamps and raw statistics. Only the same case and build may be compared within a row. Lower is better.
+
+- **O02** used the preserved drawing build for **feat(sdf-ui): add profiling and viewport rejection experiments** (`80fb1e48f`). Source snapshot `d7f46ed1f3b0dd305c6c65df13df30534ea05bb0f133f2d44b8c7c23017c62c4`, showcase SHA-256 `38100e70d232e822b65f9def16f92d789fa1684169febf4517b1e5bc1cad9e8c`. Both strategies preserve the reference image at the selected scroll phase. All stress inputs stay inside the viewport. The sparse and dense image checks above found zero whole-entry rejections. Neither fixture can establish saved viewport work.
+- **O03** used the same revision with the local transformed-bounds changes. Source snapshot `99fdd4af20af3205f8c1fc1893e99bba310e96cccc2fc1627f1d582b4f4cf6f0`, showcase SHA-256 `babf2c9086c23c7f2ddb7e4ae149bb14251bff41ce5024d334c6e9b9a1e985b9`. The new executable identities are recorded separately from gate B.
+- Raw local reports and logs are in `/private/tmp/sdf-spatial.9rA2uh`. The `final` subdirectory records the O03 source inputs, binaries' hashes and captures. The output log lists capture IDs in order. All raw files are local temporary artifacts.
+
+### O03 correctness
+
+The guard projects finite contours into physical pixels. It includes stroke, a conservative upper bound on the pixel footprint under a nonuniform transform, supported wave displacement, glow and shadow reach. Clip bounds are intersected after paint. A second field-evaluation margin preserves neighboring derivatives. Exact inspection, Boolean operands, unknown support, repetition and unproven filter dependencies stay on full evaluation. In particular, a smooth Boolean operand can affect paint even outside its visible outline. No operand is discarded based on its isolated coverage.
+
+The final 16 image comparisons were byte-identical. At 480 × 320, frame 150, scroll, zoom, radius, smooth, sparse and dense matched the untuned images. The shader received 130 independent shape guards per showcase frame, 1,000 for sparse and 5,000 for dense. Both current modes matched the earlier frozen 1080p scroll capture. At 256 × 256, frame 17, audits 03, 04b, 05, 08, 10, 12, 14 and 15 matched the independent scalar images. Guard counts describe eligible entries, not measured GPU invocation counts.
+
+### O02 paired results
+
+T095 attempted three pairs for each mode and fixture. The table shows the middle of the three per-repeat metrics in ms. The allowance is the maximum absolute difference between a control repeat and its middle value. Each control is specific to its paired mode. Inactive rows are descriptive only. Rejections across the three scroll runs were 329/328/329 for the grid and 330/326/333 for the tree. Each sparse repeat contained seven frames. The stress executable hash is `ed4fa018e65dd67f37020149e6db6ef602715344c18039a8fcd3ccf1b1c720d2`.
+
+| Fixture | Mode | Median control / mode | Allowance | p95 control / mode | Allowance | Decision |
+|---|---|---:|---:|---:|---:|---|
+| Scroll | Grid | 682.697 / 664.580 | 1.429 | 697.935 / 695.001 | 1.988 | Faster on both metrics |
+| Scroll | Tree | 684.776 / 667.094 | 2.768 | 700.316 / 694.431 | 1.752 | Faster on both metrics |
+| Sparse | Grid | 4342.335 / 4289.673 | 55.952 | 4440.711 / 4379.454 | 66.595 | Inactive |
+| Sparse | Tree | 4338.330 / 4303.715 | 33.869 | 4419.346 / 4399.203 | 49.961 | Inactive |
+| Dense | Grid | — | — | — | — | All six attempts timed out |
+| Dense | Tree | — | — | — | — | All six attempts timed out |
+
+The two timed-out comparisons supply no valid timing or speedup. The dense and sparse image comparisons used 480 × 320. They establish sampled correctness only. Full-size timed trials intentionally do not capture images. Exhaustive verification and default selection remain deferred.
+
+### O03 paired results
+
+T097 ran three pairs per fixture at 1080p with the conservative bounds guard alone. The stress executable SHA-256 was `9c218026c381b4de2ceaa2690a201713344d74e9a6c753d2fa79966e0177ff32`. Times below are ms per completed frame. The control is the same executable with bounds disabled.
+
+| Fixture | Median control / mode | Allowance | p95 control / mode | Allowance | Decision |
+|---|---:|---:|---:|---:|---|
+| Scroll | 688.351 / 457.618 | 2.005 | 703.257 / 465.460 | 1.458 | Faster on both metrics |
+| Sparse | 4282.951 / 1294.251 | 40.782 | 4422.392 / 1332.451 | 244.325 | Median faster, p95 inconclusive |
+| Dense | — / 9446.060 | — | — / 9604.171 | — | All controls timed out. No relative result. |
+
+Median frame time fell by 33.5% for scroll and 69.8% for sparse. Sparse p95 control variation exceeded 5%. Each dense variant repeat had just four completed frames. These are exploratory debug results. None of the sampled frames reached 16.67 ms. The untuned default remains unchanged. The full sweeps, other resolutions for these timings and other platforms are deferred.
+
+### Individual attempts
+
+The [audit script](../verification/spatial_pairs.py) verified all 54 reports, including the 15 no-progress timeouts. SHA-256 of concatenated raw JSON in table order is `6fde8857c5cc3a7d906049c90ab561daf8b4e38e6ea3418226dfe1540c719516`. Use the evidence root for scroll, and its `diag-sparse` and `diag-dense` subdirectories for the other two cases. Each file is named `<comparison>-<repeat>-<mode>.json`.
+
+| Comparison | Fixture | Repeat | Mode | Outcome | Frames | Median ms | p95 ms |
+|---|---|---:|---|---|---:|---:|---:|
+| o02-grid | scroll | 1 | untuned | complete | 44 | 684.126 | 698.722 |
+| o02-grid | scroll | 1 | o02-grid | complete | 46 | 664.580 | 691.108 |
+| o02-grid | scroll | 2 | untuned | complete | 44 | 682.697 | 697.935 |
+| o02-grid | scroll | 2 | o02-grid | complete | 46 | 665.466 | 695.001 |
+| o02-grid | scroll | 3 | untuned | complete | 44 | 682.227 | 695.947 |
+| o02-grid | scroll | 3 | o02-grid | complete | 46 | 662.018 | 697.875 |
+| o02-grid | diag-sparse | 1 | untuned | complete | 7 | 4342.335 | 4507.306 |
+| o02-grid | diag-sparse | 1 | o02-grid | complete | 8 | 4281.059 | 4315.035 |
+| o02-grid | diag-sparse | 2 | untuned | complete | 8 | 4286.383 | 4426.725 |
+| o02-grid | diag-sparse | 2 | o02-grid | complete | 7 | 4289.673 | 4404.135 |
+| o02-grid | diag-sparse | 3 | untuned | complete | 7 | 4372.233 | 4440.711 |
+| o02-grid | diag-sparse | 3 | o02-grid | complete | 7 | 4305.211 | 4379.454 |
+| o02-grid | diag-dense | 1 | untuned | timeout | — | — | — |
+| o02-grid | diag-dense | 1 | o02-grid | timeout | — | — | — |
+| o02-grid | diag-dense | 2 | untuned | timeout | — | — | — |
+| o02-grid | diag-dense | 2 | o02-grid | timeout | — | — | — |
+| o02-grid | diag-dense | 3 | untuned | timeout | — | — | — |
+| o02-grid | diag-dense | 3 | o02-grid | timeout | — | — | — |
+| o02-tree | scroll | 1 | untuned | complete | 44 | 684.776 | 698.564 |
+| o02-tree | scroll | 1 | o02-tree | complete | 45 | 669.813 | 694.802 |
+| o02-tree | scroll | 2 | untuned | complete | 44 | 687.543 | 700.791 |
+| o02-tree | scroll | 2 | o02-tree | complete | 46 | 666.750 | 694.431 |
+| o02-tree | scroll | 3 | untuned | complete | 44 | 683.513 | 700.316 |
+| o02-tree | scroll | 3 | o02-tree | complete | 46 | 667.094 | 691.327 |
+| o02-tree | diag-sparse | 1 | untuned | complete | 7 | 4315.598 | 4407.744 |
+| o02-tree | diag-sparse | 1 | o02-tree | complete | 7 | 4261.288 | 4399.203 |
+| o02-tree | diag-sparse | 2 | untuned | complete | 7 | 4372.200 | 4469.307 |
+| o02-tree | diag-sparse | 2 | o02-tree | complete | 7 | 4303.715 | 4492.247 |
+| o02-tree | diag-sparse | 3 | untuned | complete | 7 | 4338.330 | 4419.346 |
+| o02-tree | diag-sparse | 3 | o02-tree | complete | 7 | 4334.697 | 4367.115 |
+| o02-tree | diag-dense | 1 | untuned | timeout | — | — | — |
+| o02-tree | diag-dense | 1 | o02-tree | timeout | — | — | — |
+| o02-tree | diag-dense | 2 | untuned | timeout | — | — | — |
+| o02-tree | diag-dense | 2 | o02-tree | timeout | — | — | — |
+| o02-tree | diag-dense | 3 | untuned | timeout | — | — | — |
+| o02-tree | diag-dense | 3 | o02-tree | timeout | — | — | — |
+| o03-bounds | scroll | 1 | untuned | complete | 44 | 686.346 | 701.799 |
+| o03-bounds | scroll | 1 | o03-bounds | complete | 66 | 457.926 | 466.414 |
+| o03-bounds | scroll | 2 | untuned | complete | 44 | 688.747 | 703.628 |
+| o03-bounds | scroll | 2 | o03-bounds | complete | 66 | 457.618 | 465.460 |
+| o03-bounds | scroll | 3 | untuned | complete | 44 | 688.351 | 703.257 |
+| o03-bounds | scroll | 3 | o03-bounds | complete | 66 | 454.223 | 465.057 |
+| o03-bounds | diag-sparse | 1 | untuned | complete | 7 | 4323.732 | 4422.392 |
+| o03-bounds | diag-sparse | 1 | o03-bounds | complete | 24 | 1300.855 | 1338.904 |
+| o03-bounds | diag-sparse | 2 | untuned | complete | 7 | 4269.807 | 4364.184 |
+| o03-bounds | diag-sparse | 2 | o03-bounds | complete | 24 | 1294.251 | 1332.451 |
+| o03-bounds | diag-sparse | 3 | untuned | complete | 7 | 4282.951 | 4666.718 |
+| o03-bounds | diag-sparse | 3 | o03-bounds | complete | 24 | 1270.367 | 1294.880 |
+| o03-bounds | diag-dense | 1 | untuned | timeout | — | — | — |
+| o03-bounds | diag-dense | 1 | o03-bounds | complete | 4 | 9286.349 | 9543.434 |
+| o03-bounds | diag-dense | 2 | untuned | timeout | — | — | — |
+| o03-bounds | diag-dense | 2 | o03-bounds | complete | 4 | 9567.086 | 9723.158 |
+| o03-bounds | diag-dense | 3 | untuned | timeout | — | — | — |
+| o03-bounds | diag-dense | 3 | o03-bounds | complete | 4 | 9446.060 | 9604.171 |

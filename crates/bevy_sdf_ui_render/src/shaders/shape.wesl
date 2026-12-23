@@ -1,4 +1,5 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
+import package::shaders::variants::bounds::outside_support;
 import package::shaders::paint::{coverage, coats};
 
 import package::shaders::boundary::{span_distance,interval_bounds};
@@ -577,6 +578,17 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             index+=1u;
             continue;
         }
+        var excluded=false;
+        var skip_field=false;
+        @if(SDF_BOUNDS) {
+            if kind!=12u && leaf.filter_info.z!=0u {
+                let support=styles[leaf.filter_info.z];
+                excluded=outside_support(in.position.xy,support);
+                // Evaluate the helper lanes next to the last painted pixel.
+                // A zero substitute in that quad would inflate dpdx or dpdy.
+                skip_field=outside_support(in.position.xy,support+vec4(-1.0,-1.0,1.0,1.0));
+            }
+        }
         var d=0.0;
         var fill=leaf.color;
         var unresolved=leaf.filter_info.y==2u;
@@ -599,7 +611,7 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 }
                 if leaf.params.y==1.0 || d>=0.0 {d=select(nearest,-nearest,d<=0.0);}
             }
-        } else {
+        } else if !skip_field {
             d=field(leaf,p,index+1u);
         }
         // Screen footprint remains in physical pixels. Direction ramps and
@@ -638,7 +650,7 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         if kind==5u || kind==6u {
             visible = leaf.bounds.y>0.0 && (kind==6u || leaf.bounds.w>0.0);
         }
-        visible=visible && leaf.edits.z==0u;
+        visible=visible && !excluded && leaf.edits.z==0u;
         if leaf.info.z==2u {
             var operand=sample_field(d*leaf.x.w,fill);
             operand.empty=!visible;
