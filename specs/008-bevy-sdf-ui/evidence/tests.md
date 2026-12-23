@@ -229,3 +229,11 @@ The initial full-rebuild implementation failed all three new tests in `docs/agen
 Using the existing macOS debug target with SDF Forge, the focused renderer command recorded for T095–T097 passed 89 tests. Both example harnesses passed another 12. None were ignored. Clippy with warnings denied passed for the renderer library and tests, drawing examples, stress_live, dirty_tiles and stock using the established drawing consumer allowances. Rustfmt and whitespace checks passed.
 
 The [live probe](../verification/features/src/dirty_tiles.rs) ran separately with full and incremental tile preparation. All 12 paired images matched byte for byte. Only the intentional idle pair was unchanged across consecutive steps. Another five paired Full HD captures matched at frame 150. The [O08 record](variants.md#o08-incremental-tile-preparation) documents the short screen and limitations. No exhaustive benchmarks ran.
+
+## T109–T110 · Persistent output
+
+With `docs/agents/sdf-forge test -p bevy_sdf_ui_render --test variants`, all three new tests failed against full redraw. Idle reuse reported zero of 2,275 pixels, clean regions were rewritten and both selectors were missing. All 29 variant tests passed after implementation. The tests cover cold starts, missing invalidation data, idle frames, an edit to a three-pixel corner tile, adjacent dirty runs, alpha removal and control restoration.
+
+Using only the existing native macOS debug target, the T095–T097 focused commands passed 93 renderer tests and 12 example tests with no ignores. Clippy passed for the renderer library/tests, dirty_tiles, both examples, stress_live and stock with the existing drawing-consumer allowances. The test-only write counter now uses a fixed array as required by Clippy. Formatting and whitespace checks passed.
+
+The [probe](../verification/features/src/dirty_tiles.rs) adds a final backdrop-only change to the O08 sequence. The two retained modes each matched 13 full-redraw frames. Only the intentional idle pair was unchanged between adjacent frames. Both modes also matched three Full HD images apiece. The [O09 evidence](variants.md#o09-persistent-output) includes all charges, activation, saved pixels and limits. Formal pairs and full sweeps remain deferred.

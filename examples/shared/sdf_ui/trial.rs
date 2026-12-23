@@ -124,6 +124,7 @@ pub struct TileObservation {
     pub cells: usize,
     pub empty: Option<(usize, usize)>,
     pub changes: Option<(usize, usize)>,
+    pub reuse: Option<[usize; 4]>,
     pub memberships: usize,
     pub unrestricted: usize,
     pub bands: usize,
@@ -373,7 +374,9 @@ pub fn run<T>(
     }
     if let Some(name) = executed {
         let mut active = (rejected > 0 || bounded > 0) && fallback.is_none() && name == variant;
-        let compact = variant.starts_with("o05-")
+        let persistent = matches!(variant, "o09-layer" | "o09-tiles");
+        let compact = persistent
+            || variant.starts_with("o05-")
             || matches!(variant, "o06-tiled" | "o07-empty" | "o08-dirty");
         if variant.starts_with("o04-") || compact {
             let frame_count = if diagnostic { 1 } else { samples.len() };
@@ -381,7 +384,7 @@ pub fn run<T>(
                 .iter()
                 .any(|t| t.memberships < t.entries * t.cells)
                 && tile_samples.len() == frame_count;
-            if variant == "o08-dirty" {
+            if persistent || variant == "o08-dirty" {
                 let changes: Vec<_> = tile_samples.iter().filter_map(|t| t.changes).collect();
                 active = fallback.is_none()
                     && name == variant
@@ -394,7 +397,7 @@ pub fn run<T>(
                     "dirty_tiles":changes.iter().map(|t|t.1).collect::<Vec<_>>()
                 });
             }
-            if matches!(variant, "o07-empty" | "o08-dirty") {
+            if persistent || matches!(variant, "o07-empty" | "o08-dirty") {
                 let empty: Vec<_> = tile_samples.iter().filter_map(|t| t.empty).collect();
                 if variant == "o07-empty" {
                     active &=
@@ -406,6 +409,18 @@ pub fn run<T>(
                     "avoided_fragment_launches":0,
                     "additional_field_evaluations_saved_vs_o06":0
                 });
+            }
+            if persistent {
+                let reuse: Vec<_> = tile_samples.iter().filter_map(|t| t.reuse).collect();
+                active &= reuse.len() == frame_count && reuse.iter().any(|r| r[3] > 0);
+                if let Some(first) = reuse.first() {
+                    record["cache"] = json!({
+                        "layer_bytes":first[0],
+                        "misses":reuse.iter().map(|r|r[1]).collect::<Vec<_>>(),
+                        "invalidated":reuse.iter().map(|r|r[2]).collect::<Vec<_>>(),
+                        "saved_pixels":reuse.iter().map(|r|r[3]).collect::<Vec<_>>()
+                    });
+                }
             }
             if let Some(first) = tile_samples.first() {
                 let storage = if compact { "list_bytes" } else { "mask_bytes" };

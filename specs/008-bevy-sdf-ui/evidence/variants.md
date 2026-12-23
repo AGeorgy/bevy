@@ -292,3 +292,30 @@ One 1920 × 1080 radius-edit run per mode, 32-pixel tiles, Apple M1 Pro Metal, m
 Index construction includes tile classification and packing. The separate snapshot comparison and copy are charged to total frame time. The measured index-build difference is small relative to the end-to-end difference. This single short comparison cannot attribute the latter to the optimization or establish a production default. The 60 Hz target remains unmet.
 
 The runner took 11.99 of 180 seconds including startup, control and alternative. Raw reports in `/private/tmp/sdf-dirty.FL8zoZ/screen` use showcase SHA-256 `1f204dbb444e8d3aa533cc277d9a48e85995de46945acbd0c5f0d403676a6f4c`, built from **perf(sdf-ui): add opt-in early exits for empty tiles** (`fe63ffb8f`) plus local O08 changes. Raw sample statistics, counts, activation and report eligibility were rechecked. Formal pairs and full sweeps remain deferred.
+
+## O09 persistent output
+
+Both opt-in modes retain a transparent premultiplied RGBA32F layer for the whole SDF view. The camera background stays outside the layer. The renderer composites it with the current backdrop every frame. The whole-layer mode refreshes all pixels on any tile change. The tile mode replaces only the dirty scissor regions, merging adjacent tiles in the same row. Transparent replacement clears vacated pixels. Both skip the shape pass when the layer is valid and unchanged.
+
+The retained image is keyed by camera entity, target identity, dimensions, format and presentation pipeline. A missing or unencoded prior layer forces a complete update. The paths currently support one unfiltered draw on a full target. Explicit viewports, split streams, isolated filter passes and stress cases needing bounded submissions retain the existing full redraw. The experiment is single-view and caches the combined UI output, not separate textures for every nested group. CPU extraction, tile preparation, uploads and final composition still run.
+
+### Image checks
+
+All 32 comparisons were byte-identical to O08. Two variants each replayed 13 live frames at 193 × 129 including movement, recoloring, reparenting, clipping, Boolean edits, lighting, shadow changes, removal and a new camera background. The last image changed despite zero UI invalidations. Both modes also matched radius, nested-opacity and scroll captures at 1920 × 1080, frame 150. The local archive is `/private/tmp/sdf-persistent.scQFVi/verified`.
+
+### Full HD development screen
+
+One 1920 × 1080 Metal debug screen on Apple M1 Pro used the same 146-entry scene for all modes. After warm-up, the first 1.5 seconds were idle. The second 1.5 seconds varied ten corner radii. Statistics below group samples by update start time. Each combination ran once. Times are milliseconds.
+
+| Mode | Phase | Frames | Median | p95 | Within 16.67 ms | Invalidated / refreshed tiles per frame | Shape pixels reused per frame |
+|---|---|---:|---:|---:|---:|---:|---:|
+| O08 full redraw | Idle | 91 | 16.07 | 18.85 | 80 | 0 / 2,040 | 0 |
+| O08 full redraw | Edit | 92 | 16.37 | 16.80 | 82 | 81 / 2,040 | 0 |
+| O09 whole layer | Idle | 203 | 7.36 | 7.52 | 203 | 0 / 0 | 2,073,600 |
+| O09 whole layer | Edit | 92 | 16.26 | 16.48 | 91 | 81 / 2,040 | 0 |
+| O09 tiles | Idle | 204 | 7.35 | 7.48 | 204 | 0 / 0 | 2,073,600 |
+| O09 tiles | Edit | 165 | 9.01 | 9.57 | 165 | 81 / 81 | 1,990,656 |
+
+Each retained mode requires one 33,177,600-byte layer (31.64 MiB) at Full HD, excluding allocation overhead and existing scene buffers. A cold layer refreshes all 2,040 tiles. Warm-up excludes that cost from the sampled frame times. Saved pixels count the area where the SDF interpreter was skipped, not the final compositing pass or measured GPU instructions. The tile mode reused 1,959 tiles on every edit frame. All 369 tile frames met the budget in this short screen. It does not certify performance on other interactions, platforms or repeated runs. No production default changed.
+
+Elapsed runner time was 17.73 of 180 seconds including startup and all three modes. Raw reports are in `/private/tmp/sdf-persistent.scQFVi/screen`. Showcase SHA-256 `ee57e00fdc1d680b9f303d3cd99e0aecf7b997ce7c39950645d8efbdf3d9a8af` was built from **perf(sdf-ui): add opt-in incremental tile list updates** (`3e5023538`) plus the local O09 changes.

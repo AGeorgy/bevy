@@ -144,7 +144,11 @@ impl Request {
                 if !path.is_absolute() || path.exists() {
                     return Err("Expected new absolute report path");
                 }
-                let case = Case::parse(id, show)?;
+                let case = if show && id == "reuse" {
+                    Case::Script("radius".into())
+                } else {
+                    Case::parse(id, show)?
+                };
                 if matches!(case, Case::Matched(_)) {
                     return Err("Use formal measurements for stock parity");
                 }

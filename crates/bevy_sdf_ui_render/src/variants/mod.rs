@@ -11,6 +11,9 @@ enum Mode {
     Direct,
     Empty,
     Dirty,
+    Persistent {
+        partial: bool,
+    },
     Tiles(grid::Side),
     Lists {
         parallel: bool,
@@ -22,6 +25,8 @@ impl Mode {
             Self::Untuned => "untuned",
             Self::Grid => "o02-grid",
             Self::Tree => "o02-tree",
+            Self::Persistent { partial: false } => "o09-layer",
+            Self::Persistent { partial: true } => "o09-tiles",
             Self::Dirty => "o08-dirty",
             Self::Empty => "o07-empty",
             Self::Direct => "o06-tiled",
@@ -61,6 +66,8 @@ pub struct TileStats {
     pub cells: usize,
     /// Changed instructions and refreshed tiles for incremental preparation.
     pub changes: Option<(usize, usize)>,
+    /// Retained UI layer work, if available.
+    pub reuse: Option<persistent::Stats>,
     /// Empty tile count and corresponding viewport pixels for early return.
     /// These are coverage counts, not avoided GPU fragment invocations.
     pub empty: Option<(usize, usize)>,
@@ -86,6 +93,8 @@ impl Experiment {
             "o02-tree" => Mode::Tree,
             "o06-tiled" => Mode::Direct,
             "o08-dirty" => Mode::Dirty,
+            "o09-layer" => Mode::Persistent { partial: false },
+            "o09-tiles" => Mode::Persistent { partial: true },
             "o07-empty" => Mode::Empty,
             "o03-bounds" => Mode::Bounds,
             "o05-serial" => Mode::Lists { parallel: false },
@@ -95,7 +104,7 @@ impl Experiment {
                 Mode::Tiles(grid::Side::new(pixels).ok_or("Unsupported tile width")?)
             }
             _ => {
-                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial, o05-parallel, o06-tiled, o07-empty or o08-dirty")
+                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial, o05-parallel, o06-tiled, o07-empty, o08-dirty, o09-layer or o09-tiles")
             }
         };
         Ok(Self {
@@ -117,10 +126,18 @@ impl Experiment {
     }
     /// Missing support never counts as engagement.
     pub fn fallback(&self) -> Option<&'static str> {
+        if self.actual == Mode::Dirty && self.actual != self.requested {
+            return Some("Layer requires one unfiltered full-target draw");
+        }
         if self.actual == Mode::Bounds
             && matches!(
                 self.requested,
-                Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct | Mode::Empty | Mode::Dirty
+                Mode::Tiles(_)
+                    | Mode::Lists { .. }
+                    | Mode::Direct
+                    | Mode::Empty
+                    | Mode::Dirty
+                    | Mode::Persistent { .. }
             )
         {
             return Some("Tile index exceeds capacity");
@@ -148,11 +165,18 @@ impl Experiment {
                 | Mode::Direct
                 | Mode::Empty
                 | Mode::Dirty
+                | Mode::Persistent { .. }
         ) && self.bounded > 0)
             .then_some(&self.limits)
     }
     /// Distinguish active guards from viewport-wide fallback.
     pub fn engaged(&self) -> bool {
+        if matches!(self.requested, Mode::Persistent { .. }) {
+            return self
+                .tile_data
+                .and_then(|t| t.reuse)
+                .is_some_and(|s| s.saved_pixels > 0);
+        }
         if self.requested == Mode::Dirty {
             return self.tracks_changes()
                 && self
@@ -168,7 +192,12 @@ impl Experiment {
         }
         if matches!(
             self.requested,
-            Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct | Mode::Empty | Mode::Dirty
+            Mode::Tiles(_)
+                | Mode::Lists { .. }
+                | Mode::Direct
+                | Mode::Empty
+                | Mode::Dirty
+                | Mode::Persistent { .. }
         ) {
             return self
                 .tile_data
@@ -183,6 +212,7 @@ mod dirty;
 mod empty;
 mod grid;
 mod lists;
+pub(crate) mod persistent;
 mod tiled;
 mod viewport;
 use crate::extract::{Item, Leaf};
@@ -199,16 +229,36 @@ impl Experiment {
         self.tile_data = None;
     }
     pub(crate) fn tracks_changes(&self) -> bool {
-        self.actual == Mode::Dirty
+        matches!(self.actual, Mode::Dirty | Mode::Persistent { .. })
+    }
+    pub(crate) fn persistent(&self) -> bool {
+        matches!(self.actual, Mode::Persistent { .. })
+    }
+    pub(crate) fn reuse_plan(&mut self, valid: bool) -> Option<persistent::Plan> {
+        let Mode::Persistent { partial } = self.actual else {
+            return None;
+        };
+        let plan = persistent::plan(self.grid?, &self.cache.dirty, valid, partial);
+        self.tile_data.as_mut()?.reuse = Some(plan.stats);
+        Some(plan)
+    }
+    pub(crate) fn full_redraw(&mut self) {
+        self.actual = Mode::Dirty;
     }
     pub(crate) fn invalidate(&mut self) {
         self.cache = dirty::Cache::default();
     }
     pub(crate) fn direct(&self) -> bool {
-        matches!(self.actual, Mode::Direct | Mode::Empty | Mode::Dirty)
+        matches!(
+            self.actual,
+            Mode::Direct | Mode::Empty | Mode::Dirty | Mode::Persistent { .. }
+        )
     }
     pub(crate) fn skips_empty(&self) -> bool {
-        matches!(self.actual, Mode::Empty | Mode::Dirty)
+        matches!(
+            self.actual,
+            Mode::Empty | Mode::Dirty | Mode::Persistent { .. }
+        )
     }
     pub(crate) fn fallback_to_bounds(&mut self) {
         self.actual = Mode::Bounds;
@@ -287,6 +337,7 @@ impl Experiment {
             side: grid.side.pixels(),
             cells: grid.cols as usize * grid.rows as usize,
             memberships: index.memberships,
+            reuse: None,
             changes,
             empty: self.skips_empty().then(|| empty::count(grid, &index)),
             unrestricted: if self.direct() {
@@ -309,7 +360,8 @@ impl Experiment {
             | Mode::Lists { .. }
             | Mode::Direct
             | Mode::Empty
-            | Mode::Dirty => {
+            | Mode::Dirty
+            | Mode::Persistent { .. } => {
                 self.actual = self.requested;
                 if let Mode::Tiles(side) = self.requested {
                     self.grid = grid::Grid::new(size.as_uvec2(), side);

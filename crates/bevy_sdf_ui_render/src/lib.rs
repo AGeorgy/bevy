@@ -22,6 +22,7 @@ impl Plugin for SdfUiRenderPlugin {
             camera::refresh_target.before(bevy_camera::CameraUpdateSystems),
         );
         bevy_asset::embedded_asset!(app, "shaders/shape.wesl");
+        bevy_asset::embedded_asset!(app, "shaders/variants/persistent.wesl");
         bevy_shader::load_shader_library!(app, "shaders/paint.wesl");
         bevy_shader::load_shader_library!(app, "shaders/variants/bounds.wesl");
         bevy_shader::load_shader_library!(app, "shaders/variants/grid.wesl");

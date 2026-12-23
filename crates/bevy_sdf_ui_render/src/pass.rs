@@ -43,6 +43,10 @@ pub(crate) fn draw(
     let ready = scene.filter(|draw| {
         SdfViewState::from_pipeline(cache.get_render_pipeline_state(draw.id)) == SdfViewState::Ready
             && draw
+                .layer
+                .as_ref()
+                .is_none_or(|l| cache.get_render_pipeline(l.present).is_some())
+            && draw
                 .passes
                 .iter()
                 .all(|surface| cache.get_render_pipeline(surface.id).is_some())
@@ -66,6 +70,58 @@ pub(crate) fn draw(
             pass.set_bind_group(0, &surface.group, &[]);
             pass.draw(0..3, 0..1);
         }
+    }
+    if let Some(draw) = ready
+        && let Some(layer) = &draw.layer
+    {
+        if !layer.regions.is_empty() {
+            // Replacement writes transparent pixels too, clearing vacated
+            // shapes. The first update covers the complete layer.
+            let mut update = context.begin_tracked_render_pass(RenderPassDescriptor {
+                label: Some("refresh SDF layer"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &layer.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            update.set_render_pipeline(cache.get_render_pipeline(draw.id).unwrap());
+            update.set_bind_group(0, &draw.groups[0], &[]);
+            for r in &layer.regions {
+                update.set_scissor_rect(r.min.x, r.min.y, r.width(), r.height());
+                update.draw(0..3, 0..1);
+            }
+        }
+        let mut present = context.begin_tracked_render_pass(RenderPassDescriptor {
+            label: Some("composite retained SDF layer"),
+            color_attachments: &[Some(target.get_unsampled_color_attachment())],
+            ..Default::default()
+        });
+        present.set_render_pipeline(cache.get_render_pipeline(layer.present).unwrap());
+        present.set_bind_group(0, &layer.group, &[]);
+        present.draw(0..3, 0..1);
+        layer
+            .valid
+            .store(true, core::sync::atomic::Ordering::Release);
+        if let (Some(profile), Some(t)) = (profile, started) {
+            profile.update(|s| {
+                s.encode_ns = t.elapsed().as_nanos() as u64;
+                s.passes = 1 + usize::from(!layer.regions.is_empty());
+                s.draws = 1 + layer.regions.len();
+                s.entries = draw.entries;
+            });
+        }
+        if let Some(stats) = receipt {
+            stats
+                .0
+                .store(draw.entries, core::sync::atomic::Ordering::Release);
+        }
+        return;
     }
     // Only the standalone benchmark owns an unshared target. Queue its
     // bands before Bevy submits the final copy. Poll between submissions

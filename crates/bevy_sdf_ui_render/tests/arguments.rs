@@ -133,3 +133,19 @@ fn development_screen_is_fixed_and_cannot_request_repeats() {
     invalid.extend(["--repeat".into(), "2".into()]);
     assert!(Request::parse(&invalid, true).is_err());
 }
+
+#[test]
+fn reuse_is_a_development_only_showcase_script() {
+    let args: Vec<_> = "--screen-v1 reuse --report /private/tmp/sdf-reuse-args.json"
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    let Request::Bench(b) = Request::parse(&args, true).unwrap() else {
+        panic!()
+    };
+    assert!(b.screen);
+    assert_eq!(b.case, Case::Script("radius".into()));
+    assert_eq!(b.id, "reuse");
+    assert!(Request::parse(&args, false).is_err());
+    assert!(Case::parse("reuse", true).is_err());
+}

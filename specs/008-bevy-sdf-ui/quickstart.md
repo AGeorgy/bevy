@@ -206,3 +206,18 @@ python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o08" --case r
 ```
 
 Check `incremental.changed_instructions` and `incremental.dirty_tiles` for every frame. Subtract the refreshed count from `tiles.cells` to obtain reused lists. The count measures CPU list reuse. Rendering still covers the full target.
+
+### Persistent output
+
+Use the O08 full-redraw control and the two retained modes. Keep the existing macOS debug target and use a fresh evidence directory.
+
+```sh
+for mode in o08-dirty o09-layer o09-tiles; do
+    mkdir "$EVIDENCE/$mode"
+    SDF_EVIDENCE="$EVIDENCE/$mode" docs/agents/sdf-forge run --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml --features drawing --bin dirty_tiles -- "$mode"
+    diff -rq "$EVIDENCE/o08-dirty" "$EVIDENCE/$mode"
+done
+python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o09" --case reuse --control o08-dirty --variants o09-layer o09-tiles
+```
+
+The development-only reuse script holds the radius scene still until 1.5 seconds, then begins local radius edits. Separate the phases by sample start time. Inspect `cache.layer_bytes`, `cache.invalidated`, `cache.misses` and `cache.saved_pixels`. Misses count tiles requiring a shape redraw. Check actual mode and fallback before drawing conclusions.

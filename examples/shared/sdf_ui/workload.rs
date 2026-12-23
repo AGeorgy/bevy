@@ -470,6 +470,15 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
             }
         },
         |world, entities, t| {
+            // One common clock for idle and local-edit development samples.
+            let t = if input.screen && input.id == "reuse" {
+                if t < 1.5 {
+                    return Ok(());
+                }
+                t - 1.5
+            } else {
+                t
+            };
             let angle = core::f32::consts::TAU * (t.rem_euclid(10.) / 10.) as f32;
             let u = (1. - Vec2::from_angle(angle).x) * 0.5;
             let list = match case {
@@ -530,6 +539,9 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
                         cells: t.cells,
                         empty: t.empty,
                         changes: t.changes,
+                        reuse: t
+                            .reuse
+                            .map(|s| [s.bytes, s.misses, s.invalidated, s.saved_pixels]),
                         memberships: t.memberships,
                         unrestricted: t.unrestricted,
                         bands: t.bands,

@@ -37,7 +37,7 @@ def main():
     if platform.system() != "Darwin" or root.is_relative_to(Path("target").resolve()):
         parser.error("Use a fresh output directory outside target on macOS")
     root.mkdir(parents=True, exist_ok=False)
-    binary = SHOWCASE if args.case in SCRIPTS else STRESS
+    binary = SHOWCASE if args.case in SCRIPTS or args.case == "reuse" else STRESS
     meta = dict(limit_s=LIMIT, spent_s=args.spent, fixture=args.case, modes=modes,
                 control=args.control, binary_sha256=digest(binary), dimensions=[1920, 1080])
     save(root / "session.json", meta)
@@ -65,7 +65,7 @@ def main():
                 or row["binary"].split()[0] != meta["binary_sha256"]
                 or "ERROR" in path.with_suffix(".log").read_text()):
             raise RuntimeError(f"Check {path}")
-        if row["outcome"] == "screened" and mode.startswith(("o04-", "o05-", "o06-", "o07-", "o08-")):
+        if row["outcome"] == "screened" and mode.startswith(("o04-", "o05-", "o06-", "o07-", "o08-", "o09-")):
             if not row["experiment"]["fallback"]:
                 tile_counts(row)
         print(mode, row["outcome"], row["timing"], row.get("experiment"), flush=True)

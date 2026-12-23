@@ -16,6 +16,7 @@ pub struct Cache {
     view: Option<(UVec2, u32, Vec2)>,
     previous: Vec<(usize, Option<Rect>)>,
     cells: Vec<Vec<u32>>,
+    pub(super) dirty: Vec<bool>,
 }
 
 fn visit(grid: Grid, origin: Vec2, bounds: Option<Rect>, mut f: impl FnMut(usize)) {
@@ -121,6 +122,7 @@ impl Cache {
             put(i + 1, pos);
         }
         debug_assert_eq!(size, pos);
+        next.dirty = dirty;
         *self = next;
         Some((
             TileIndex {

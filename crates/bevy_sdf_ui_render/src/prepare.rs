@@ -17,6 +17,8 @@ use bevy_shader::{Shader, ShaderDefVal};
 pub(crate) struct Pipeline {
     layout: BindGroupLayoutDescriptor,
     surfaces: BindGroupLayoutDescriptor,
+    retained: BindGroupLayoutDescriptor,
+    present: Handle<Shader>,
     vertex: FullscreenShader,
     fragment: Handle<Shader>,
 }
@@ -47,6 +49,14 @@ pub(crate) fn init(
                 ),
             ),
         ),
+        retained: BindGroupLayoutDescriptor::new(
+            "cached SDF UI",
+            &BindGroupLayoutEntries::single(
+                ShaderStages::FRAGMENT,
+                binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
+            ),
+        ),
+        present: load_embedded_asset!(assets.as_ref(), "shaders/variants/persistent.wesl"),
         vertex: vertex.clone(),
         fragment: load_embedded_asset!(assets.as_ref(), "shaders/shape.wesl"),
     });
@@ -57,6 +67,8 @@ pub(crate) enum Stage {
     Direct,
     Source,
     Composite,
+    Retain,
+    Present,
 }
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum Evaluation {
@@ -74,14 +86,20 @@ impl SpecializedRenderPipeline for Pipeline {
     ) -> RenderPipelineDescriptor {
         RenderPipelineDescriptor {
             label: Some("fullscreen SDF UI".into()),
-            layout: if stage == Stage::Composite {
+            layout: if stage == Stage::Present {
+                vec![self.retained.clone()]
+            } else if stage == Stage::Composite {
                 vec![self.layout.clone(), self.surfaces.clone()]
             } else {
                 vec![self.layout.clone()]
             },
             vertex: self.vertex.to_vertex_state(),
             fragment: Some(FragmentState {
-                shader: self.fragment.clone(),
+                shader: if stage == Stage::Present {
+                    self.present.clone()
+                } else {
+                    self.fragment.clone()
+                },
                 shader_defs: vec![
                     ShaderDefVal::UInt("SDF_DEPTH".into(), depth),
                     ShaderDefVal::Bool("SDF_IMPLICIT".into(), implicit),
@@ -105,7 +123,7 @@ impl SpecializedRenderPipeline for Pipeline {
                 ],
                 targets: vec![Some(ColorTargetState {
                     format,
-                    blend: (stage != Stage::Source)
+                    blend: (!matches!(stage, Stage::Source | Stage::Retain))
                         .then_some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: ColorWrites::ALL,
                 })],
@@ -147,7 +165,24 @@ impl Record {
 
 #[derive(Resource, Default)]
 pub(crate) struct Draws(pub EntityHashMap<ViewDraw>);
+// Own the view and bind group across frames. No texture-cache lease can
+// be recycled underneath the retained image.
+pub(crate) struct Layer {
+    key: (
+        Entity,
+        bevy_camera::NormalizedRenderTarget,
+        bevy_math::UVec2,
+        TextureFormat,
+        CachedRenderPipelineId,
+    ),
+    pub view: TextureView,
+    pub group: BindGroup,
+    pub present: CachedRenderPipelineId,
+    pub valid: core::sync::atomic::AtomicBool,
+    pub regions: Vec<bevy_math::URect>,
+}
 pub(crate) struct ViewDraw {
+    pub layer: Option<Layer>,
     pub entries: usize,
     pub id: CachedRenderPipelineId,
     pub groups: Vec<BindGroup>,
@@ -192,9 +227,10 @@ pub(crate) fn prepare(
     mut history: Local<Option<Snapshot>>,
     mut experiment: Option<ResMut<crate::variants::Experiment>>,
     profile: Option<Res<crate::diagnostics::FrameProfile>>,
+    isolated: Option<Res<crate::diagnostics::IsolatedTrial>>,
     mut draws: ResMut<Draws>,
     scenes: Res<Scenes>,
-    targets: Query<&ViewTarget>,
+    targets: Query<(&ViewTarget, &bevy_render::camera::ExtractedCamera)>,
     mut textures: ResMut<bevy_render::texture::TextureCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -204,10 +240,11 @@ pub(crate) fn prepare(
 ) {
     let started = profile.as_ref().map(|_| std::time::Instant::now());
     let mut previous = history.take();
+    let mut retained = draws.0.values_mut().find_map(|draw| draw.layer.take());
     draws.0.clear();
     let limits = device.limits();
     for (&view, leaves) in &scenes.0 {
-        let Ok(target) = targets.get(view) else {
+        let Ok((target, camera)) = targets.get(view) else {
             continue;
         };
         let guards = experiment
@@ -704,29 +741,95 @@ pub(crate) fn prepare(
         } else {
             None
         };
-        let stage = if filtered {
+        let entries = leaves
+            .iter()
+            .filter(|l| !l.operand && matches!(l.geometry, Item::Shape(_) | Item::Finish))
+            .count();
+        let size = target.main_texture().size();
+        let dims = bevy_math::UVec2::new(size.width, size.height);
+        let format = target.main_texture_format();
+        let mut layer = None;
+        let mut stage = if filtered {
             Stage::Composite
         } else {
             Stage::Direct
         };
+        if let Some(exp) = experiment.as_deref_mut().filter(|e| e.persistent()) {
+            // Retain only a single unfiltered, full-target layer. Oversized
+            // scans must still use the existing bounded submission path.
+            if let Some(target_id) = camera.target.clone()
+                && camera.viewport.is_none()
+                && camera.physical_viewport_size == Some(dims)
+                && !filtered
+                && ranges.len() == 1
+                && bounded
+                && (isolated.is_none()
+                    || u64::from(size.width) * u64::from(size.height)
+                        <= 300_000_000 / (entries.max(1) as u64))
+                && matches!(evaluation, Evaluation::Candidates { .. })
+            {
+                let present = variants.specialize(
+                    &cache,
+                    &pipeline,
+                    (format, 1, Stage::Present, false, Evaluation::Full),
+                );
+                let key = (view, target_id, dims, format, present);
+                let mut saved = retained.take().filter(|l| l.key == key).unwrap_or_else(|| {
+                    let texture = device.create_texture(&TextureDescriptor {
+                        label: Some("persistent SDF UI"),
+                        size,
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: TextureDimension::D2,
+                        format: TextureFormat::Rgba32Float,
+                        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                        texture_binding_view_dimension: None,
+                    });
+                    let surface = texture.create_view(&TextureViewDescriptor::default());
+                    let group = device.create_bind_group(
+                        "persistent SDF UI",
+                        &cache.get_bind_group_layout(&pipeline.retained),
+                        &BindGroupEntries::single(&surface),
+                    );
+                    Layer {
+                        key,
+                        view: surface,
+                        group,
+                        present,
+                        valid: Default::default(),
+                        regions: Vec::new(),
+                    }
+                });
+                // A skipped or pending draw cannot validate the next frame.
+                let valid = saved
+                    .valid
+                    .swap(false, core::sync::atomic::Ordering::AcqRel);
+                if let Some(plan) = exp.reuse_plan(valid) {
+                    saved.regions = plan.regions;
+                    layer = Some(saved);
+                    stage = Stage::Retain;
+                }
+            }
+            if layer.is_none() {
+                exp.full_redraw();
+            }
+        }
+        let output = if layer.is_some() {
+            TextureFormat::Rgba32Float
+        } else {
+            format
+        };
         let id = variants.specialize(
             &cache,
             &pipeline,
-            (
-                target.main_texture_format(),
-                peak,
-                stage,
-                implicit,
-                evaluation,
-            ),
+            (output, peak, stage, implicit, evaluation),
         );
         draws.0.insert(
             view,
             ViewDraw {
-                entries: leaves
-                    .iter()
-                    .filter(|l| !l.operand && matches!(l.geometry, Item::Shape(_) | Item::Finish))
-                    .count(),
+                entries,
+                layer,
                 id,
                 groups: ranges
                     .into_iter()

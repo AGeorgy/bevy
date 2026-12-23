@@ -62,3 +62,6 @@ mod empty;
 
 #[path = "variants/dirty.rs"]
 mod dirty;
+
+#[path = "variants/persistent.rs"]
+mod persistent;

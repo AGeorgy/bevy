@@ -30,7 +30,10 @@ struct Scene {
 fn main() -> AppExit {
     let mut app = support::app();
     let mode = std::env::args().nth(1).unwrap();
-    assert!(matches!(mode.as_str(), "o07-empty" | "o08-dirty"));
+    assert!(matches!(
+        mode.as_str(),
+        "o07-empty" | "o08-dirty" | "o09-layer" | "o09-tiles"
+    ));
     app.sub_app_mut(RenderApp)
         .insert_resource(Experiment::select(&mode).unwrap())
         .add_systems(Render, observe.after(RenderSystems::Render));
@@ -41,6 +44,9 @@ fn main() -> AppExit {
 fn observe(e: Res<Experiment>) {
     if let Some(t) = e.tiles() {
         assert_eq!(e.requested(), e.actual());
+        if let Some(stats) = t.reuse {
+            println!("cache {stats:?}");
+        }
         if let Some((changed, dirty)) = t.changes {
             println!("changed {changed} dirty {dirty}/{}", t.cells);
         }
@@ -123,7 +129,12 @@ fn capture(mut commands: Commands, ready: Res<ready::Ready>, mut scene: ResMut<S
             .observe(check);
     }
 }
-fn check(event: On<ScreenshotCaptured>, mut commands: Commands, mut scene: ResMut<Scene>) {
+fn check(
+    event: On<ScreenshotCaptured>,
+    mut commands: Commands,
+    mut scene: ResMut<Scene>,
+    mut color: ResMut<ClearColor>,
+) {
     archive::save(&event.image, &format!("edit-{:02}", scene.step));
     let white = SdfFill::solid(LinearRgba::WHITE).unwrap();
     let light = |intensity| SdfLighting {
@@ -167,6 +178,9 @@ fn check(event: On<ScreenshotCaptured>, mut commands: Commands, mut scene: ResMu
         }
         10 => {
             commands.entity(scene.disk).despawn();
+        }
+        11 => {
+            color.0 = Color::srgb_u8(22, 155, 202);
         }
         _ => {
             commands.write_message(AppExit::Success);
