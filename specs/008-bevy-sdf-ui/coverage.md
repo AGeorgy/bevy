@@ -141,7 +141,7 @@ The [original discussion](https://chatgpt.com/c/6a134054-85a8-83eb-936a-3665e574
 | O08 | Add change tracking | Move, delete, restyle and reparent a shape. Refresh old and new extents, dependent groups, clips, lighting and effect margins. |
 | O09 | Add persistent tile and layer reuse | Compare an idle frame and a local edit to full redraw. Measure cache space, misses, invalidation and saved work. |
 | O10 | Add incremental membership updates | Distinguish transform, geometry, material, ordering and shading changes. Recolor without stale coverage or unnecessary spatial rebuilds. |
-| O11 | Add projected-size detail levels | Compare full, simplified, silhouette, aggregate and negligible-contribution cases, including threshold hysteresis. Preserve visible thin lines and avoid popping. |
+| O11 | Add projected-size detail levels | Compare full, simplified, silhouette, aggregate and negligible-contribution cases, including threshold hysteresis. Preserve visible thin lines and avoid popping. Require complex paths, stars, nested holes, safe pruning, display-aware selection and the [10,000-result workload](contracts/benchmarks.md#extended-lod). |
 | O12 | Optimize panning and zooming | Exercise shifted cached areas, exposed strips, fractional movement, temporary resampling, settled regeneration and multiresolution world-space reuse. Check seams in motion. |
 | O13 | Add procedural repetition for backgrounds | Compare grids, dots, repeated indicators, dashes and nearest-contour selection against explicit repetition. |
 | O14 | Add conservative per-pixel rejection | Compare bounds, distance lower bounds, influence radii and exact fallback. A distant field must not be replaced with a zero contour. |

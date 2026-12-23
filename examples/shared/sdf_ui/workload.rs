@@ -154,7 +154,10 @@ pub fn run(args: &[String], show: bool) -> Result<(), Box<dyn std::error::Error>
         return Ok(());
     }
     let (args, mode) = args::selection(args)?;
-    let variant = Experiment::select(mode)?;
+    let mut variant = Experiment::select(mode)?;
+    if args.get(1).is_some_and(|id| id == "lod-10000") {
+        variant.stream_only();
+    }
     match Request::parse(args, show)? {
         Request::Bench(input) => bench(&input, variant),
         Request::Capture { case, size, frame } => capture(variant, &case, size, frame),
@@ -452,7 +455,8 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
                 app.sub_app_mut(RenderApp).insert_resource(variant);
             }
             app.sub_app_mut(RenderApp).insert_resource(receipt.clone());
-            if matches!(case, Case::Stress { .. } | Case::Diagnostic(_)) {
+            if matches!(case, Case::Stress { .. } | Case::Diagnostic(_)) || input.id == "lod-10000"
+            {
                 app.sub_app_mut(RenderApp)
                     .insert_resource(bevy::sdf_ui_render::diagnostics::IsolatedTrial);
             }
@@ -481,6 +485,16 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
             };
             let angle = core::f32::consts::TAU * (t.rem_euclid(10.) / 10.) as f32;
             let u = (1. - Vec2::from_angle(angle).x) * 0.5;
+            if input.id == "lod-10000" {
+                let scale = Vec2::splat(scripts::zoom(t));
+                for &entity in entities {
+                    world
+                        .get_mut::<UiTransform>(entity)
+                        .ok_or("Missing LOD transform")?
+                        .scale = scale;
+                }
+                return Ok(());
+            }
             if input.screen && input.id == "recolor" {
                 for &entity in entities.iter().take(130).skip(2).step_by(13) {
                     *world
@@ -546,6 +560,9 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
                         side: t.side,
                         cells: t.cells,
                         empty: t.empty,
+                        detail: t.detail,
+                        upload_bytes: t.upload_bytes,
+                        reductions: t.reductions,
                         changes: t.changes,
                         edits: t.membership_edits,
                         kinds: t.change_kinds,

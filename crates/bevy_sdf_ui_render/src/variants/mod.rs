@@ -12,6 +12,7 @@ enum Mode {
     Empty,
     Dirty,
     Membership,
+    Detail(lod::Policy),
     Persistent {
         partial: bool,
     },
@@ -28,6 +29,14 @@ impl Mode {
             Self::Tree => "o02-tree",
             Self::Persistent { partial: false } => "o09-layer",
             Self::Persistent { partial: true } => "o09-tiles",
+            Self::Detail(p) => match p {
+                lod::Policy::SimpleOnly => "o11-simple",
+                lod::Policy::SilhouetteOnly => "o11-silhouette",
+                lod::Policy::AggregateOnly => "o11-aggregate",
+                lod::Policy::NegligibleOnly => "o11-negligible",
+                lod::Policy::Extended => "o11-extended",
+                lod::Policy::Auto => "o11-auto",
+            },
             Self::Membership => "o10-membership",
             Self::Dirty => "o08-dirty",
             Self::Empty => "o07-empty",
@@ -49,6 +58,12 @@ impl Mode {
 /// A diagnostic selector for a single isolated render world.
 #[derive(Resource, Default, Debug)]
 pub struct Experiment {
+    display: lod::DisplayPolicy,
+    streaming: bool,
+    reductions: [usize; 5],
+    previous: bevy_ecs::entity::EntityHashMap<lod::Level>,
+    tags: Vec<u8>,
+    counts: [usize; 5],
     requested: Mode,
     actual: Mode,
     rejected: usize,
@@ -73,6 +88,12 @@ pub struct TileStats {
     pub membership_edits: Option<usize>,
     /// Effective transform, geometry, material, ordering and shading changes.
     pub change_kinds: Option<[bool; 5]>,
+    /// Top-level counts for full, simple, silhouette, aggregate and zero coverage.
+    pub detail: Option<[usize; 5]>,
+    /// Total encoded storage-buffer payload in this view.
+    pub upload_bytes: u64,
+    /// Reduced polygons, polylines, adaptive curves, rejected subtrees and removed vertices.
+    pub reductions: Option<[usize; 5]>,
     /// Retained UI layer work, if available.
     pub reuse: Option<persistent::Stats>,
     /// Empty tile count and corresponding viewport pixels for early return.
@@ -99,6 +120,12 @@ impl Experiment {
             "o02-grid" => Mode::Grid,
             "o02-tree" => Mode::Tree,
             "o06-tiled" => Mode::Direct,
+            "o11-extended" => Mode::Detail(lod::Policy::Extended),
+            "o11-simple"=>Mode::Detail(lod::Policy::SimpleOnly),
+            "o11-silhouette"=>Mode::Detail(lod::Policy::SilhouetteOnly),
+            "o11-aggregate"=>Mode::Detail(lod::Policy::AggregateOnly),
+            "o11-negligible"=>Mode::Detail(lod::Policy::NegligibleOnly),
+            "o11-auto"=>Mode::Detail(lod::Policy::Auto),
             "o10-membership" => Mode::Membership,
             "o08-dirty" => Mode::Dirty,
             "o09-layer" => Mode::Persistent { partial: false },
@@ -112,7 +139,7 @@ impl Experiment {
                 Mode::Tiles(grid::Side::new(pixels).ok_or("Unsupported tile width")?)
             }
             _ => {
-                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial, o05-parallel, o06-tiled, o07-empty, o08-dirty, o09-layer, o09-tiles or o10-membership")
+                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial, o05-parallel, o06-tiled, o07-empty, o08-dirty, o09-layer, o09-tiles o10-membership or o11-{simple,silhouette,aggregate,negligible,auto,extended}")
             }
         };
         Ok(Self {
@@ -123,6 +150,15 @@ impl Experiment {
     /// Clear the selection and counters before the next extraction.
     pub fn restore(&mut self) {
         *self = Self::default();
+    }
+    /// Select a size policy without changing sampling, geometry or AA.
+    pub fn set_display(&mut self, display: lod::DisplayPolicy) {
+        self.display = display;
+        self.previous.clear();
+    }
+    /// Compare streamed scenes without a retained single-draw texture.
+    pub fn stream_only(&mut self) {
+        self.streaming = true;
     }
     /// Name supplied by the experiment runner.
     pub fn requested(&self) -> &'static str {
@@ -146,6 +182,7 @@ impl Experiment {
                     | Mode::Empty
                     | Mode::Dirty
                     | Mode::Membership
+                    | Mode::Detail(_)
                     | Mode::Persistent { .. }
             )
         {
@@ -165,6 +202,11 @@ impl Experiment {
     pub fn tiles(&self) -> Option<TileStats> {
         self.tile_data
     }
+    pub(crate) fn uploaded(&mut self, bytes: u64) {
+        if let Some(stats) = self.tile_data.as_mut() {
+            stats.upload_bytes = bytes;
+        }
+    }
     pub(crate) fn limits(&self) -> Option<&[Option<Rect>]> {
         (matches!(
             self.actual,
@@ -175,13 +217,22 @@ impl Experiment {
                 | Mode::Empty
                 | Mode::Dirty
                 | Mode::Membership
+                | Mode::Detail(_)
                 | Mode::Persistent { .. }
         ) && self.bounded > 0)
             .then_some(&self.limits)
     }
     /// Distinguish active guards from viewport-wide fallback.
     pub fn engaged(&self) -> bool {
-        if matches!(self.requested, Mode::Persistent { .. } | Mode::Membership) {
+        if matches!(self.requested, Mode::Detail(_)) {
+            return self.detail()
+                && self.tile_data.is_some()
+                && self.counts[1..].iter().sum::<usize>() > 0;
+        }
+        if matches!(
+            self.requested,
+            Mode::Persistent { .. } | Mode::Membership | Mode::Detail(_)
+        ) {
             return self
                 .tile_data
                 .and_then(|t| t.reuse)
@@ -208,6 +259,7 @@ impl Experiment {
                 | Mode::Empty
                 | Mode::Dirty
                 | Mode::Membership
+                | Mode::Detail(_)
                 | Mode::Persistent { .. }
         ) {
             return self
@@ -223,6 +275,7 @@ mod dirty;
 mod empty;
 mod grid;
 mod lists;
+pub(crate) mod lod;
 pub(crate) mod persistent;
 mod tiled;
 mod viewport;
@@ -240,22 +293,84 @@ impl Experiment {
         self.tile_data = None;
         self.kinds = [false; 5];
     }
+    pub(crate) fn detail(&self) -> bool {
+        matches!(self.actual, Mode::Detail(_))
+    }
+    pub(crate) fn tag(&self, index: usize) -> u8 {
+        self.tags[index]
+    }
+    fn select_detail(&mut self, policy: lod::Policy, leaves: &mut Vec<Leaf>) {
+        use lod::Level;
+        self.counts = [0; 5];
+        self.tags.clear();
+        self.tags.resize(leaves.len(), 0);
+        let mut history = bevy_ecs::entity::EntityHashMap::default();
+        let mut i = 0;
+        while i < leaves.len() {
+            let leaf = &leaves[i];
+            if leaf.operand {
+                i += 1;
+                continue;
+            }
+            let mut level = Level::Full;
+            if let Some((size, empty)) = eligible(leaf) {
+                let paired = leaves.get(i + 1).is_some_and(|next| {
+                    leaf.inverse == next.inverse && leaf.aa == next.aa
+                        && matches!((&leaf.geometry, &next.geometry), (Item::Shape(a), Item::Shape(b)) if a == b)
+                        && eligible(next).is_some()
+                });
+                level = lod::choose(
+                    policy,
+                    self.previous.get(&leaf.source).copied().unwrap_or_default(),
+                    self.display.size(size),
+                    paired,
+                    empty,
+                );
+                history.insert(leaf.source, level);
+            }
+            self.counts[level as usize] += 1;
+            self.tags[i] = match level {
+                Level::Full => 0,
+                Level::Simple => 1,
+                Level::Silhouette => 2,
+                Level::Aggregate => 3,
+                Level::Negligible => 5,
+            };
+            if level == Level::Aggregate {
+                i += 1;
+                self.tags[i] = 4;
+                self.counts[level as usize] += 1;
+                history.insert(leaves[i].source, level);
+            }
+            i += 1;
+        }
+        if policy == lod::Policy::Extended {
+            self.reduce(leaves, &mut history);
+        }
+        self.previous = history;
+    }
     pub(crate) fn selective(&self) -> bool {
-        self.actual == Mode::Membership
+        matches!(self.actual, Mode::Membership | Mode::Detail(_))
     }
     pub(crate) fn tracks_changes(&self) -> bool {
         matches!(
             self.actual,
-            Mode::Dirty | Mode::Membership | Mode::Persistent { .. }
+            Mode::Dirty | Mode::Membership | Mode::Detail(_) | Mode::Persistent { .. }
         )
     }
     pub(crate) fn persistent(&self) -> bool {
-        matches!(self.actual, Mode::Persistent { .. } | Mode::Membership)
+        if self.streaming {
+            return false;
+        }
+        matches!(
+            self.actual,
+            Mode::Persistent { .. } | Mode::Membership | Mode::Detail(_)
+        )
     }
     pub(crate) fn reuse_plan(&mut self, valid: bool) -> Option<persistent::Plan> {
         let partial = match self.actual {
             Mode::Persistent { partial } => partial,
-            Mode::Membership => true,
+            Mode::Membership | Mode::Detail(_) => true,
             _ => return None,
         };
         let plan = persistent::plan(self.grid?, &self.cache.dirty, valid, partial);
@@ -271,13 +386,22 @@ impl Experiment {
     pub(crate) fn direct(&self) -> bool {
         matches!(
             self.actual,
-            Mode::Direct | Mode::Empty | Mode::Dirty | Mode::Membership | Mode::Persistent { .. }
+            Mode::Direct
+                | Mode::Empty
+                | Mode::Dirty
+                | Mode::Membership
+                | Mode::Detail(_)
+                | Mode::Persistent { .. }
         )
     }
     pub(crate) fn skips_empty(&self) -> bool {
         matches!(
             self.actual,
-            Mode::Empty | Mode::Dirty | Mode::Membership | Mode::Persistent { .. }
+            Mode::Empty
+                | Mode::Dirty
+                | Mode::Membership
+                | Mode::Detail(_)
+                | Mode::Persistent { .. }
         )
     }
     pub(crate) fn fallback_to_bounds(&mut self) {
@@ -321,7 +445,7 @@ impl Experiment {
                     .unzip();
                 entries = starts.len();
                 if self.tracks_changes() {
-                    self.cache.selective = self.actual == Mode::Membership;
+                    self.cache.selective = self.selective();
                     let changed = &self.changes;
                     self.cache
                         .update(grid, origin, &support, &starts, budget, |i| {
@@ -364,6 +488,10 @@ impl Experiment {
             changes,
             membership_edits,
             change_kinds: self.selective().then_some(self.kinds),
+            upload_bytes: 0,
+            detail: self.detail().then_some(self.counts),
+            reductions: (self.actual == Mode::Detail(lod::Policy::Extended))
+                .then_some(self.reductions),
             empty: self.skips_empty().then(|| empty::count(grid, &index)),
             unrestricted: if self.direct() {
                 0
@@ -387,8 +515,12 @@ impl Experiment {
             | Mode::Empty
             | Mode::Dirty
             | Mode::Membership
+            | Mode::Detail(_)
             | Mode::Persistent { .. } => {
                 self.actual = self.requested;
+                if let Mode::Detail(policy) = self.actual {
+                    self.select_detail(policy, leaves);
+                }
                 if let Mode::Tiles(side) = self.requested {
                     self.grid = grid::Grid::new(size.as_uvec2(), side);
                 }
@@ -429,19 +561,53 @@ impl Experiment {
     }
 }
 
+// Only independent flat fills can bypass the general paint path. In
+// particular, never infer stroke visibility from a small geometry bound.
+fn eligible(leaf: &Leaf) -> Option<(f32, bool)> {
+    if leaf.operand
+        || leaf.stroke.is_some()
+        || leaf.effects.is_some()
+        || leaf.gradients.is_some()
+        || leaf.lighting.is_some()
+        || leaf.occlusion.is_some()
+        || leaf.probe.is_some()
+        || leaf.mask.is_some()
+        || leaf.edits.is_some()
+        || leaf.copies.is_some()
+        || leaf.decoration.is_some()
+        || !leaf.layers.is_empty()
+        || !leaf.clips.rects()?.is_empty()
+        || !matches!(leaf.inspection, bevy_sdf_ui::SdfInspection::Paint)
+    {
+        return None;
+    }
+    let radius = match &leaf.geometry {
+        Item::Shape(Shape::Circle(r)) => r.get(),
+        Item::Shape(Shape::Rectangle(w, h)) if w.get().min(h.get()) > 0. => {
+            Vec2::new(w.get(), h.get()).length() * 0.5
+        }
+        _ => return None,
+    };
+    lod::project(leaf.inverse, radius, leaf.aa.0.get())
+}
+
 // All instructions in an eligible program share a single limit. For a
 // similarity transform the scaled operand fields are 1-Lipschitz. Outside
 // every operand, hard operations cannot reduce the smallest distance.
 // Quadratic smoothing lowers it by at most k per join, including the final
 // union of XOR's two differences. Allow the full 4k cutoff at every join.
 fn compound_guard(program: &[Leaf]) -> Option<Rect> {
-    use bevy_sdf::composition::Profile;
     let last = program.last()?;
     if last.operand || !matches!(last.geometry, Item::Finish) {
         return None;
     }
+    expression_bounds(program, last.aa.0.get())
+}
+fn expression_bounds(program: &[Leaf], aa: f32) -> Option<Rect> {
+    use bevy_sdf::composition::Profile;
+    let last = program.last()?;
     let mut bounds: Option<Rect> = None;
-    let mut reach = 2. + last.aa.0.get();
+    let mut reach = 2. + aa;
     for leaf in program {
         if leaf.stroke.is_some()
             || leaf.effects.is_some()
@@ -581,6 +747,147 @@ fn coverage(leaf: &Leaf) -> Option<Rect> {
     Some(bounds.inflate(margin))
 }
 
+// Restrict the first subtree proof to the outermost hard subtraction.
+// Its last cutter must be a complete nested union of two disks. Retain all
+// operands when overlap, a stroke, an effect or an unsupported join is possible.
+fn distant_cutter(program: &[Leaf]) -> Option<usize> {
+    use bevy_sdf::composition::Boolean;
+    let n = program.len();
+    if n < 7
+        || !matches!(program[n - 1].geometry, Item::Finish)
+        || !matches!(program[n-2].geometry,Item::Combine(j) if j.operation==Boolean::Subtract && j.strength.get()==0.)
+        || !matches!(program[n - 3].geometry, Item::Finish)
+        || !matches!(program[n-4].geometry,Item::Combine(j) if j.operation==Boolean::Union && j.strength.get()==0.)
+        || !program[n - 6..n - 4]
+            .iter()
+            .all(|l| matches!(l.geometry, Item::Shape(Shape::Circle(_))))
+    {
+        return None;
+    }
+    compound_guard(program)?;
+    let base = expression_bounds(&program[..n - 6], 0.)?;
+    let cutter = expression_bounds(&program[n - 6..n - 2], 0.)?;
+    let margin = program[n - 1].aa.0.get() + 2.;
+    let reach = base.inflate(margin);
+    (reach.max.cmplt(cutter.min).any() || cutter.max.cmplt(reach.min).any()).then_some(n - 6)
+}
+
+impl Experiment {
+    fn reduce(
+        &mut self,
+        leaves: &mut Vec<Leaf>,
+        history: &mut bevy_ecs::entity::EntityHashMap<lod::Level>,
+    ) {
+        use bevy_sdf::PathKind;
+        self.reductions = [0; 5];
+        let mut removed = vec![false; leaves.len()];
+        let mut first = 0;
+        for program in leaves.split_inclusive_mut(|l| !l.operand) {
+            let end = first + program.len();
+            let start = first;
+            first = end;
+            let source = program.last().unwrap().source;
+            let previous = self.previous.get(&source) == Some(&lod::Level::Simple);
+            let threshold = if previous { 10. } else { 8. };
+            let Item::Shape(shape) = &program[0].geometry else {
+                continue;
+            };
+            if !matches!(
+                shape,
+                Shape::Circle(_) | Shape::Polygon(_) | Shape::Polyline(_) | Shape::Path(_)
+            ) {
+                continue;
+            }
+            let Some(rect) = shape.geometric_bounds(program[0].inverse.inverse()) else {
+                continue;
+            };
+            let size = self.display.size(rect.size().max_element());
+            if !size.is_finite() || size <= 0. || size > threshold {
+                continue;
+            }
+            if program.len() > 1 {
+                let Some(cut) = distant_cutter(program) else {
+                    continue;
+                };
+                removed[start + cut..end - 1].fill(true);
+                self.reductions[3] += 1;
+            } else {
+                let leaf = &mut program[0];
+                if leaf.operand
+                    || leaf.effects.is_some()
+                    || leaf.lighting.is_some()
+                    || leaf.occlusion.is_some()
+                    || leaf.gradients.is_some()
+                    || leaf.mask.is_some()
+                    || leaf.edits.is_some()
+                    || leaf.copies.is_some()
+                    || leaf.probe.is_some()
+                    || leaf.decoration.is_some()
+                    || !matches!(leaf.inspection, bevy_sdf_ui::SdfInspection::Paint)
+                    || lod::project(leaf.inverse, 1., leaf.aa.0.get()).is_none()
+                {
+                    continue;
+                }
+                let Item::Shape(shape) = &mut leaf.geometry else {
+                    continue;
+                };
+                match shape {
+                    Shape::Polygon(_) | Shape::Polyline(_) => {
+                        let (p, r) = match shape {
+                            Shape::Polygon(poly) => (poly.vertices(), None),
+                            Shape::Polyline(line) => (line.points(), Some(line.radius())),
+                            _ => unreachable!(),
+                        };
+                        let points = lod::simplify(p);
+                        let saved = p.len() - points.len();
+                        if saved == 0 {
+                            continue;
+                        }
+                        let points: Vec<_> = points.into_iter().map(|v| v.to_array()).collect();
+                        let new = if let Some(radius) = r {
+                            Shape::polyline(&points, radius)
+                        } else {
+                            Shape::polygon(&points)
+                        };
+                        let Ok(new) = new else {
+                            continue;
+                        };
+                        *shape = new;
+                        self.reductions[usize::from(r.is_some())] += 1;
+                        self.reductions[4] += saved;
+                    }
+                    Shape::Path(path)
+                        if matches!(path.kind(), PathKind::Quadratic(_))
+                            && path.radius() == 0.
+                            && leaf.stroke.is_some_and(|s| {
+                                matches!(s.width, bevy_sdf_ui::StrokeWidth::Scaled(_))
+                            }) =>
+                    {
+                        self.tags[start] = 6;
+                        self.reductions[2] += 1;
+                    }
+                    _ => continue,
+                }
+            }
+            history.insert(source, lod::Level::Simple);
+            self.counts[0] -= 1;
+            self.counts[1] += 1;
+        }
+        let mut i = 0;
+        leaves.retain(|_| {
+            let keep = !removed[i];
+            i += 1;
+            keep
+        });
+        let mut j = 0;
+        self.tags.retain(|_| {
+            let keep = !removed[j];
+            j += 1;
+            keep
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -615,6 +922,56 @@ mod tests {
             aa: Default::default(),
             clips: Default::default(),
         }
+    }
+
+    #[test]
+    fn cutter_subtree_must_be_proven_disjoint() {
+        use bevy_sdf::composition::{Boolean, Join};
+        let mut group: Vec<_> = (0..9).map(offscreen).collect();
+        for leaf in &mut group[..8] {
+            leaf.operand = true;
+        }
+        for i in [2, 7] {
+            group[i].geometry = Item::Combine(Join {
+                operation: Boolean::Subtract,
+                ..Default::default()
+            });
+        }
+        group[5].geometry = Item::Combine(Join::default());
+        group[6].geometry = Item::Finish;
+        group[8].geometry = Item::Finish;
+        assert_eq!(distant_cutter(&group), None);
+        for leaf in &mut group[3..5] {
+            leaf.inverse.translation.x -= 30.;
+        }
+        assert_eq!(distant_cutter(&group), Some(3));
+        group[8].stroke = Some(Default::default());
+        assert_eq!(distant_cutter(&group), None);
+        group[8].stroke = None;
+        group[7].geometry = Item::Combine(Join::default());
+        assert_eq!(distant_cutter(&group), None);
+    }
+
+    #[test]
+    fn protected_shapes_and_broken_pairs_restore_detail() {
+        let mut leaves: Vec<_> = (0..7).map(offscreen).collect();
+        for (i, l) in leaves.iter_mut().enumerate() {
+            l.source = Entity::from_raw_u32(i as u32).unwrap();
+        }
+        leaves[2].stroke = Some(SdfStroke {
+            width: StrokeWidth::Scaled(0.25_f32.try_into().unwrap()),
+            ..Default::default()
+        });
+        leaves[3].effects = Some(Default::default());
+        leaves[4].operand = true;
+        leaves[5].inspection = bevy_sdf_ui::SdfInspection::Distance;
+        leaves[6].geometry = Item::Shape(Shape::segment([0., 0.], [1., 0.], 0.).unwrap());
+        let mut e = Experiment::select("o11-auto").unwrap();
+        e.select_detail(lod::Policy::Auto, &mut leaves);
+        assert_eq!(e.tags, [3, 4, 0, 0, 0, 0, 0]);
+        leaves[1].inverse.translation.x += 1.;
+        e.select_detail(lod::Policy::Auto, &mut leaves);
+        assert_eq!(e.tags, [2, 2, 0, 0, 0, 0, 0]);
     }
 
     #[test]

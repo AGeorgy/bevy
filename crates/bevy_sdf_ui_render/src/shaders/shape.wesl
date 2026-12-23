@@ -1,6 +1,7 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import package::shaders::variants::bounds::outside_support;
 import package::shaders::variants::empty::empty_tile;
+import package::shaders::variants::lod::{silhouette,over_sample};
 import package::shaders::variants::tiled::{draw_range,quad_step};
 import package::shaders::variants::lists::{list_word,list_range,list_seek};
 import package::shaders::variants::grid::{tile_row,tile_contains};
@@ -644,6 +645,34 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 }
             }
         }
+        var simple=false;
+        @if(SDF_LOD) {
+            // The curve lies inside its chord capsule. Refine every
+            // potentially covered sample with the unchanged nearest solver.
+            if kind==9u && leaf.params.z>0.0 && segment_distance(p,leaf.bounds.xy,leaf.bounds.zw)>leaf.params.z {
+                index+=1u+leaf.info.y+leaf.info.w;
+                continue;
+            }
+            if kind<=1u && leaf.params.w>0.0 {
+                let tag=u32(leaf.params.w);
+                // Only skip the second coat if its partner was in this draw.
+                if tag==5u || excluded || (tag==4u && index>0u) {
+                    index+=1u;
+                    continue;
+                }
+                if tag>=2u {
+                    let amount=silhouette(primitive_distance(leaf,p,first),leaf.x.w,leaf.edges.z);
+                    result=over_sample(result,leaf.color,leaf.y.w,amount);
+                    if tag==3u && first<limit {
+                        let top=scene[first];
+                        result=over_sample(result,top.color,top.y.w,amount);
+                    }
+                    index+=1u;
+                    continue;
+                }
+                simple=true;
+            }
+        }
         var d=0.0;
         var fill=leaf.color;
         var unresolved=leaf.filter_info.y==2u;
@@ -666,6 +695,8 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 }
                 if leaf.params.y==1.0 || d>=0.0 {d=select(nearest,-nearest,d<=0.0);}
             }
+        } else if simple {
+            d=primitive_distance(leaf,p,first);
         } else if !skip_field {
             d=field(leaf,p,index+1u);
         }
@@ -674,7 +705,7 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         var footprint=vec2(0.0);
         @if(SDF_STANDARD) {footprint=vec2(dpdx(d),dpdy(d));}
         @if(SDF_CANDIDATES) {
-            if !excluded && leaf.info.z!=2u {
+            if !simple && !excluded && leaf.info.z!=2u {
                 let step=quad_step(in.position.xy);
                 let dx=neighbor_distance(leaf,first,group_start,in.position.xy+vec2(step.x,0.0));
                 let dy=neighbor_distance(leaf,first,group_start,in.position.xy+vec2(0.0,step.y));

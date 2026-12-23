@@ -123,6 +123,9 @@ pub struct TileObservation {
     pub side: u32,
     pub cells: usize,
     pub empty: Option<(usize, usize)>,
+    pub detail: Option<[usize; 5]>,
+    pub reductions: Option<[usize; 5]>,
+    pub upload_bytes: u64,
     pub changes: Option<(usize, usize)>,
     pub edits: Option<usize>,
     pub kinds: Option<[bool; 5]>,
@@ -215,6 +218,11 @@ pub fn run<T>(
         "scene":format!("{:?}",input.case),"phases":{"warmup_s":clock.warmup(),"sample_s":clock.interval(),"stall_s":clock.timeout(),"period_s":10},
         "samples":[], "stable":false,"outcome":"pending","diagnostic":diagnostic
     });
+    if input.id == "lod-10000" {
+        record["phases"]["period_s"] = json!(3);
+        record["complexity"] = json!({"top_level":10000,"per_category":2000,"boolean_operands":8000,"input_primitives":16000,
+            "display_policy":"physical pixels","field_evaluations":null,"solver_iterations":null,"hardware_traffic":null});
+    }
     if !cfg!(debug_assertions)
         || !cfg!(target_os = "macos")
         || format!("{:?}", info.backend) != "Metal"
@@ -376,7 +384,8 @@ pub fn run<T>(
     }
     if let Some(name) = executed {
         let mut active = (rejected > 0 || bounded > 0) && fallback.is_none() && name == variant;
-        let persistent = matches!(variant, "o09-layer" | "o09-tiles" | "o10-membership");
+        let persistent = variant.starts_with("o11-")
+            || matches!(variant, "o09-layer" | "o09-tiles" | "o10-membership");
         let compact = persistent
             || variant.starts_with("o05-")
             || matches!(variant, "o06-tiled" | "o07-empty" | "o08-dirty");
@@ -386,7 +395,7 @@ pub fn run<T>(
                 .iter()
                 .any(|t| t.memberships < t.entries * t.cells)
                 && tile_samples.len() == frame_count;
-            if persistent || variant == "o08-dirty" {
+            if (persistent || variant == "o08-dirty") && input.id != "lod-10000" {
                 let changes: Vec<_> = tile_samples.iter().filter_map(|t| t.changes).collect();
                 active = fallback.is_none()
                     && name == variant
@@ -400,7 +409,7 @@ pub fn run<T>(
                         .filter_map(|t| t.edits)
                         .collect::<Vec<_>>());
                 }
-                if variant == "o10-membership" {
+                if variant == "o10-membership" || variant.starts_with("o11-") {
                     record["change_kinds"] = json!(tile_samples
                         .iter()
                         .filter_map(|t| t.kinds)
@@ -424,7 +433,7 @@ pub fn run<T>(
                     "additional_field_evaluations_saved_vs_o06":0
                 });
             }
-            if persistent {
+            if persistent && input.id != "lod-10000" {
                 let reuse: Vec<_> = tile_samples.iter().filter_map(|t| t.reuse).collect();
                 active &= reuse.len() == frame_count && reuse.iter().any(|r| r[3] > 0);
                 if let Some(first) = reuse.first() {
@@ -436,9 +445,24 @@ pub fn run<T>(
                     });
                 }
             }
+            if variant.starts_with("o11-") {
+                let levels: Vec<_> = tile_samples.iter().filter_map(|t| t.detail).collect();
+                active = fallback.is_none()
+                    && name == variant
+                    && levels.len() == frame_count
+                    && levels.iter().any(|l| l[1..].iter().sum::<usize>() > 0);
+                record["detail_counts"] = json!(levels);
+                if variant == "o11-extended" {
+                    record["reductions"] = json!(tile_samples
+                        .iter()
+                        .filter_map(|t| t.reductions)
+                        .collect::<Vec<_>>());
+                }
+            }
             if let Some(first) = tile_samples.first() {
                 let storage = if compact { "list_bytes" } else { "mask_bytes" };
                 record["tiles"] = json!({"side":first.side,"cells":first.cells,"frames":tile_samples.len(),
+                    "upload_bytes":tile_samples.iter().map(|t|t.upload_bytes).collect::<Vec<_>>(),
                     "entries":tile_samples.iter().map(|t|t.entries).collect::<Vec<_>>(),
                     "memberships":tile_samples.iter().map(|t|t.memberships).collect::<Vec<_>>(),
                     "bands":tile_samples.iter().map(|t|t.bands).collect::<Vec<_>>(),

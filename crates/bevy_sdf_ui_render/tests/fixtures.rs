@@ -248,3 +248,24 @@ fn continuous_motion_envelope_covers_every_stress_item() {
         }
     }
 }
+
+#[test]
+fn ten_thousand_top_level_results_and_a_repeatable_zoom() {
+    let size = [1920, 1080];
+    let a = scripts::scene("lod-10000", size, 0).unwrap();
+    let b = scripts::scene("lod-10000", size, 90).unwrap();
+    assert_eq!(a.len(), 10_000);
+    assert_eq!(b.len(), a.len());
+    for (x, y) in a.iter().zip(&b) {
+        assert_eq!(x.center, y.center);
+        assert!(x.scale < y.scale);
+    }
+    assert_eq!(a.iter().filter(|x| x.group.is_some()).count(), 4000);
+    assert_eq!(
+        a.iter()
+            .filter(|x| matches!(x.shape, Shape::Polygon(_)))
+            .count(),
+        2000
+    );
+    assert_eq!(a.iter().filter(|x| x.width > 0.).count(), 2000);
+}

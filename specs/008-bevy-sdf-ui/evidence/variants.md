@@ -354,3 +354,86 @@ One 1920 × 1080 scroll-free scene on Apple M1 Pro Metal, debug via SDF Forge. T
 The index timer covers tile preparation and packing. End-to-end timing also includes extraction, classification, uploads and rendering. The lower index cost did not produce a lower median frame time. This is a single exploratory comparison with no default change.
 
 The complete screen took 11.89 of 180 seconds including startup. Reports are in `/private/tmp/sdf-membership.lIhryW/screen`. Showcase SHA-256 `8e400e9365beb937cb6aea758c88a37343de084f7297ff7000bd878f3d77479a` was built from **perf(sdf-ui): add opt-in persistent tile and layer reuse** (`1b9380574`) plus local O10 changes. Dimensions, counters, activation, median and nearest-rank p95 were rechecked. Formal verification remains deferred.
+
+## O11 projected detail
+
+The control is O10 with full detail. This experiment uses physical diameter for circles and the projected enclosing-circle diameter for rectangles. The following provisional entry thresholds use 25% larger exit thresholds. The previous classification follows the entity across frames. Eligibility and sample safety override hysteresis immediately.
+
+| Selector | Enter at or below | Exit above | Work |
+|---|---:|---:|---|
+| o11-simple | 32 px | 40 px | Evaluate the primitive directly and use its known pixel slope |
+| o11-silhouette | 12 px | 15 px | Apply flat silhouette coverage without the general coat pipeline |
+| o11-aggregate | 4 px | 5 px | Evaluate coincident adjacent shapes once and composite the two colors in order |
+| o11-negligible | 0.25 px | 0.3125 px | Skip paint only when the AA footprint provably misses every sample center |
+| o11-auto | All four | Per level | Use the most reduced eligible path, otherwise full detail |
+
+The shortcuts currently require independent flat disks or rectangles under a similarity transform. Strokes, nonuniform transforms, complex paint, clipping, Boolean operands, effects, layers and inspection keep the existing evaluator. Coincident pairs require matching geometry, placement and AA. A draw split keeps the two paints independent. Small size alone never removes a mark.
+
+### Correctness
+
+At 481 × 323, all five modes matched the full-detail images at frames 0, 140 and 300. At 1920 × 1080 all five matched at frame 140. The quarter-pixel line and sample-centered disk remained visible in the reduced fixtures. Ten additional live zoom frames matched O10 under automatic selection. The threshold sequence exercised both directions and held levels through small reversals. The cache and tile machinery remained active. These 30 byte-identical comparisons cover the sampled cases only.
+
+### Full HD development screen
+
+One 1920 × 1080 macOS debug Metal screen on Apple M1 Pro used the same 96 entries for all six modes. The projection scale changes continuously. Automatic selection held 24 full, 12 simple, 24 silhouette, 24 aggregated and 12 negligible entries throughout this short sample. Threshold crossings were tested separately by the live probe. All modes engaged without fallback.
+
+| Mode | Frames | Median ms | p95 ms |
+|---|---:|---:|---:|
+| Full detail | 367 | 8.084 | 9.055 |
+| Simple | 371 | 8.053 | 8.493 |
+| Silhouette | 372 | 8.017 | 8.709 |
+| Aggregate | 358 | 8.181 | 9.885 |
+| Negligible | 368 | 8.145 | 8.625 |
+| Automatic | 371 | 8.086 | 8.487 |
+
+All sampled frames met 16.67 ms on this fixture. The automatic median was essentially unchanged. The lower observed p95 does not establish a reliable benefit from one short comparison. No default changed. The runner used 34.95 of 180 seconds including startup, control and all alternatives. Raw samples, level totals, activation and the frame metrics were rechecked. Formal pairs, exhaustive sweeps and other devices remain unverified.
+
+Local reports and captures are in `/private/tmp/sdf-lod.jQmUnl`. Showcase SHA-256 `31d5a683adcb008f91f986659cf86b3e234f1fa599dfb0b0ed68db723aa823ea` was built from **perf(sdf-ui): update tile membership selectively** (`bc91339a8`) plus the local O11 changes.
+
+## Reopened O11 · Complex geometry and display scale
+
+The preceding 96-entry result covers flat shapes only. The new `o11-extended` selector includes those shortcuts and adds three guarded reductions. Selection is opt-in. The production default is unchanged.
+
+- For small polygons and polylines, remove only exactly collinear forward subdivisions on a bounded dyadic coordinate grid. Reversals and bends remain. This is a zero-displacement simplification and can leave an arbitrary polygon unchanged.
+- For eligible open quadratic strokes, reject samples beyond the chord capsule including the maximum control-point deviation, half the scaled stroke and an AA margin. Refine possible hits with the existing nearest-point solver. No lower-iteration approximation is applied at the contour.
+- For a small hard difference, remove a complete trailing two-disk union cutter only when conservative influence proves separation. The center hole survives. Overlap, smooth outer cuts, group strokes, effects or missing bounds keep the program. Other nested programs retain the O06 whole-group guard. General field, expression and curve comparisons remain O14–O18.
+
+The provisional complex entry threshold is 8 reference units with a 10-unit exit threshold, based on the projected primitive extent or subtraction base. Shape history follows entity identity. Selection can use physical pixels, explicit logical scale or equal visual angle relative to a 96 ppi display at 600 mm. The reference is a normalization convention, not a measurement of the Mac. Real density and viewing distance were unavailable. Zero-coverage and AA decisions always use the physical sample lattice.
+
+### Display simulation and image evidence
+
+The motion probe kept the same entities alive through ten steps per profile, including threshold reversals, a sample-centered dot, a subdivided contour, a curved stroke, a polyline and a nested hole. The following are simulations rendered by the same Mac, not measurements on other devices.
+
+| Profile | Complex geometry scale | Selection | Observed reductions |
+|---|---:|---|---|
+| Reference | 1× | Physical pixels | Entered and exited all four complex cases |
+| pixels2 | 2× | Physical pixels | Stayed at full complex detail |
+| logical2 | 2× | Two pixels per UI unit | Reproduced reference complex transitions |
+| angular2 | 2× | 144 ppi at 800 mm | Matched logical2 decisions |
+| unknown | 1× | Invalid density and distance | Matched reference physical policy |
+
+All 50 live frame pairs matched O10 exactly. The hole remained clear, its surrounding ring stayed visible and the dot appeared at step 8. The 10,000-result screen also matched O10 byte for byte for both O11 modes at phases 0, 30 and 90 (0.75×, 0.975× and 1.65×). The maximum observed RGBA code difference was zero across the six Full HD comparisons. This is sampled equivalence against full detail, not a proof for every input or a separate hardware test.
+
+### 10,000-result Full HD screen
+
+The [fixture](../contracts/benchmarks.md#extended-lod) contains 2,000 results per category, 8,000 Boolean primitive operands and 16,000 input primitives total. The three modes used identical deterministic three-second zoom functions at 1920 × 1080 on Apple M1 Pro Metal, native debug via SDF Forge. All used ordered draw splitting without retained output. The workload zooms each item about its own center and does not model a whiteboard pan.
+
+| Mode | Frame starts in seconds | Frame times in ms | Median ms | p95 ms |
+|---|---|---|---:|---:|
+| O10 full | 0.000, 1.148, 2.406 | 1148.36, 1257.40, 1092.65 | 1148.36 | 1257.40 |
+| Original O11 auto | 0.000, 1.045, 2.295 | 1044.92, 1249.69, 1189.36 | 1189.36 | 1249.69 |
+| Extended O11 | 0.000, 0.903, 2.109 | 903.23, 1205.27, 1226.80 | 1205.27 | 1226.80 |
+
+Only three frames completed per mode. The p95 is the slowest sample. Different completion speeds yield different sampled zoom positions. Extended LOD had the highest observed median. These data do not establish a speedup or a reliable ranking. No sample met 16.67 ms.
+
+At the first sampled zoom, original O11 used 2,000 silhouettes and kept 8,000 full results. Extended O11 used the same silhouettes, simplified 2,000 polygon/star and 1,000 polyline results, enabled the adaptive guard on 1,000 Béziers and rejected 1,600 separated cutter subtrees. It removed 17,000 redundant vertices. All 400 intersecting cutter groups and 2,000 glow results retained full detail. The other two extended samples switched the complex reductions off, retaining 8,000 full results. All 10,000 results were accounted for on every frame.
+
+| Metric at first sample | Full | Original O11 | Extended O11 |
+|---|---:|---:|---:|
+| Encoded instructions | 26,000 | 26,000 | 18,000 |
+| Tile memberships | 66,530 | 66,530 | 43,170 |
+| Uploaded storage bytes | 15,932,176 | 15,932,176 | 10,243,984 |
+
+The smaller upload reflects the first zoom only. Extended uploads were 16,045,648 bytes on each later sample. GPU field evaluation counts, solver iterations and device memory traffic were unavailable. The curve count records eligibility, not measured solver calls. The benchmark consumed 34.87 seconds plus 35 seconds charged for the flat screen, totaling 69.87 of 180 seconds. No timeout or exhaustive run occurred.
+
+Local evidence root on the Mac is `/private/tmp/sdf-lod.jQmUnl`. Final images and reports are under `verified`. Earlier `large-*` files in the parent directory used only separated secondary cutters and are excluded from the final comparison. Final showcase SHA-256 `3375b749cd4571a27942855c6de6780453813502311841cd8f5da16b64b0c7e3`, from **perf(sdf-ui): update tile membership selectively** (`bc91339a8`) plus the local O11 changes.

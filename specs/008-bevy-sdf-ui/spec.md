@@ -282,3 +282,9 @@ agree on a reproducible check and document the exception in the plan.
 Compare unchanged behavior with the pre-change system under equivalent conditions. A difference
 from ideal behavior alone does not prove a regression. Keep acceptance criteria tied to the
 objective. For adjacent gaps, consider inheriting current behavior or excluding the case.
+
+## Extended projected detail
+
+O11 covers complex polygons and stars, polylines, quadratic curves, nested Boolean results and decorated content in addition to the flat-shape control. Use bounded simplification, adaptive refinement and safe whole-subtree rejection where proven. Preserve the final outline, holes, fine strokes, opacity, paint order, AA, filters and motion. Unknown influence retains full evaluation. Report operation-specific activation and fallback. Keep the 96-entry experiment as limited historical evidence.
+
+Compare physical pixels, logical UI size and apparent size using reliable physical density and viewing distance. Never infer density from resolution or OS scaling. With unknown inputs, use the physical-pixel policy and keep all sampling safety proofs in render pixels. Simulated display profiles are not device performance results. Use the [10,000-result comparison](contracts/benchmarks.md#extended-lod) within the shared timing cap.

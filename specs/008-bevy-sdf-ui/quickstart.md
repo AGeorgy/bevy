@@ -236,3 +236,34 @@ python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o10" --case r
 ```
 
 The development-only recolor scene animates the fill of ten rectangles without moving them. Each O10 `change_kinds` array lists transform, geometry (including clips), material, ordering and shading flags in that order. Check that the material flag is set, `membership_edits` remains zero and `incremental.dirty_tiles` stays positive. The edit count measures individual list insertions and removals. It does not include repacking or GPU upload.
+
+### Projected-size detail
+
+Use the O10 full-detail control. Capture the same persistent entities as they pass threshold boundaries in both directions. Use fresh output names under the existing evidence directory.
+
+```sh
+for mode in o10-membership o11-auto; do
+    mkdir "$EVIDENCE/$mode"
+    SDF_EVIDENCE="$EVIDENCE/$mode" docs/agents/sdf-forge run --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml --features drawing --bin lod_motion -- "$mode"
+done
+diff -rq "$EVIDENCE/o10-membership" "$EVIDENCE/o11-auto"
+python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o11" --case lod --control o10-membership --variants o11-simple o11-silhouette o11-aggregate o11-negligible o11-auto
+```
+
+The development fixture `lod` also supports `--capture-v1 lod --size 1920x1080 --frame 140`. Each `detail_counts` array tracks full, simplified, silhouette, aggregate and zero-contribution entries in that order. Both members of a pair count toward the aggregate total. A zero count for all reduced levels means inactive. These counts describe the selected level, not hardware invocation counts.
+
+### Extended detail checks
+
+Use a fresh directory outside target, the same native debug builds and the existing three-minute allowance. Run `lod_motion` with `o10-membership` and `o11-extended`, with no profile argument, then with `pixels2`, `logical2`, `angular2` and `unknown`. Compare each pair at the same profile. These are explicit simulations on the Mac. They do not measure display density or viewing distance. The logical profile sets two pixels per UI unit. The angular profile uses 144 ppi at 800 mm, equivalent to twice the reference pixel diameter. Unknown metrics fall back to physical pixels.
+
+```sh
+export SDF_BOUNDED_CAPTURE=1
+for mode in o10-membership o11-auto o11-extended; do
+    DUMP="$EVIDENCE/$mode.rgba" target/debug/examples/sdf_ui_showcase --capture-v1 lod-10000 --size 1920x1080 --frame 0 --variant "$mode"
+    cmp "$EVIDENCE/o10-membership.rgba" "$EVIDENCE/$mode.rgba"
+done
+unset SDF_BOUNDED_CAPTURE
+python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/large" --case lod-10000 --control o10-membership --variants o11-auto o11-extended
+```
+
+For application-side experiments call `Experiment::set_display` with a `DisplayPolicy` from the rendering diagnostics module. The default uses physical pixels. Supply reliable values explicitly. The display policy changes selection units only. Never convert AA or the zero-coverage proof to logical pixels.

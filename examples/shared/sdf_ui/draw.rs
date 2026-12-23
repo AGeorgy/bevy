@@ -52,6 +52,38 @@ fn group(
             .id()
     };
     match *group {
+        Group::NestedCut => {
+            world.entity_mut(parent).insert(SdfComposition(Join {
+                operation: Boolean::Subtract,
+                ..default()
+            }));
+            spawn(world, parent, Shape::circle(1.6)?, 0., 0.);
+            let remote = world
+                .spawn((ChildOf(parent), node([2.; 2]), SdfComposition::default()))
+                .id();
+            // Every fifth union touches the base and must survive pruning.
+            let x = if (index / 5).is_multiple_of(5) {
+                3.
+            } else {
+                20.
+            };
+            spawn(world, remote, Shape::circle(1.)?, x, 0.);
+            spawn(world, remote, Shape::circle(1.)?, x + 1., 0.);
+            spawn(world, parent, item.shape.clone(), 0., 0.);
+        }
+        Group::Painted => {
+            world.entity_mut(parent).insert((
+                SdfShape(item.shape.clone()),
+                SdfEffects {
+                    glow: Some(Halo {
+                        color: fill(PALETTE[(index + 1) % 3], 0.7),
+                        radius: 1_f32.try_into()?,
+                        intensity: 0.6_f32.try_into()?,
+                    }),
+                    ..default()
+                },
+            ));
+        }
         Group::Panel { hole } => {
             world.entity_mut(parent).insert((
                 SdfComposition(Join {

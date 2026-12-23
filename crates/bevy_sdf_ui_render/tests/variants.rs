@@ -68,3 +68,6 @@ mod persistent;
 
 #[path = "variants/incremental.rs"]
 mod incremental;
+
+#[path = "variants/lod.rs"]
+mod lod;

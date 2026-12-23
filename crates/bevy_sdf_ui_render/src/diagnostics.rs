@@ -50,3 +50,5 @@ pub struct IsolatedTrial;
 pub use crate::variants::{Experiment, TileStats};
 
 pub use crate::variants::persistent::Stats as ReuseStats;
+
+pub use crate::variants::lod::DisplayPolicy;

@@ -245,3 +245,17 @@ The first `docs/agents/sdf-forge test -p bevy_sdf_ui_render --test variants` run
 Using the existing macOS debug target with SDF Forge, the focused T095–T097 commands passed 98 renderer checks and 12 example checks with no ignores. Clippy passed for the renderer library/tests, drawing examples, stress_live, dirty_tiles and stock with the established allowances. Formatting and whitespace checks passed.
 
 The [live edit probe](../verification/features/src/dirty_tiles.rs) adds overlapping translucent disks, a stacking change, a radius change and recoloring. All 17 frames of each retained mode matched O07 full redraw byte for byte. Only the deliberate idle pair matched its preceding frame. Another five Full HD pairs matched. See [the O10 record](variants.md#o10-selective-membership) for the short timing result. No exhaustive comparisons ran.
+
+## T113–T114 · Projected detail
+
+`docs/agents/sdf-forge test -p bevy_sdf_ui_render --test variants` first ran the new tests against a full-only selector using local diameter. All three failed. The selector retained full detail below a threshold, ignored hysteresis and measured the wrong projected size. The final 35 variant tests passed. The renderer also verifies that thin strokes, open paths, effects, operands and inspection stay at full detail and that separating coincident shapes cancels aggregation.
+
+The T095–T097 focused commands on the existing macOS debug target passed 102 renderer checks and 12 example checks with no ignores. Clippy passed for the renderer library/tests and stock. The first example lint invocation misplaced the lod_motion binary option after the compiler-argument separator. The corrected invocation passed for both examples and dirty_tiles, stress_live and lod_motion with the established allowances. Formatting and whitespace checks passed.
+
+The [live motion probe](../verification/features/src/lod_motion.rs) replayed ten steps on the same entities in each mode. The automatic path and the O10 full-detail path matched byte for byte at each step. A disk moved from between pixel centers onto one at step 8 and back. The probe checked that its center sample lit only on that step. The [O11 evidence](variants.md#o11-projected-detail) also covers 20 still comparisons and the budgeted development run. Formal verification remains deferred.
+
+### Reopened T113–T114
+
+`docs/agents/sdf-forge test -p bevy_sdf_ui_render --test variants` reproduced failures for apparent-size normalization, removal of straight subdivisions and the quadratic chord envelope. The new fixtures test initially rejected the unknown large scene. Rerunning the focused native debug checks after implementation passed 106 renderer checks, 12 example checks and 9 fixture checks with no ignores. The nested guard test checks separation, overlap, a stroked group and an incompatible outer operation. Clippy passed for the renderer library/tests, drawing consumer, motion probe and stock. Formatting and whitespace checks passed.
+
+Compared 50 same-target live frames and six Full HD stills against O10. The paired output was byte-identical. Recalculated median and p95 from the three sampled frames per mode and checked dimensions, counts, activation and the shared deadline. See [the extended evidence](variants.md#reopened-o11--complex-geometry-and-display-scale). The prior 96-entry checks remain historical evidence. Broader O14–O18 comparisons and device testing remain open.

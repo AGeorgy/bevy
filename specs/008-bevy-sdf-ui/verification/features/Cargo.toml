@@ -126,3 +126,8 @@ required-features = ["drawing"]
 name = "dirty_tiles"
 path = "src/dirty_tiles.rs"
 required-features = ["drawing"]
+
+[[bin]]
+name = "lod_motion"
+path = "src/lod_motion.rs"
+required-features = ["drawing"]

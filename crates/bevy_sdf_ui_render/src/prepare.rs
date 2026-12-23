@@ -76,7 +76,7 @@ pub(crate) enum Evaluation {
     Bounds,
     Mask,
     Lists,
-    Candidates { skip_empty: bool },
+    Candidates { skip_empty: bool, detail: bool },
 }
 impl SpecializedRenderPipeline for Pipeline {
     type Key = (TextureFormat, u32, Stage, bool, Evaluation);
@@ -112,11 +112,21 @@ impl SpecializedRenderPipeline for Pipeline {
                     ),
                     ShaderDefVal::Bool(
                         "SDF_EMPTY".into(),
-                        matches!(evaluation, Evaluation::Candidates { skip_empty: true }),
+                        matches!(
+                            evaluation,
+                            Evaluation::Candidates {
+                                skip_empty: true,
+                                ..
+                            }
+                        ),
                     ),
                     ShaderDefVal::Bool(
                         "SDF_STANDARD".into(),
                         !matches!(evaluation, Evaluation::Candidates { .. }),
+                    ),
+                    ShaderDefVal::Bool(
+                        "SDF_LOD".into(),
+                        matches!(evaluation, Evaluation::Candidates { detail: true, .. }),
                     ),
                     ShaderDefVal::Bool("SDF_SOURCE".into(), stage == Stage::Source),
                     ShaderDefVal::Bool("SDF_COMPOSITE".into(), stage == Stage::Composite),
@@ -506,6 +516,21 @@ pub(crate) fn prepare(
             if !leaf.operand && kind == 10 {
                 continue;
             }
+            if kind == 9
+                && experiment
+                    .as_deref()
+                    .is_some_and(|e| e.detail() && e.tag(i) == 6)
+                && let Some(stroke) = leaf.stroke
+                && let StrokeWidth::Scaled(width) = stroke.width
+            {
+                let v = bounds.to_array();
+                record.params.z = crate::variants::lod::deviation(
+                    bevy_math::Vec2::new(v[0], v[1]),
+                    record.params.truncate().truncate(),
+                    bevy_math::Vec2::new(v[2], v[3]),
+                ) + width.get() * 0.5
+                    + (leaf.aa.0.get() + 1.) / scale;
+            }
             if selective {
                 let shading_start = [record.style.z, record.style.w]
                     .into_iter()
@@ -518,6 +543,13 @@ pub(crate) fn prepare(
                     material: material_start..shading_start,
                     shading: shading_start..styles.len(),
                 });
+            }
+            // Disk and rectangle records have no geometry parameters in w.
+            // Keep the tag in the snapshot so threshold transitions invalidate paint.
+            if kind <= 1
+                && let Some(e) = experiment.as_deref().filter(|e| e.detail())
+            {
+                record.params.w = f32::from(e.tag(i));
             }
             record.info.x = kind;
             record.bounds = bounds;
@@ -699,6 +731,7 @@ pub(crate) fn prepare(
                 evaluation = if exp.direct() {
                     Evaluation::Candidates {
                         skip_empty: exp.skips_empty(),
+                        detail: exp.detail(),
                     }
                 } else if exp.uses_lists() {
                     Evaluation::Lists
@@ -711,6 +744,15 @@ pub(crate) fn prepare(
             *history = None;
         }
         let style_bytes = styles.len() as u64 * 16;
+        if let Some(e) = experiment.as_deref_mut() {
+            let headers = if matches!(evaluation, Evaluation::Candidates { .. }) {
+                ranges.len()
+            } else {
+                0
+            };
+            let count = records.len() + headers + sources.iter().map(Vec::len).sum::<usize>();
+            e.uploaded(style_bytes + count as u64 * Record::min_size().get());
+        }
         let mut style_buffer = StorageBuffer::from(styles);
         let write = profile.as_ref().map(|_| std::time::Instant::now());
         style_buffer.write_buffer(&device, &queue);

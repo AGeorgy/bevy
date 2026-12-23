@@ -53,3 +53,13 @@ The [assessment register](../../.specify/assessments/bevy-sdf-ui/research.md) co
 ## O10 · Selective membership
 
 The [assessment register](../../.specify/assessments/bevy-sdf-ui/research.md) covers independent invalidation and regional damage. At `1b9380574`, O09 inherited the O08 behavior of clearing every list in the repaint region, even for a fill-only edit. The O06 shader consumes ascending record addresses. Merging streams by those addresses preserves order and repeated instances across payload shifts. Tile spans determine membership, while the independent command comparison determines which pixels require replacement. A color change and a translation inside the same tile span both require repainting without list changes. A translation crossing a tile boundary requires the set difference. Unknown support remains conservative.
+
+## O11 · Projected detail
+
+The [assessment register](../../.specify/assessments/bevy-sdf-ui/research.md) identifies zoom-dependent detail and the risk of losing thin marks. The O10 implementation at `bc91339a8` already reuses a complete layer with damage tracking. Its standard shader uses a known physical pixel footprint for unwarped disks and boxes under a similarity. The simple path uses that result directly. Flat silhouette paint needs only geometric coverage, straight fill and opacity. Coincident coats can share that coverage but must still composite separately at the edge. A tiny disk centered on a sample can remain visible, so diameter alone cannot prove zero contribution. The projected enclosing disk must miss the entire pixel-center lattice including the AA fringe and numerical margin. The threshold bands are local experimental choices. Unsupported input always retains the original evaluator.
+
+### Extended detail boundaries
+
+For quadratic control points A, C and B, subtracting linear interpolation along AB leaves 2t(1−t) times C−(A+B)/2. The maximum displacement is half the distance from C to the chord midpoint. Enlarge this by the stroke and AA margin before skipping refinement. The polygon reduction removes only a strictly forward interior point on an exact straight segment. A disjoint subtraction removes the complete cutter subtree only after expanding both spatial supports. The enclosing comparison deliberately keeps uncertain dependencies. O14–O18 can reuse these local proofs without assuming support for other operators.
+
+Apparent-size normalization equates visual angles. The reference diameter in pixels is the measured pixel diameter times 96/ppi times 600/distance_mm. The common conversion from inches and the arctangent cancel when comparing equal angles. UI scaling uses an independent value. No device diagonal, density or distance is inferred from resolution.
