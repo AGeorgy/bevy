@@ -112,7 +112,11 @@ impl Request {
                     return Err("Expected a replay frame in 0..1800");
                 }
                 Ok(Self::Capture {
-                    case: Case::parse(id, show)?,
+                    case: if show && id == "tile-layers" {
+                        Case::Script(id.clone())
+                    } else {
+                        Case::parse(id, show)?
+                    },
                     size: dimensions(size)?,
                     frame,
                 })
@@ -147,7 +151,7 @@ impl Request {
                 Ok(Self::Bench(Bench {
                     case,
                     id: id.clone(),
-                    size: [481, 323],
+                    size: [1920, 1080],
                     repeat: 1,
                     path,
                     screen: true,

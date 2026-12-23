@@ -8,6 +8,7 @@ enum Mode {
     Grid,
     Tree,
     Bounds,
+    Direct,
     Tiles(grid::Side),
     Lists {
         parallel: bool,
@@ -19,6 +20,7 @@ impl Mode {
             Self::Untuned => "untuned",
             Self::Grid => "o02-grid",
             Self::Tree => "o02-tree",
+            Self::Direct => "o06-tiled",
             Self::Bounds => "o03-bounds",
             Self::Lists { parallel: false } => "o05-serial",
             Self::Lists { parallel: true } => "o05-parallel",
@@ -71,6 +73,7 @@ impl Experiment {
             "untuned" => Mode::Untuned,
             "o02-grid" => Mode::Grid,
             "o02-tree" => Mode::Tree,
+            "o06-tiled"=>Mode::Direct,
             "o03-bounds" => Mode::Bounds,
             "o05-serial" => Mode::Lists { parallel: false },
             "o05-parallel" => Mode::Lists { parallel: true },
@@ -79,7 +82,7 @@ impl Experiment {
                 Mode::Tiles(grid::Side::new(pixels).ok_or("Unsupported tile width")?)
             }
             _ => {
-                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial or o05-parallel")
+                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial, o05-parallel or o06-tiled")
             }
         };
         Ok(Self {
@@ -102,7 +105,10 @@ impl Experiment {
     /// Missing support never counts as engagement.
     pub fn fallback(&self) -> Option<&'static str> {
         if self.actual == Mode::Bounds
-            && matches!(self.requested, Mode::Tiles(_) | Mode::Lists { .. })
+            && matches!(
+                self.requested,
+                Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct
+            )
         {
             return Some("Tile index exceeds capacity");
         }
@@ -123,13 +129,16 @@ impl Experiment {
     pub(crate) fn limits(&self) -> Option<&[Option<Rect>]> {
         (matches!(
             self.actual,
-            Mode::Bounds | Mode::Tiles(_) | Mode::Lists { .. }
+            Mode::Bounds | Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct
         ) && self.bounded > 0)
             .then_some(&self.limits)
     }
     /// Distinguish active guards from viewport-wide fallback.
     pub fn engaged(&self) -> bool {
-        if matches!(self.requested, Mode::Tiles(_) | Mode::Lists { .. }) {
+        if matches!(
+            self.requested,
+            Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct
+        ) {
             return self
                 .tile_data
                 .is_some_and(|t| t.memberships < t.cells * t.entries);
@@ -141,6 +150,7 @@ impl Experiment {
 mod bounds;
 mod grid;
 mod lists;
+mod tiled;
 mod viewport;
 use crate::extract::{Item, Leaf};
 use bevy_math::{Rect, Vec2};
@@ -155,6 +165,12 @@ impl Experiment {
         self.grid = None;
         self.tile_data = None;
     }
+    pub(crate) fn direct(&self) -> bool {
+        self.actual == Mode::Direct
+    }
+    pub(crate) fn fallback_to_bounds(&mut self) {
+        self.actual = Mode::Bounds;
+    }
     pub(crate) fn uses_lists(&self) -> bool {
         matches!(self.actual, Mode::Lists { .. })
     }
@@ -166,6 +182,7 @@ impl Experiment {
         styles: &mut Vec<bevy_math::Vec4>,
         origin: Vec2,
         max_vectors: usize,
+        program: impl Iterator<Item = (usize, Option<usize>)>,
     ) -> bool {
         use bevy_math::Vec4;
         let Some(grid) = self.grid else {
@@ -175,6 +192,7 @@ impl Experiment {
         let base = styles.len();
         // Header coordinates and indices are exact integers in float storage.
         let budget = max_vectors.saturating_sub(base + 1);
+        let mut entries = self.limits.len();
         let index = if base <= 1 << 24 && budget > 0 {
             // The neighboring lane used by screen derivatives needs its field
             // even when that lane falls in a different tile.
@@ -183,7 +201,13 @@ impl Experiment {
                 .iter()
                 .map(|b| b.map(|r| r.inflate(1.)))
                 .collect();
-            if let Mode::Lists { parallel } = self.actual {
+            if self.direct() {
+                let (starts, support): (Vec<_>, Vec<_>) = program
+                    .map(|(offset, guard)| (offset, guard.and_then(|id| limits[id])))
+                    .unzip();
+                entries = starts.len();
+                tiled::build(grid, origin, &support, &starts, budget)
+            } else if let Mode::Lists { parallel } = self.actual {
                 lists::build(grid, origin, &limits, budget, parallel)
             } else {
                 grid.build(origin, &limits, budget)
@@ -208,9 +232,13 @@ impl Experiment {
             side: grid.side.pixels(),
             cells: grid.cols as usize * grid.rows as usize,
             memberships: index.memberships,
-            unrestricted: self.limits.len() - self.bounded,
+            unrestricted: if self.direct() {
+                0
+            } else {
+                self.limits.len() - self.bounded
+            },
             bands: index.bands,
-            entries: self.limits.len(),
+            entries,
             bytes: (index.words.len() + 1) * 16,
             build_ns: started.elapsed().as_nanos() as u64,
         });
@@ -219,15 +247,25 @@ impl Experiment {
     pub(crate) fn filter(&mut self, leaves: &mut Vec<Leaf>, size: Vec2) {
         let index = match self.requested {
             Mode::Untuned => return,
-            Mode::Bounds | Mode::Tiles(_) | Mode::Lists { .. } => {
+            Mode::Bounds | Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct => {
                 self.actual = self.requested;
                 if let Mode::Tiles(side) = self.requested {
                     self.grid = grid::Grid::new(size.as_uvec2(), side);
                 }
-                if self.uses_lists() {
+                if self.uses_lists() || self.direct() {
                     self.grid = grid::Grid::new(size.as_uvec2(), grid::Side::new(32).unwrap());
                 }
                 self.limits = leaves.iter().map(|leaf| guard(leaf, size)).collect();
+                if self.direct() {
+                    let mut first = 0;
+                    for program in leaves.split_inclusive(|l| !l.operand) {
+                        let end = first + program.len();
+                        if program.len() > 1 {
+                            self.limits[first..end].fill(compound_guard(program));
+                        }
+                        first = end;
+                    }
+                }
                 self.bounded = self.limits.iter().flatten().count();
                 return;
             }
@@ -249,6 +287,67 @@ impl Experiment {
         self.rejected = before - leaves.len();
         self.actual = self.requested;
     }
+}
+
+// All instructions in an eligible program share a single limit. For a
+// similarity transform the scaled operand fields are 1-Lipschitz. Outside
+// every operand, hard operations cannot reduce the smallest distance.
+// Quadratic smoothing lowers it by at most k per join, including the final
+// union of XOR's two differences. Allow the full 4k cutoff at every join.
+fn compound_guard(program: &[Leaf]) -> Option<Rect> {
+    use bevy_sdf::composition::Profile;
+    let last = program.last()?;
+    if last.operand || !matches!(last.geometry, Item::Finish) {
+        return None;
+    }
+    let mut bounds: Option<Rect> = None;
+    let mut reach = 2. + last.aa.0.get();
+    for leaf in program {
+        if leaf.stroke.is_some()
+            || leaf.effects.is_some()
+            || leaf.lighting.is_some()
+            || leaf.occlusion.is_some()
+            || leaf.edits.is_some()
+            || leaf.copies.is_some()
+            || leaf.mask.is_some()
+            || leaf.probe.is_some()
+            || leaf.decoration.is_some()
+            || !matches!(leaf.inspection, bevy_sdf_ui::SdfInspection::Paint)
+        {
+            return None;
+        }
+        let m = leaf.inverse.matrix2;
+        let scale = m.x_axis.length();
+        if !(1e-4..=1e4).contains(&scale)
+            || (scale - m.y_axis.length()).abs() > scale * 1e-5
+            || m.x_axis.dot(m.y_axis).abs() > scale * scale * 1e-5
+        {
+            return None;
+        }
+        match &leaf.geometry {
+            Item::Shape(
+                shape @ (Shape::Circle(_)
+                | Shape::Rectangle(..)
+                | Shape::RoundedBox(_)
+                | Shape::Polygon(_)),
+            ) => {
+                let r = shape.geometric_bounds(leaf.inverse.inverse())?;
+                bounds = Some(bounds.map_or(r, |b| b.union(r)));
+            }
+            Item::Combine(join)
+                if join.profile == Profile::Quadratic || join.strength.get() == 0. =>
+            {
+                reach += 4. * join.strength.get() / scale;
+            }
+            Item::Finish => {}
+            _ => return None,
+        }
+    }
+    let r = bounds?.inflate(reach);
+    Some(Rect {
+        min: r.min + last.origin,
+        max: r.max + last.origin,
+    })
 }
 
 // Do not truncate operands, even of finite smooth joins. Their distance and
@@ -378,13 +477,42 @@ mod tests {
     }
 
     #[test]
+    fn direct_tiles_include_or_exclude_a_whole_smooth_expression() {
+        use bevy_sdf::composition::Join;
+        let mut leaves: Vec<_> = (0..4).map(offscreen).collect();
+        for leaf in &mut leaves[..3] {
+            leaf.operand = true;
+        }
+        leaves[0].inverse = bevy_math::Affine2::from_translation(-Vec2::new(25., 16.));
+        leaves[1].inverse = bevy_math::Affine2::from_translation(-Vec2::new(27., 16.));
+        leaves[2].geometry = Item::Combine(Join {
+            strength: 4_f32.try_into().unwrap(),
+            ..Default::default()
+        });
+        leaves[3].geometry = Item::Finish;
+        let mut e = Experiment::select("o06-tiled").unwrap();
+        e.filter(&mut leaves, Vec2::new(128., 32.));
+        assert_eq!(e.bounded(), 4);
+        let guards = e.limits().unwrap();
+        assert!(guards.iter().all(|r| *r == guards[0]));
+        assert!(guards[0].unwrap().max.x > 32.);
+        let mut styles = vec![bevy_math::Vec4::ZERO];
+        assert!(e.pack_tiles(&mut styles, Vec2::ZERO, 100, (0..4).map(|i| (i, Some(i)))));
+        assert_eq!(e.tiles().unwrap().memberships, 8);
+        leaves[3].stroke = Some(SdfStroke::default());
+        e.begin();
+        e.filter(&mut leaves, Vec2::new(128., 32.));
+        assert!(e.limits().is_none());
+    }
+
+    #[test]
     fn one_tile_covering_every_entry_is_inactive() {
         let mut e = Experiment::select("o04-64").unwrap();
         let mut leaves = vec![offscreen(0)];
         leaves[0].inverse = bevy_math::Affine2::from_translation(-Vec2::splat(18.));
         e.filter(&mut leaves, Vec2::splat(50.));
         let mut styles = vec![bevy_math::Vec4::ZERO];
-        assert!(e.pack_tiles(&mut styles, Vec2::ZERO, 10));
+        assert!(e.pack_tiles(&mut styles, Vec2::ZERO, 10, core::iter::empty()));
         assert_eq!(e.tiles().unwrap().memberships, 1);
         assert!(!e.engaged());
     }
@@ -396,7 +524,7 @@ mod tests {
             let mut leaves = vec![offscreen(0), offscreen(1)];
             experiment.filter(&mut leaves, Vec2::new(193., 97.));
             let mut styles = vec![bevy_math::Vec4::ZERO];
-            assert!(!experiment.pack_tiles(&mut styles, Vec2::ZERO, 4));
+            assert!(!experiment.pack_tiles(&mut styles, Vec2::ZERO, 4, core::iter::empty()));
             assert_eq!(experiment.actual(), "o03-bounds");
             assert!(experiment.fallback().is_some());
             assert_eq!(styles, [bevy_math::Vec4::ZERO]);
@@ -412,7 +540,7 @@ mod tests {
         let mut leaves = vec![offscreen(0)];
         e.filter(&mut leaves, Vec2::new(131., 67.));
         let mut styles = vec![bevy_math::Vec4::ZERO];
-        assert!(!e.pack_tiles(&mut styles, Vec2::ZERO, 1));
+        assert!(!e.pack_tiles(&mut styles, Vec2::ZERO, 1, core::iter::empty()));
         assert_eq!(styles, [bevy_math::Vec4::ZERO]);
         assert_eq!(e.actual(), "o03-bounds");
         assert!(e.fallback().is_some());
@@ -420,7 +548,7 @@ mod tests {
         assert!(e.tiles().is_none());
         e.begin();
         e.filter(&mut leaves, Vec2::new(131., 67.));
-        assert!(e.pack_tiles(&mut styles, Vec2::ZERO, 1000));
+        assert!(e.pack_tiles(&mut styles, Vec2::ZERO, 1000, core::iter::empty()));
         assert_eq!(e.tiles().unwrap().cells, 17 * 9);
         assert!(e.engaged());
         e.restore();

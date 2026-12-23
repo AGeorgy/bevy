@@ -61,12 +61,16 @@ fn capture(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let receipt = SdfSubmission::default();
     enum Scene {
+        Layers,
         Matched(matched::Stimulus),
         Items(Vec<fixtures::Item>),
     }
     let mask = matches!(case, Case::Matched(_)) && std::env::var_os("SDF_COVERAGE").is_some();
     let expected;
-    let input = if let Case::Matched(id) = case {
+    let input = if matches!(case,Case::Script(id) if id=="tile-layers") {
+        expected = 3;
+        Scene::Layers
+    } else if let Case::Matched(id) = case {
         let mut data = matched::stimulus(*id, size, frame)?;
         if mask {
             data.coverage_only();
@@ -97,6 +101,7 @@ fn capture(
             let camera = world.spawn((SdfUiCamera, target, Msaa::Off)).id();
             let root = root(world, camera);
             match input {
+                Scene::Layers => draw::tile_layers(world, root, frame)?,
                 Scene::Matched(data) => draw::matched_scene(world, root, &data)?,
                 Scene::Items(list) => {
                     draw::spawn(world, root, &list)?;

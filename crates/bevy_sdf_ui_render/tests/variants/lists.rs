@@ -1,7 +1,7 @@
 //! Compare packed GPU input to an independent per-tile scan.
 use super::grid::tiling as grid;
 #[path = "../../src/variants/lists.rs"]
-mod compact;
+pub(super) mod compact;
 use super::grid::tiling::{Grid, Side};
 use bevy_math::{Rect, UVec2, Vec2};
 use bevy_sdf_ui_render::diagnostics::Experiment;

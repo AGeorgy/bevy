@@ -1,5 +1,6 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import package::shaders::variants::bounds::outside_support;
+import package::shaders::variants::tiled::{draw_range,quad_step};
 import package::shaders::variants::lists::{list_word,list_range,list_seek};
 import package::shaders::variants::grid::{tile_row,tile_contains};
 import package::shaders::paint::{coverage, coats};
@@ -536,6 +537,21 @@ fn filter_surface(leaf:Record,first:u32,start:u32,pixel:vec2<f32>,normal:vec2<f3
     return result/total;
 }
 
+@if(SDF_CANDIDATES)
+fn neighbor_distance(leaf:Record,first:u32,start:u32,pixel:vec2<f32>)->f32{
+    if leaf.info.x!=12u {return field(leaf,local_point(leaf,pixel),first);}
+    var d=compound_sample(start,first-1u,pixel,vec2(0.0)).d;
+    if leaf.params.y>0.0 && (leaf.params.y==1.0 || d>=0.0) {
+        var nearest=1e30;
+        for(var i=0u;i<leaf.info.w;i++){
+            let span=scene[first+i];
+            nearest=min(nearest,span_distance(pixel,span.bounds,span.params.x));
+        }
+        d=select(nearest,-nearest,d<=0.0);
+    }
+    return d;
+}
+
 @fragment
 fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var result = vec4(0.0);
@@ -549,8 +565,20 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     @if(SDF_LISTS) {candidates=list_range(in.position.xy);}
     var row=0u;
     @if(SDF_TILED) {row=tile_row(in.position.xy);}
+    var base=0u;
+    var limit=arrayLength(&scene);
+    @if(SDF_CANDIDATES) {
+        limit-=1u;
+        base=scene[limit].info.x;
+        candidates=draw_range(in.position.xy,base,limit);
+    }
     var index = 0u;
-    while index < arrayLength(&scene) {
+    while index < limit {
+        @if(SDF_CANDIDATES) {
+            if candidates.x>=candidates.y {break;}
+            index=list_word(candidates.x)-base;
+            candidates.x+=1u;
+        }
         let leaf = scene[index];
         let first = index+1u;
         let p = local_point(leaf, in.position.xy);
@@ -637,7 +665,16 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         }
         // Screen footprint remains in physical pixels. Direction ramps and
         // inspection use the same local derivative, even at subpixel scales.
-        let footprint=vec2(dpdx(d),dpdy(d));
+        var footprint=vec2(0.0);
+        @if(SDF_STANDARD) {footprint=vec2(dpdx(d),dpdy(d));}
+        @if(SDF_CANDIDATES) {
+            if !excluded && leaf.info.z!=2u {
+                let step=quad_step(in.position.xy);
+                let dx=neighbor_distance(leaf,first,group_start,in.position.xy+vec2(step.x,0.0));
+                let dy=neighbor_distance(leaf,first,group_start,in.position.xy+vec2(0.0,step.y));
+                footprint=(vec2(dx,dy)-d)*step;
+            }
+        }
         var slope=max(length(footprint),0.000001);
         // An unwarped Euclidean field under a similarity has a known
         // physical pixel size. Neighboring lanes can straddle the medial

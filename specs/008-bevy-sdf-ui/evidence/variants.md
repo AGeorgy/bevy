@@ -186,3 +186,48 @@ Apple M1 Pro, macOS debug, Forge and Metal. Scroll at 481 × 323, 146 top-level 
 The lists reduced CPU index construction time in this scene. Both had higher end-to-end frame times in this single screen. It does not isolate a GPU cause or certify a winner. Dense lists can also exceed mask storage. Direct traversal of tile candidates remains O06. No exhaustive comparison ran.
 
 Local raw files are in `/private/tmp/sdf-lists.nsAI7b`, including `screen/session.json` and individual samples. Showcase SHA-256 `e111ff5ef045a7a629e93600b8521961519348fdc1ed63ca7b352d4d76fb8727`. Source is **perf(sdf-ui): add opt-in screen tiling and bounded benchmarks** (`2349d1c4c`) plus the local O05 changes.
+
+### Full HD development screen
+
+Routine timing now uses 1920 × 1080. The earlier 481 × 323 timings remain historical. Use the odd dimensions for untimed partial-tile checks. The new scroll screen ran once per mode on macOS debug Metal in 27.36 seconds total, including startup. All modes engaged and accounted for 146 entries. Values are milliseconds.
+
+| Mode | Frames | Median CPU index build | Median frame | p95 frame |
+|---|---:|---:|---:|---:|
+| 32 px mask | 7 | 1.869 | 465.24 | 478.28 |
+| Serial list | 6 | 0.121 | 591.68 | 602.72 |
+| Parallel list | 6 | 0.138 | 587.17 | 599.79 |
+
+Lists took less CPU time to build but had higher total frame times in this sample. With six or seven frames, nearest-rank p95 is the slowest observed frame. This screen cannot establish formal performance acceptance. Local reports are in `/private/tmp/sdf-fullhd.BqoSN6/hd`. Showcase SHA-256 `4e9d7eb7bd8d18141f43b4c637700d4629c84583aed7f23a93a2b18e30f837fc`.
+
+### Full HD tile count comparison
+
+On the same macOS debug Metal build, the 1920 × 1080 scroll screen compared the O03 bounds control with all four O04 mask sizes. Each mode accounted for 146 entries and sampled seven frames. Counts include partial bottom rows. CPU build is included in frame time. All times are milliseconds.
+
+| Tile side | Columns × rows | Tiles | Mask bytes | Median CPU build | Median frame | p95 frame |
+|---|---:|---:|---:|---:|---:|---:|
+| Bounds only | — | — | — | — | 455.50 | 457.73 |
+| 8 px | 240 × 135 | 32,400 | 2,073,616 | 29.862 | 496.52 | 512.49 |
+| 16 px | 120 × 68 | 8,160 | 522,256 | 7.146 | 468.07 | 473.70 |
+| 32 px | 60 × 34 | 2,040 | 130,576 | 1.841 | 463.91 | 470.12 |
+| 64 px | 30 × 17 | 510 | 32,656 | 0.517 | 465.72 | 472.36 |
+
+The 32 px mask had the lowest tiled median, 1.81 ms below 64 px. Bounds alone had the lowest overall median. With only seven frames per mode, p95 is the slowest sample. This single screen cannot establish a reliable winner. No default changed. Local reports are in `/private/tmp/sdf-fullhd.BqoSN6/tiles`. The comparison used 42 seconds plus 28 seconds charged for the preceding list comparison.
+
+## O06 fullscreen tile evaluation
+
+The opt-in `o06-tiled` mode uses 32 px tiles and serial preparation. Each tile lists global record addresses in paint order. The shader seeks into that list for the current ordered draw. Payloads stay attached to their instructions. A trailing metadata record supplies the global base. Offsets outside exact float storage, insufficient binding capacity and oversized tables fall back to bounds evaluation. The original source-effect path remains unchanged. The production default is still untuned.
+
+**Correctness.** Fourteen final byte-for-byte comparisons passed. At 481 × 323 these covered scroll, zoom, radius, smooth, sparse and dense at frame 150 and the 1,000-shape translucent animation at frame 73. The 5,000-shape dense scene crosses multiple draw splits. At 193 × 165 the clipped nested-opacity fixture matched at frames 0, 150 and 450. At y = 64 on frame 0, both x = 95 and x = 96 read RGBA (4,4,131,255). The nested green layer read (6,70,6,255) at x = 175 and the backdrop read (8,8,8,255) at x = 176. At 1920 × 1080 scroll matched at frames 0, 73, 150 and 299. References came from the archived or current untuned renderer, including the frozen 1080p reference at frame 150. These are selected phases only.
+
+**Full HD development comparison.** Metal, Apple M1 Pro, existing debug build. Each screen used one second of warm-up and three seconds sampled on scroll. Both modes accounted for 146 top-level entries, with no fallback. Times are milliseconds. Local raw reports and captures are in `/private/tmp/sdf-traverse.eXOCrY` and its `final` subdirectory. Both builds include the previously uncommitted Full HD changes on top of `0362ffa67`.
+
+| Build | Mode | Frames | Median index build | Median frame | p95 frame |
+|---|---|---:|---:|---:|---:|
+| Initial | Serial control | 6 | 0.116 | 591.32 | 596.18 |
+| Initial | Direct traversal | 5 | 9.678 | 711.10 | 716.15 |
+| Revised | Serial control | 6 | 0.128 | 589.13 | 592.75 |
+| Revised | Direct traversal | 124 | 0.209 | 23.81 | 35.38 |
+
+The initial implementation copied all 88 Boolean steps to every tile. The revision bounds a complete eligible group as a unit and keeps unsupported programs unrestricted. At the same 1080p frame 150, the prepared table went from 180,463 memberships and 730,032 bytes to 1,743 memberships and 15,152 bytes. These counts describe the prepared data, not hardware fragment counters. The timing comparison includes the group-bound change and the traversal change. Neither effect is isolated by this screen.
+
+The first attempt took 19.67 seconds. The runner charged 20 seconds to the next attempt, which used another 14.38 seconds. Total charged time was 34.38 of 180 seconds. The short unpaired comparison is exploratory, especially the six-frame control. No frame met the 16.67 ms target. Other hardware and formal sweeps remain unverified. Showcase SHA-256 values were `602726842e047c51e99c2ef35f7028cc50f58f8c082f060c043e497983f360b7` and `6a6a048a7fbf2ea3b0ecb013ac0c88f1ee97debe3cf8f06578c0509edfc57519`, respectively.

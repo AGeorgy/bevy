@@ -58,11 +58,19 @@ pub(crate) enum Stage {
     Source,
     Composite,
 }
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) enum Evaluation {
+    Full,
+    Bounds,
+    Mask,
+    Lists,
+    Candidates,
+}
 impl SpecializedRenderPipeline for Pipeline {
-    type Key = (TextureFormat, u32, Stage, bool, bool, bool, bool);
+    type Key = (TextureFormat, u32, Stage, bool, Evaluation);
     fn specialize(
         &self,
-        (format, depth, stage, implicit, bounded, tiled, listed): Self::Key,
+        (format, depth, stage, implicit, evaluation): Self::Key,
     ) -> RenderPipelineDescriptor {
         RenderPipelineDescriptor {
             label: Some("fullscreen SDF UI".into()),
@@ -77,9 +85,14 @@ impl SpecializedRenderPipeline for Pipeline {
                 shader_defs: vec![
                     ShaderDefVal::UInt("SDF_DEPTH".into(), depth),
                     ShaderDefVal::Bool("SDF_IMPLICIT".into(), implicit),
-                    ShaderDefVal::Bool("SDF_BOUNDS".into(), bounded),
-                    ShaderDefVal::Bool("SDF_TILED".into(), tiled && !listed),
-                    ShaderDefVal::Bool("SDF_LISTS".into(), listed),
+                    ShaderDefVal::Bool("SDF_BOUNDS".into(), evaluation != Evaluation::Full),
+                    ShaderDefVal::Bool("SDF_TILED".into(), evaluation == Evaluation::Mask),
+                    ShaderDefVal::Bool("SDF_LISTS".into(), evaluation == Evaluation::Lists),
+                    ShaderDefVal::Bool(
+                        "SDF_CANDIDATES".into(),
+                        evaluation == Evaluation::Candidates,
+                    ),
+                    ShaderDefVal::Bool("SDF_STANDARD".into(), evaluation != Evaluation::Candidates),
                     ShaderDefVal::Bool("SDF_SOURCE".into(), stage == Stage::Source),
                     ShaderDefVal::Bool("SDF_COMPOSITE".into(), stage == Stage::Composite),
                 ],
@@ -428,19 +441,22 @@ pub(crate) fn prepare(
             // filter.z belongs to the implicit solver on Finish records only.
             // Independent shapes can use it for an optional style-buffer index.
             if let Some(extent) = guards.and_then(|g| g[i]) {
-                debug_assert!(!leaf.operand && matches!(leaf.geometry, Item::Shape(_)));
                 // Tags 1 and 2 are reserved for implicit Finish records.
                 // Keep the original stream index across ordered draw splits.
                 if tiles {
                     record.filter.y = i as u32 + 3;
                 }
-                record.filter.z = styles.len() as u32;
-                styles.push(Vec4::new(
-                    extent.min.x,
-                    extent.min.y,
-                    extent.max.x,
-                    extent.max.y,
-                ));
+                // A compound's shared limit applies only to tile membership.
+                // Its individual distances must remain unrestricted.
+                if !leaf.operand && matches!(leaf.geometry, Item::Shape(_)) {
+                    record.filter.z = styles.len() as u32;
+                    styles.push(Vec4::new(
+                        extent.min.x,
+                        extent.min.y,
+                        extent.max.x,
+                        extent.max.y,
+                    ));
+                }
             }
             records.push(record);
             for span in contour.into_iter().flatten() {
@@ -488,21 +504,6 @@ pub(crate) fn prepare(
             bevy_log::error_once!("SDF appearance data exceeds device storage limits");
             continue;
         }
-        let tiled = bounded
-            && tiles
-            && experiment
-                .as_deref_mut()
-                .is_some_and(|e| e.pack_tiles(&mut styles, leaves[0].origin, max_vectors as usize));
-        let style_bytes = styles.len() as u64 * 16;
-        let mut style_buffer = StorageBuffer::from(styles);
-        let write = profile.as_ref().map(|_| std::time::Instant::now());
-        style_buffer.write_buffer(&device, &queue);
-        if let (Some(profile), Some(t)) = (&profile, write) {
-            profile.update(|s| {
-                s.upload_ns += t.elapsed().as_nanos() as u64;
-                s.bytes_uploaded += style_bytes;
-            });
-        }
         let sources = isolated_sources(&mut records);
         let capacity = capacity.min(u64::from(u32::MAX)) as usize;
         // A single large compound must remain indivisible. The smaller
@@ -516,6 +517,44 @@ pub(crate) fn prepare(
         if sources.iter().any(|source| source.len() > capacity) {
             bevy_log::error_once!("SDF filter input exceeds the device binding limit");
             continue;
+        }
+        let mut evaluation = if bounded {
+            Evaluation::Bounds
+        } else {
+            Evaluation::Full
+        };
+        if bounded
+            && tiles
+            && let Some(exp) = experiment.as_deref_mut()
+        {
+            // A direct draw needs one additional record for the global base.
+            // If it cannot fit, use the existing bounds draw without truncation.
+            if exp.direct() && ranges.iter().any(|r| r.len() >= capacity) {
+                exp.fallback_to_bounds();
+            } else if exp.pack_tiles(
+                &mut styles,
+                leaves[0].origin,
+                max_vectors as usize,
+                instructions(&records),
+            ) {
+                evaluation = if exp.direct() {
+                    Evaluation::Candidates
+                } else if exp.uses_lists() {
+                    Evaluation::Lists
+                } else {
+                    Evaluation::Mask
+                };
+            }
+        }
+        let style_bytes = styles.len() as u64 * 16;
+        let mut style_buffer = StorageBuffer::from(styles);
+        let write = profile.as_ref().map(|_| std::time::Instant::now());
+        style_buffer.write_buffer(&device, &queue);
+        if let (Some(profile), Some(t)) = (&profile, write) {
+            profile.update(|s| {
+                s.upload_ns += t.elapsed().as_nanos() as u64;
+                s.bytes_uploaded += style_bytes;
+            });
         }
         let upload = |records: Vec<Record>| {
             let bytes = records.len() as u64 * Record::min_size().get();
@@ -566,7 +605,7 @@ pub(crate) fn prepare(
             let id = variants.specialize(
                 &cache,
                 &pipeline,
-                (format, peak, Stage::Source, implicit, false, false, false),
+                (format, peak, Stage::Source, implicit, Evaluation::Full),
             );
             for (layer, items) in sources.into_iter().enumerate() {
                 let view = surface.texture.create_view(&TextureViewDescriptor {
@@ -611,12 +650,7 @@ pub(crate) fn prepare(
                 peak,
                 stage,
                 implicit,
-                bounded,
-                tiled,
-                tiled
-                    && experiment
-                        .as_deref()
-                        .is_some_and(crate::variants::Experiment::uses_lists),
+                evaluation,
             ),
         );
         draws.0.insert(
@@ -629,7 +663,16 @@ pub(crate) fn prepare(
                 id,
                 groups: ranges
                     .into_iter()
-                    .map(|range| upload(records[range].to_vec()))
+                    .map(|range| {
+                        let mut chunk = records[range.clone()].to_vec();
+                        if evaluation == Evaluation::Candidates {
+                            chunk.push(Record {
+                                info: UVec4::new(range.start as u32, 0, 0, 0),
+                                ..Default::default()
+                            });
+                        }
+                        upload(chunk)
+                    })
                     .collect(),
                 inputs,
                 passes,
@@ -639,6 +682,18 @@ pub(crate) fn prepare(
     if let (Some(profile), Some(t)) = (profile, started) {
         profile.update(|s| s.prepare_ns = t.elapsed().as_nanos() as u64);
     }
+}
+
+// Only visit validated command headers. Payloads remain adjacent for the
+// existing polygon, clip, curve and Boolean evaluators.
+fn instructions(records: &[Record]) -> impl Iterator<Item = (usize, Option<usize>)> + '_ {
+    let mut at = 0;
+    core::iter::from_fn(move || {
+        let start = at;
+        let r = records.get(start)?;
+        at += 1 + r.info.y as usize + r.info.w as usize;
+        Some((start, r.filter.y.checked_sub(3).map(|id| id as usize)))
+    })
 }
 
 // A boundary is legal only after a top-level result, including all its

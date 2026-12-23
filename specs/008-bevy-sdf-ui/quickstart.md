@@ -10,7 +10,7 @@ Use the [three-minute total budget](contracts/benchmarks.md#routine-optimization
 python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o04"
 ```
 
-The default is scroll, 481 × 323, one bounds-only control followed by 8, 16, 32 and 64 pixel tiles. For a later step use `--case`, `--control` and `--variants` to choose one representative workload and its alternatives. Pass `--spent N` to charge earlier timing seconds to the same step. Never reset the deadline to complete missed runs. The runner includes startup and waits. Keep formal commands below for explicitly requested verification only.
+The default is scroll, 1920 × 1080 (Full HD), one bounds-only control followed by 8, 16, 32 and 64 pixel tiles. For a later step use `--case`, `--control` and `--variants` to choose one representative workload and its alternatives. Pass `--spent N` to charge earlier timing seconds to the same step. Never reset the deadline to complete missed runs. The runner includes startup and waits. Keep formal commands below for explicitly requested verification only.
 
 ## Preparation
 
@@ -144,7 +144,7 @@ python3 -B specs/008-bevy-sdf-ui/verification/spatial_pairs.py scroll "$mode" "$
 
 ### Screen tiles
 
-Use `--variant o04-8`, `o04-16`, `o04-32` or `o04-64` on a capture or timed case. The number is the square tile side in physical pixels. Build the examples through the SDF Forge wrapper as above. These checks cover one odd-sized replay.
+Use `--variant o04-8`, `o04-16`, `o04-32` or `o04-64` on a capture or timed case. The number is the square tile side in physical pixels. Build the examples through the SDF Forge wrapper as above. These untimed checks use an odd-sized replay to exercise partial edge tiles. Routine timing uses Full HD.
 
 ```sh
 export SDF_BOUNDED_CAPTURE=1
@@ -166,3 +166,17 @@ python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o05" --case s
 ```
 
 `tiles.list_bytes` includes the offset table, candidate IDs, padding and parameter vector. Each tile has an exclusive end offset. `tiles.unrestricted` gives the number of unbounded or otherwise unfiltered steps per frame, included in logical memberships. `tiles.bands` reports CPU partitions. The immediate control continues to report `tiles.mask_bytes`. Use fixed-phase captures to compare membership and storage, since time-driven trials sample different animation phases.
+
+### Direct candidate evaluation
+
+Select `o06-tiled` for direct traversal. Compare with `o05-serial` on the same Full HD scene. The capture-only `tile-layers` fixture exercises nested opacity and a clipped overlap at a tile edge. Use fresh output names.
+
+```sh
+for mode in untuned o06-tiled; do
+    DUMP="$EVIDENCE/layers-$mode.rgba" target/debug/examples/sdf_ui_showcase --capture-v1 tile-layers --size 193x165 --frame 0 --variant "$mode"
+done
+cmp "$EVIDENCE/layers-untuned.rgba" "$EVIDENCE/layers-o06-tiled.rgba"
+python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o06" --case scroll --control o05-serial --variants o06-tiled
+```
+
+O06 stores explicit record addresses for every tile instruction. The reported `unrestricted` count is zero because no step is implicit. Membership counts describe the prepared stream. They do not measure shader invocations.

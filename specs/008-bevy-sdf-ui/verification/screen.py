@@ -39,7 +39,7 @@ def main():
     root.mkdir(parents=True, exist_ok=False)
     binary = SHOWCASE if args.case in SCRIPTS else STRESS
     meta = dict(limit_s=LIMIT, spent_s=args.spent, fixture=args.case, modes=modes,
-                control=args.control, binary_sha256=digest(binary), dimensions=[481, 323])
+                control=args.control, binary_sha256=digest(binary), dimensions=[1920, 1080])
     save(root / "session.json", meta)
     env = dict(os.environ, WGPU_BACKEND="metal", RUST_LOG="warn", SDF_SESSION=json.dumps(meta))
     for flag in ("SDF_COVERAGE", "SDF_O01", "SDF_BOUNDED_CAPTURE", "DUMP"):
@@ -60,11 +60,12 @@ def main():
                 break
         row = json.loads(path.read_text())
         if (result.returncode not in (0, 124) or row["protocol"] != "screen-v1"
+                or row["dimensions"] != meta["dimensions"] or row["case"] != args.case
                 or row["variant"] != mode or row["session"] != meta
                 or row["binary"].split()[0] != meta["binary_sha256"]
                 or "ERROR" in path.with_suffix(".log").read_text()):
             raise RuntimeError(f"Check {path}")
-        if row["outcome"] == "screened" and mode.startswith(("o04-", "o05-")):
+        if row["outcome"] == "screened" and mode.startswith(("o04-", "o05-", "o06-")):
             if not row["experiment"]["fallback"]:
                 tile_counts(row)
         print(mode, row["outcome"], row["timing"], row.get("experiment"), flush=True)

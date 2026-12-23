@@ -53,3 +53,6 @@ mod grid;
 
 #[path = "variants/lists.rs"]
 mod lists;
+
+#[path = "variants/tiled.rs"]
+mod tiled;

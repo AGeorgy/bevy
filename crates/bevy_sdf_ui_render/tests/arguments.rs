@@ -127,7 +127,7 @@ fn development_screen_is_fixed_and_cannot_request_repeats() {
     let Request::Bench(b) = Request::parse(a, true).unwrap() else {
         panic!()
     };
-    assert_eq!(b.size, [481, 323]);
+    assert_eq!(b.size, [1920, 1080]);
     assert!(b.screen);
     let mut invalid = a.to_vec();
     invalid.extend(["--repeat".into(), "2".into()]);

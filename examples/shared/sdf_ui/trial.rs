@@ -371,14 +371,14 @@ pub fn run<T>(
     }
     if let Some(name) = executed {
         let mut active = (rejected > 0 || bounded > 0) && fallback.is_none() && name == variant;
-        if variant.starts_with("o04-") || variant.starts_with("o05-") {
+        if variant.starts_with("o04-") || (variant.starts_with("o05-") || variant == "o06-tiled") {
             let frame_count = if diagnostic { 1 } else { samples.len() };
             active &= tile_samples
                 .iter()
                 .any(|t| t.memberships < t.entries * t.cells)
                 && tile_samples.len() == frame_count;
             if let Some(first) = tile_samples.first() {
-                let storage = if variant.starts_with("o05-") {
+                let storage = if variant.starts_with("o05-") || variant == "o06-tiled" {
                     "list_bytes"
                 } else {
                     "mask_bytes"

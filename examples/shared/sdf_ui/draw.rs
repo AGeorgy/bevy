@@ -217,3 +217,28 @@ pub fn matched_scene(world: &mut World, root: Entity, stimulus: &matched::Stimul
     }
     Ok(())
 }
+
+/// Untimed diagnostic. At phase zero tile boundaries cross the overlap
+/// at (96,64) and the inner layer at (160,64).
+pub fn tile_layers(world: &mut World, root: Entity, frame: u32) -> Result<()> {
+    let fade = SdfOpacity(0.5_f32.try_into()?);
+    let mut panel = node([176., 112.]);
+    panel.overflow = Overflow::clip();
+    let outer = world.spawn((ChildOf(root), panel, fade)).id();
+    let inner = world.spawn((ChildOf(outer), node([176., 112.]), fade)).id();
+    let dx = 8. * Vec2::from_angle(super::fixtures::theta(frame)).y;
+    for (parent, x, r, color) in [
+        (outer, 78., 32., [1., 0., 0.]),
+        (outer, 114., 32., [0., 0., 1.]),
+        (inner, 160., 24., [0., 1., 0.]),
+    ] {
+        world.spawn((
+            ChildOf(parent),
+            node([2.; 2]),
+            UiTransform::from_xy(px(x + dx - 1.), px(63.)),
+            SdfShape(Shape::circle(r)?),
+            fill(color, 1.),
+        ));
+    }
+    Ok(())
+}
