@@ -35,8 +35,15 @@ before expanding. Keep read-only reviews read-only.
   and original flags to fresh-context agents.
 - Before handing off Rust changes follow [focused verification](docs/agents/verification.md).
   For rendering or performance claims use [rendering checks](docs/agents/rendering-verification.md).
-- Delegate Rust edits and tests to `rust_dev` when delegating. Give it file
-  ownership. After edits, use `rust_review` for delegated independent read-only
-  review. Give it the comparison base. Pass both the scope and exclusions.
+- For all SDF UI development, the coordinating agent must delegate implementation
+  and tests to `rust_dev`, including shader, example and benchmark changes.
+  Assign explicit file ownership. Before handoff, the coordinator must have
+  `rust_review` independently review the changes in read-only mode against a
+  specified comparison base. Route fixes through `rust_dev` and have
+  `rust_review` recheck them. Give both agents the scope and exclusions.
+- For other Bevy work, when delegating Rust edits and tests, use `rust_dev`
+  with explicit file ownership and `rust_review` for independent read-only
+  review after edits. Give the reviewer the comparison base and both agents
+  the scope and exclusions.
 - For reviews read [coding standards](CODING_STANDARDS.md). Report scope
   separately from severity and keep unresolved checks visible.
