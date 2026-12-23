@@ -187,3 +187,13 @@ docs/agents/sdf-forge test --manifest-path specs/008-bevy-sdf-ui/verification/fe
 ```
 
 The focused renderer run passed 65 tests and the example harnesses passed 12, with no ignores. Clippy also passed for both drawing examples, stress_live and stock with the previously documented allowances. The focused variants rerun passed after changing trigonometry to Bevy math. See [the spatial evidence](variants.md) for executable identity, image checks and timing coverage.
+
+## T098–T099 · Screen grid
+
+Native Apple Silicon, macOS debug, Forge, existing target. For T098, `docs/agents/sdf-forge test -p bevy_sdf_ui_render --test variants` first ran with a single keep-all cell. Three tests failed. The grid violated partial edge dimensions, retained an offscreen entry in tile (0,0) and lacked a tile selector. All 13 variant tests passed after wiring O04. The independent mask test checks every entry in every cell, including a nonzero viewport origin, exact boundaries, unknown support and multiple 64-entry words. It also checks a mask budget one word too small.
+
+The renderer tests verify a capacity failure preserves the original style data, reports the bounds fallback and clears state on reset. A one-cell mask covering every entry cannot claim work savings. The T095–T097 focused commands above passed 70 renderer tests and 12 example tests, none ignored. Clippy with warnings denied passed for the renderer library and tests, the isolated drawing examples and stress_live with the documented Bevy allowances, and the stock adapter. The [tile record](variants.md#o04-screen-grid) lists image checks and timing limits.
+
+### Short timing protocol
+
+The initial tests rejected the new request and observed five warm-up seconds in the development clock. After separating the protocols, `docs/agents/sdf-forge test -p bevy_sdf_ui_render --test arguments --test timing --no-fail-fast` passed all nine tests. The final focused run passed 72 renderer tests and 12 example tests, zero ignored. All three Clippy checks passed again. Verified the runner's shared deadline at 180 seconds and with prior time charged. Recomputed all five development medians and p95 values from raw samples and checked the grid dimensions, byte counts, activation and formal-comparison exclusion. No exhaustive sweep ran.

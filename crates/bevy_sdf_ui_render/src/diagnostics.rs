@@ -47,4 +47,4 @@ impl FrameProfile {
 /// band still evaluates every group. Never install on a shared view target.
 #[derive(Resource)]
 pub struct IsolatedTrial;
-pub use crate::variants::Experiment;
+pub use crate::variants::{Experiment, TileStats};

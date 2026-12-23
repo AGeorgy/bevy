@@ -59,10 +59,10 @@ pub(crate) enum Stage {
     Composite,
 }
 impl SpecializedRenderPipeline for Pipeline {
-    type Key = (TextureFormat, u32, Stage, bool, bool);
+    type Key = (TextureFormat, u32, Stage, bool, bool, bool);
     fn specialize(
         &self,
-        (format, depth, stage, implicit, bounded): Self::Key,
+        (format, depth, stage, implicit, bounded, tiled): Self::Key,
     ) -> RenderPipelineDescriptor {
         RenderPipelineDescriptor {
             label: Some("fullscreen SDF UI".into()),
@@ -78,6 +78,7 @@ impl SpecializedRenderPipeline for Pipeline {
                     ShaderDefVal::UInt("SDF_DEPTH".into(), depth),
                     ShaderDefVal::Bool("SDF_IMPLICIT".into(), implicit),
                     ShaderDefVal::Bool("SDF_BOUNDS".into(), bounded),
+                    ShaderDefVal::Bool("SDF_TILED".into(), tiled),
                     ShaderDefVal::Bool("SDF_SOURCE".into(), stage == Stage::Source),
                     ShaderDefVal::Bool("SDF_COMPOSITE".into(), stage == Stage::Composite),
                 ],
@@ -139,7 +140,7 @@ pub(crate) struct SurfacePass {
 }
 
 pub(crate) fn prepare(
-    experiment: Option<Res<crate::variants::Experiment>>,
+    mut experiment: Option<ResMut<crate::variants::Experiment>>,
     profile: Option<Res<crate::diagnostics::FrameProfile>>,
     mut draws: ResMut<Draws>,
     scenes: Res<Scenes>,
@@ -161,6 +162,10 @@ pub(crate) fn prepare(
         let guards = experiment
             .as_deref()
             .and_then(crate::variants::Experiment::limits);
+        let bounded = guards.is_some();
+        let tiles = experiment
+            .as_deref()
+            .is_some_and(crate::variants::Experiment::wants_tiles);
         let contours = prepare_contours(leaves);
         let count = leaves
             .iter()
@@ -423,6 +428,11 @@ pub(crate) fn prepare(
             // Independent shapes can use it for an optional style-buffer index.
             if let Some(extent) = guards.and_then(|g| g[i]) {
                 debug_assert!(!leaf.operand && matches!(leaf.geometry, Item::Shape(_)));
+                // Tags 1 and 2 are reserved for implicit Finish records.
+                // Keep the original stream index across ordered draw splits.
+                if tiles {
+                    record.filter.y = i as u32 + 3;
+                }
                 record.filter.z = styles.len() as u32;
                 styles.push(Vec4::new(
                     extent.min.x,
@@ -477,6 +487,11 @@ pub(crate) fn prepare(
             bevy_log::error_once!("SDF appearance data exceeds device storage limits");
             continue;
         }
+        let tiled = bounded
+            && tiles
+            && experiment
+                .as_deref_mut()
+                .is_some_and(|e| e.pack_tiles(&mut styles, leaves[0].origin, max_vectors as usize));
         let style_bytes = styles.len() as u64 * 16;
         let mut style_buffer = StorageBuffer::from(styles);
         let write = profile.as_ref().map(|_| std::time::Instant::now());
@@ -550,7 +565,7 @@ pub(crate) fn prepare(
             let id = variants.specialize(
                 &cache,
                 &pipeline,
-                (format, peak, Stage::Source, implicit, false),
+                (format, peak, Stage::Source, implicit, false, false),
             );
             for (layer, items) in sources.into_iter().enumerate() {
                 let view = surface.texture.create_view(&TextureViewDescriptor {
@@ -595,7 +610,8 @@ pub(crate) fn prepare(
                 peak,
                 stage,
                 implicit,
-                guards.is_some(),
+                bounded,
+                tiled,
             ),
         );
         draws.0.insert(

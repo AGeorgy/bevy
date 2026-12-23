@@ -1,5 +1,6 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import package::shaders::variants::bounds::outside_support;
+import package::shaders::variants::grid::{tile_row,tile_contains};
 import package::shaders::paint::{coverage, coats};
 
 import package::shaders::boundary::{span_distance,interval_bounds};
@@ -543,6 +544,8 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var layers: array<vec4<f32>,STACK_DEPTH>;
     var layer_depth=0u;
     var group_start=0u;
+    var row=0u;
+    @if(SDF_TILED) {row=tile_row(in.position.xy);}
     var index = 0u;
     while index < arrayLength(&scene) {
         let leaf = scene[index];
@@ -582,11 +585,17 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         var skip_field=false;
         @if(SDF_BOUNDS) {
             if kind!=12u && leaf.filter_info.z!=0u {
-                let support=styles[leaf.filter_info.z];
-                excluded=outside_support(in.position.xy,support);
-                // Evaluate the helper lanes next to the last painted pixel.
-                // A zero substitute in that quad would inflate dpdx or dpdy.
-                skip_field=outside_support(in.position.xy,support+vec4(-1.0,-1.0,1.0,1.0));
+                @if(SDF_TILED) {
+                    excluded=!tile_contains(row,leaf.filter_info.y-3u);
+                    skip_field=excluded;
+                }
+                if !excluded {
+                    let support=styles[leaf.filter_info.z];
+                    excluded=outside_support(in.position.xy,support);
+                    // Evaluate the helper lanes next to the last painted pixel.
+                    // A zero substitute in that quad would inflate dpdx or dpdy.
+                    skip_field=outside_support(in.position.xy,support+vec4(-1.0,-1.0,1.0,1.0));
+                }
             }
         }
         var d=0.0;

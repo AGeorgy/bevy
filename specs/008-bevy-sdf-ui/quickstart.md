@@ -2,6 +2,16 @@
 
 The working renderer has passed the local [correctness gate](evidence/correctness.md). The [reduced baseline](evidence/baseline.md) controls entry into optimization. Run commands from the repository root.
 
+## Routine optimization timing
+
+Use the [three-minute total budget](contracts/benchmarks.md#routine-optimization-budget) for each step starting with O04. After untimed visual checks, run the following once from the repository root with a new directory outside target.
+
+```sh
+python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o04"
+```
+
+The default is scroll, 481 × 323, one bounds-only control followed by 8, 16, 32 and 64 pixel tiles. For a later step use `--case`, `--control` and `--variants` to choose one representative workload and its alternatives. Pass `--spent N` to charge earlier timing seconds to the same step. Never reset the deadline to complete missed runs. The runner includes startup and waits. Keep formal commands below for explicitly requested verification only.
+
 ## Preparation
 
 Use George’s Mac with Metal, the checkout toolchain, the existing macOS debug target and the [SDF Forge wrapper](../../docs/agents/rust-tools.md). No alternate target, profile, simulator or cache experiment. Existing debug builds may still consume space. Stop before a command that would change the target location. Keep evidence outside the target tree.
@@ -131,3 +141,18 @@ python3 -B specs/008-bevy-sdf-ui/verification/spatial_pairs.py scroll "$mode" "$
 ```
 
 `bounded_total` counts entries with a partial-screen guard across sampled frames. It does not measure fragments skipped. `rejected_total` counts whole entries removed by viewport indexing. These are separate measures. Inspections, unbounded fields and unsupported influence retain full evaluation.
+
+### Screen tiles
+
+Use `--variant o04-8`, `o04-16`, `o04-32` or `o04-64` on a capture or timed case. The number is the square tile side in physical pixels. Build the examples through the SDF Forge wrapper as above. These checks cover one odd-sized replay.
+
+```sh
+export SDF_BOUNDED_CAPTURE=1
+for mode in untuned o04-8 o04-16 o04-32 o04-64; do
+    DUMP="$EVIDENCE/$mode.rgba" target/debug/examples/sdf_ui_showcase --capture-v1 scroll --size 481x323 --frame 150 --variant "$mode"
+    cmp "$EVIDENCE/untuned.rgba" "$EVIDENCE/$mode.rgba"
+done
+unset SDF_BOUNDED_CAPTURE
+```
+
+Check the actual mode, tile dimensions, membership count and fallback in addition to the pixels. Timing reports include per-frame `tiles.build_ns`, `tiles.mask_bytes`, `tiles.entries` and `tiles.memberships`. Build time covers CPU classification and packing. GPU uploads and submission waits are included in end-to-end frame time. For paired verification use the [pair audit](verification/spatial_pairs.py) with the matching session control, either `--control untuned` or `--control o03-bounds`. Keep separate report paths for each control, scene, tile size and repeat.

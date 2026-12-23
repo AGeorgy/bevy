@@ -110,11 +110,12 @@ fn capture(
                 .and_then(|a| a.world().get_resource::<Experiment>());
             if let Some(e) = mode {
                 println!(
-                    "requested={} actual={} rejected={} bounded={} fallback={:?}",
+                    "requested={} actual={} rejected={} bounded={} tiles={:?} fallback={:?}",
                     e.requested(),
                     e.actual(),
                     e.rejected(),
                     e.bounded(),
+                    e.tiles(),
                     e.fallback()
                 );
             }
@@ -517,6 +518,16 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
             let mode = app.sub_app(RenderApp).world().get_resource::<Experiment>();
             trial::Observation {
                 count: receipt.accounted(mode),
+                tiles: mode
+                    .and_then(Experiment::tiles)
+                    .map(|t| trial::TileObservation {
+                        side: t.side,
+                        cells: t.cells,
+                        memberships: t.memberships,
+                        entries: t.entries,
+                        bytes: t.bytes,
+                        build_ns: t.build_ns,
+                    }),
                 mode: mode.map(|e| (e.actual(), e.fallback(), e.rejected(), e.bounded())),
             }
         },

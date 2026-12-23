@@ -129,3 +129,29 @@ The [audit script](../verification/spatial_pairs.py) verified all 54 reports, in
 | o03-bounds | diag-dense | 2 | o03-bounds | complete | 4 | 9567.086 | 9723.158 |
 | o03-bounds | diag-dense | 3 | untuned | timeout | — | — | — |
 | o03-bounds | diag-dense | 3 | o03-bounds | complete | 4 | 9446.060 | 9604.171 |
+
+## O04 screen grid
+
+T098–T099 ran on the Apple M1 Pro using the existing macOS debug target and Metal. Four selectors, `o04-8`, `o04-16`, `o04-32` and `o04-64`, build a viewport-relative membership mask during preparation. Each fullscreen fragment selects its tile and tests membership before loading the shape's O03 support box. The original ordered stream is preserved, including inside the existing bounded submission path. Shapes without proven support remain eligible everywhere. The grid includes the extra field-sampling lane at tile boundaries. The last row and column clip to the physical viewport. A capacity failure retains all O03 support data, reports fallback and disqualifies a tile-performance claim.
+
+This first implementation stores 64 bits per 16-byte vector. Each tile holds a bit per expression step. This makes construction, storage and transfer costs visible. The shader still walks the stream. Compact ordered lists and direct candidate traversal belong to O05 and O06. No tile size is enabled by default.
+
+### Metal checks
+
+All four modes matched the untuned images byte for byte on scroll, zoom, diag-sparse and diag-dense at 481 × 323, frame 150. The dense fixture has 5,000 shapes and crosses buffer boundaries. Each mode also matched the frozen 1920 × 1080 scroll reference at frame 150. The earlier partial-edge captures and subsequent 1080p checks used the same rendering logic. The later development clock change affects timing only. Local evidence is in `/private/tmp/sdf-tiles.NsQotx`, with 1080p images in `final` and the short reports in `short`.
+
+### Development comparison
+
+One 481 × 323 scroll scene, with one second of warm-up and three seconds sampled per mode. Each run accounted for all 146 top-level entries. All four tile modes engaged without fallback. Times are milliseconds. CPU build includes membership classification and packing. End-to-end samples also include buffer upload and GPU completion. Bytes include the mask and its parameter vector. The short-run showcase SHA-256 is `99538e7a463edfd6cbdad2fd17859eac2710cd8cab9bfbf4ba0287b428a21c6c`.
+
+| Mode | Cells | Mask bytes | Median build | Frames | Median frame | p95 frame |
+|---|---:|---:|---:|---:|---:|---:|
+| Bounds control | — | — | — | 58 | 53.964 | 58.026 |
+| 8 px | 2,501 | 160,080 | 1.751 | 58 | 49.734 | 59.021 |
+| 16 px | 651 | 41,680 | 0.476 | 60 | 48.541 | 57.294 |
+| 32 px | 176 | 11,280 | 0.150 | 61 | 47.873 | 57.055 |
+| 64 px | 48 | 3,088 | 0.059 | 58 | 52.053 | 59.159 |
+
+The 32-pixel mode had the lowest median and p95 in this screen. The short interval and single run cannot establish a winner or certify the 60 Hz target. All results are ineligible for formal comparison.
+
+An earlier 1080p pilot ended when the budget changed. It recorded one scroll repeat each at 8, 16 and 32 pixels (median/p95 489.570/507.689, 465.348/474.378 and 462.045/469.673 ms). The 64-pixel attempt was cancelled without a timing. The pilot did not reach sparse or dense. The new runner charged 130 seconds for this prior work and completed the short comparison in 31.96 seconds, using 161.96 of 180 seconds. The two resolutions are separate. Formal A4 pairs and full sweeps remain deferred.

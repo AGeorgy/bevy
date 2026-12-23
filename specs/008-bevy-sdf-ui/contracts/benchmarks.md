@@ -105,9 +105,17 @@ The initial baseline uses one shared 600-second wall-clock budget from the stop 
 
 Record an interrupted attempt as cancelled and an unstarted repeat as deferred. A full 60 seconds without completion remains a timeout if it occurs before the shared deadline. None of these outcomes supports a performance claim. Preserve O01 attribution and all actual results. After this reduced gate proceed to the optimization tasks unless output or execution failed. Reserve exhaustive measurements, matched three-repeat decisions and full sweeps for later verification. The rules below describe that full protocol wherever it differs from this exception.
 
+## Routine optimization budget
+
+From O04 onward, routine development timing has a **hard 180-second ceiling per optimization step**, shared by setup, process launches, the immediate control, all alternatives, warm-ups, stalls and retries. The clock starts when the timing runner starts. Charge earlier timing attempts on the same step against that budget. Tests, builds and untimed image comparisons stay separate. Do not restart the allowance per mode, case or retry. Stop at the deadline, mark the interrupted attempt cancelled and remaining modes deferred.
+
+Use [screen.py](../verification/screen.py) with one fixed representative 481 × 323 scene, the immediate control once, then each alternative once. Use scroll for O04. Record another fixed scene if necessary to exercise a later optimization. Each process runs one second of warm-up and three seconds of samples, with an eight-second no-progress timeout and the shared deadline taking precedence. The screen uses the existing continuous scene clock, sampled over a shorter interval. Keep complete frames, counters, all failures and image comparisons. The outcome `screened` cannot enter a formal pair, certify performance or select a production default. Inactive modes and missing data remain visible.
+
+This replaces routine A4 timings and milestone sweeps. The formal schedule below, including full-resolution paired trials, requires an explicit request. It remains the standard for acceptance claims. The 60 Hz product goal and correctness thresholds are unchanged.
+
 ## Comparison schedule (A4)
 
-Minimum per implemented alternative: use every named case in its row below at 1920 × 1080 on the reference Mac. The short names sparse, dense, panels, lines and reduced mean the five diag IDs above. Scroll, zoom, radius and smooth are the four showcase scripts. H means 100000-dense50-animated. B4 uses all 18 primary cases at this size. In addition, run the distinguishing checks in the [catalogue](../coverage.md#optimization-coverage), including all branch alternatives and edge cases. If a selected scene never engages the variant, add a versioned activating case with identical inputs for its controls. An inactive comparison cannot establish a speedup.
+For explicitly requested formal verification only, the minimum per implemented alternative is to use every named case in its row below at 1920 × 1080 on the reference Mac. The short names sparse, dense, panels, lines and reduced mean the five diag IDs above. Scroll, zoom, radius and smooth are the four showcase scripts. H means 100000-dense50-animated. B4 uses all 18 primary cases at this size. In addition, run the distinguishing checks in the [catalogue](../coverage.md#optimization-coverage), including all branch alternatives and edge cases. If a selected scene never engages the variant, add a versioned activating case with identical inputs for its controls. An inactive comparison cannot establish a speedup.
 
 | IDs | Targeted cases per variant |
 |---|---|

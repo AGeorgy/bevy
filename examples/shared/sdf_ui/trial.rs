@@ -119,7 +119,17 @@ pub fn compare_files(paths: &[String]) -> Result<()> {
     reason = "Only the candidate binary exposes the schedule command"
 )]
 pub mod comparisons;
+pub struct TileObservation {
+    pub side: u32,
+    pub cells: usize,
+    pub memberships: usize,
+    pub entries: usize,
+    pub bytes: usize,
+    pub build_ns: u64,
+}
+
 pub struct Observation {
+    pub tiles: Option<TileObservation>,
     pub count: usize,
     pub mode: Option<(&'static str, Option<&'static str>, usize, usize)>,
 }
@@ -180,7 +190,14 @@ pub fn run<T>(
         .map(|s| serde_json::from_str::<Value>(&s))
         .transpose()?
         .unwrap_or(Value::Null);
+    let mut clock = if input.screen {
+        Clock::screen()
+    } else {
+        Clock::default()
+    };
+    let stall = Duration::from_secs(clock.timeout());
     let mut record = json!({
+        "protocol":if input.screen{"screen-v1"}else{"bench-v1"},
         "version":1,"case":input.id,"variant":variant,"repeat":input.repeat,"dimensions":input.size,
         "device":{"gpu":info.name,"backend":format!("{:?}",info.backend),"model":command("sysctl",&["-n","hw.model"]),"os":command("sw_vers",&[]),"display_hz":metadata["display_hz"]},
         "revision":command("git",&["rev-parse","HEAD"]),"binary":digest,"session":metadata,
@@ -188,7 +205,7 @@ pub fn run<T>(
         "thermal_before":command("pmset",&["-g","therm"]),
         "missing":{"display_hz":"not reported by system_profiler","gpu_ns":"timestamp queries not enabled","memory_traffic":"only encoded upload payload available","evaluations":"no fragment counter","blend":"fused with field evaluation","dirty_area":"no dirty region tracking","binning":"no binning in direct control"},
         "requested":expected,"actual":null,"independent":true,"timing":null,"profile":null,
-        "scene":format!("{:?}",input.case),"phases":{"warmup_s":5,"sample_s":30,"stall_s":60,"period_s":10},
+        "scene":format!("{:?}",input.case),"phases":{"warmup_s":clock.warmup(),"sample_s":clock.interval(),"stall_s":clock.timeout(),"period_s":10},
         "samples":[], "stable":false,"outcome":"pending","diagnostic":diagnostic
     });
     if !cfg!(debug_assertions)
@@ -209,7 +226,7 @@ pub fn run<T>(
         std::thread::spawn(move || {
             let mut last = start;
             loop {
-                match rx.recv_timeout(Duration::from_secs(60).saturating_sub(last.elapsed())) {
+                match rx.recv_timeout(stall.saturating_sub(last.elapsed())) {
                     Ok(t) => last = t,
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -222,7 +239,6 @@ pub fn run<T>(
             }
         })
     };
-    let mut clock = Clock::default();
 
     let mut pending = 0;
     let mut actual = 0;
@@ -230,12 +246,13 @@ pub fn run<T>(
     let mut fallback = None;
     let mut rejected = 0u64;
     let mut bounded = 0u64;
+    let mut tile_samples = Vec::new();
     let run = (|| -> Result<&str> {
         loop {
             let begin = Instant::now();
             let phase = clock.phase(begin.duration_since(start).as_secs_f64());
             let t = match phase {
-                Phase::Ready => -5.,
+                Phase::Ready => -(clock.warmup() as f64),
                 Phase::Warmup(t) | Phase::Sample(t) => t,
                 Phase::Done => return Ok("complete"),
             };
@@ -293,6 +310,9 @@ pub fn run<T>(
                 fallback = fallback.or(reason);
                 rejected += n as u64;
                 bounded += guards as u64;
+                if let Some(tiles) = observation.tiles {
+                    tile_samples.push(tiles);
+                }
             }
             if diagnostic {
                 record["profile"] = json!({"t":t,"advance_ns":updated.duration_since(begin).as_nanos(),"layout_window_ns":app.world().resource::<Layout>().1,
@@ -326,9 +346,17 @@ pub fn run<T>(
         let stats = report::summary(&samples.iter().map(|x| x[1]).collect::<Vec<_>>())
             .ok_or("Invalid samples")?;
         record["timing"] = json!({"median_ms":stats.median,"p95_ms":stats.p95,"in_budget":stats.in_budget,"frames":stats.count,"within_60hz":stats.passes()});
+        if input.screen {
+            record["outcome"] = json!("screened");
+            record["timing"]
+                .as_object_mut()
+                .unwrap()
+                .remove("within_60hz");
+        }
         record["thermal_after"] = json!(command("pmset", &["-g", "therm"]));
         record["stable"] = json!(
-            record["thermal_after"] == record["thermal_before"]
+            !input.screen
+                && record["thermal_after"] == record["thermal_before"]
                 && record["thermal_after"]
                     .as_str()
                     .is_some_and(|s| s.contains("No thermal warning")
@@ -340,7 +368,21 @@ pub fn run<T>(
         }
     }
     if let Some(name) = executed {
-        let active = (rejected > 0 || bounded > 0) && fallback.is_none() && name == variant;
+        let mut active = (rejected > 0 || bounded > 0) && fallback.is_none() && name == variant;
+        if variant.starts_with("o04-") {
+            let frame_count = if diagnostic { 1 } else { samples.len() };
+            active &= tile_samples
+                .iter()
+                .any(|t| t.memberships < t.entries * t.cells)
+                && tile_samples.len() == frame_count;
+            if let Some(first) = tile_samples.first() {
+                record["tiles"] = json!({"side":first.side,"cells":first.cells,"frames":tile_samples.len(),
+                    "entries":tile_samples.iter().map(|t|t.entries).collect::<Vec<_>>(),
+                    "memberships":tile_samples.iter().map(|t|t.memberships).collect::<Vec<_>>(),
+                    "mask_bytes":tile_samples.iter().map(|t|t.bytes).collect::<Vec<_>>(),
+                    "build_ns":tile_samples.iter().map(|t|t.build_ns).collect::<Vec<_>>()});
+            }
+        }
         record["experiment"] = json!({"actual":name,"fallback":fallback,"rejected_total":rejected,"bounded_total":bounded,"engaged":active,
             "eligible_for_pairing":comparisons::eligible(active,name==variant,record["outcome"]=="complete" && record["stable"]==true)});
     }

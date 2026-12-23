@@ -135,6 +135,24 @@ impl Request {
                     path,
                 })
             }
+            [flag, id, out, path] if flag == "--screen-v1" && out == "--report" => {
+                let path = PathBuf::from(path);
+                if !path.is_absolute() || path.exists() {
+                    return Err("Expected new absolute report path");
+                }
+                let case = Case::parse(id, show)?;
+                if matches!(case, Case::Matched(_)) {
+                    return Err("Use formal measurements for stock parity");
+                }
+                Ok(Self::Bench(Bench {
+                    case,
+                    id: id.clone(),
+                    size: [481, 323],
+                    repeat: 1,
+                    path,
+                    screen: true,
+                }))
+            }
             [flag, id, s, size, r, repeat, out, path]
                 if flag == "--bench-v1"
                     && s == "--size"
@@ -160,6 +178,7 @@ impl Request {
                     dimensions(size)?
                 };
                 Ok(Self::Bench(Bench {
+                    screen: false,
                     case,
                     id: id.clone(),
                     size,
@@ -204,6 +223,7 @@ impl Controls {
 
 #[derive(Debug)]
 pub struct Bench {
+    pub screen: bool,
     pub case: Case,
     pub id: String,
     pub size: [u32; 2],
@@ -246,7 +266,7 @@ pub fn selection(args: &[String]) -> Result<(&[String], &str), &'static str> {
         [request @ .., flag, name] if flag == "--variant" => {
             if !matches!(
                 request.first().map(String::as_str),
-                Some("--capture-v1" | "--bench-v1")
+                Some("--capture-v1" | "--bench-v1" | "--screen-v1")
             ) || request.iter().any(|v| v == "--variant")
             {
                 return Err("Expected one variant on a capture or trial");

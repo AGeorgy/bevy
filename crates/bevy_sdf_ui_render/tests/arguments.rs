@@ -115,3 +115,21 @@ fn variant_keeps_scene_and_phase() {
     argv.extend(["--variant".into(), "o02-tree".into()]);
     assert!(selection(&argv).is_err());
 }
+#[test]
+fn development_screen_is_fixed_and_cannot_request_repeats() {
+    let args: Vec<_> =
+        "--screen-v1 scroll --report /private/tmp/sdf-screen-new.json --variant o04-64"
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+    let (a, mode) = selection(&args).unwrap();
+    assert_eq!(mode, "o04-64");
+    let Request::Bench(b) = Request::parse(a, true).unwrap() else {
+        panic!()
+    };
+    assert_eq!(b.size, [481, 323]);
+    assert!(b.screen);
+    let mut invalid = a.to_vec();
+    invalid.extend(["--repeat".into(), "2".into()]);
+    assert!(Request::parse(&invalid, true).is_err());
+}

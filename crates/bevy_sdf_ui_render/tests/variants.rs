@@ -47,3 +47,6 @@ mod viewport;
 
 #[path = "variants/bounds.rs"]
 mod bounds;
+
+#[path = "variants/grid.rs"]
+mod grid;

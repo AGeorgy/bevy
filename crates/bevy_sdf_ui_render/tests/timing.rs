@@ -30,3 +30,13 @@ fn unobserved_counters_are_distinct_from_zero() {
     assert_eq!(sample.bytes_uploaded, 0);
     assert_eq!(sample.evaluations, None);
 }
+#[test]
+fn short_screen_uses_separate_limits() {
+    let mut trial = Clock::screen();
+    trial.complete(0.);
+    assert_eq!(trial.phase(0.), Phase::Warmup(-1.));
+    trial.complete(1.);
+    assert_eq!(trial.phase(1.), Phase::Sample(0.));
+    assert_eq!(trial.phase(4.), Phase::Done);
+    assert!(trial.stalled(9.));
+}

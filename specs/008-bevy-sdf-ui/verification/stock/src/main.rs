@@ -65,7 +65,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .filter(|id| entities.contains(id))
                     .collect::<std::collections::HashSet<_>>()
                     .len();
-                trial::Observation { count, mode: None }
+                trial::Observation {
+                    count,
+                    mode: None,
+                    tiles: None,
+                }
             },
             |_| serde_json::Value::Null,
         );
