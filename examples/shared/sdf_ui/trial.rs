@@ -125,6 +125,7 @@ pub struct TileObservation {
     pub empty: Option<(usize, usize)>,
     pub detail: Option<[usize; 5]>,
     pub reductions: Option<[usize; 5]>,
+    pub pan_zoom: Option<[usize; 6]>,
     pub upload_bytes: u64,
     pub changes: Option<(usize, usize)>,
     pub edits: Option<usize>,
@@ -218,8 +219,10 @@ pub fn run<T>(
         "scene":format!("{:?}",input.case),"phases":{"warmup_s":clock.warmup(),"sample_s":clock.interval(),"stall_s":clock.timeout(),"period_s":10},
         "samples":[], "stable":false,"outcome":"pending","diagnostic":diagnostic
     });
-    if input.id == "lod-10000" {
+    if matches!(input.id.as_str(), "lod-10000" | "pan-zoom") {
         record["phases"]["period_s"] = json!(3);
+    }
+    if input.id == "lod-10000" {
         record["complexity"] = json!({"top_level":10000,"per_category":2000,"boolean_operands":8000,"input_primitives":16000,
             "display_policy":"physical pixels","field_evaluations":null,"solver_iterations":null,"hardware_traffic":null});
     }
@@ -387,6 +390,7 @@ pub fn run<T>(
         let persistent = variant.starts_with("o11-")
             || matches!(variant, "o09-layer" | "o09-tiles" | "o10-membership");
         let compact = variant.starts_with("fx-")
+            || variant.starts_with("o12-")
             || persistent
             || variant.starts_with("o05-")
             || matches!(variant, "o06-tiled" | "o07-empty" | "o08-dirty");
@@ -445,6 +449,19 @@ pub fn run<T>(
                         "saved_pixels":reuse.iter().map(|r|r[3]).collect::<Vec<_>>()
                     });
                 }
+            }
+            if variant.starts_with("o12-") {
+                let counts: Vec<_> = tile_samples.iter().filter_map(|t| t.pan_zoom).collect();
+                let pixels = input.size[0] as usize * input.size[1] as usize;
+                active &= counts.len() == frame_count
+                    && counts.iter().all(|c| c[0] + c[1] == pixels)
+                    && counts.iter().any(|c| c[2] > 0)
+                    && (variant == "o12-shift"
+                        || (counts.iter().any(|c| c[3] > 0) && counts.iter().any(|c| c[4] > 0)))
+                    && (variant != "o12-world" || counts.iter().any(|c| c[5] > 0));
+                // RGBA32Float source and destination, plus a prior level for world reuse.
+                let surfaces = if variant == "o12-world" { 3 } else { 2 };
+                record["pan_zoom"] = json!({"pixels":counts, "max_layer_bytes":pixels*16*surfaces});
             }
             if variant.starts_with("fx-") {
                 let counts: Vec<_> = tile_samples.iter().filter_map(|t| t.reductions).collect();

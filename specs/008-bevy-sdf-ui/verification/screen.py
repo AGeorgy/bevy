@@ -40,7 +40,9 @@ def main():
     fixed = args.case in ("cards-half", "cards-full")
     if fixed and modes != ["fx-full", "fx-geometry", "fx-effects", "fx-both"]:
         parser.error("Use fx-full followed by fx-geometry, fx-effects and fx-both")
-    binary = SHOWCASE if fixed or args.case in SCRIPTS or args.case in ("reuse", "recolor", "lod", "lod-10000") else STRESS
+    if args.case == "pan-zoom" and modes != ["o06-tiled", "o12-shift", "o12-resample", "o12-world"]:
+        parser.error("Use o06-tiled followed by o12-shift, o12-resample and o12-world")
+    binary = SHOWCASE if fixed or args.case in SCRIPTS or args.case in ("reuse", "recolor", "lod", "lod-10000", "pan-zoom") else STRESS
     meta = dict(limit_s=LIMIT, spent_s=args.spent, fixture=args.case, modes=modes,
                 control=args.control, binary_sha256=digest(binary), dimensions=[1920, 1080])
     save(root / "session.json", meta)
@@ -74,9 +76,14 @@ def main():
                 or row["binary"].split()[0] != meta["binary_sha256"]
                 or "ERROR" in path.with_suffix(".log").read_text()):
             raise RuntimeError(f"Check {path}")
-        if row["outcome"] == "screened" and mode.startswith(("o04-", "o05-", "o06-", "o07-", "o08-", "o09-", "o10-", "o11-")):
+        if row["outcome"] == "screened" and mode.startswith(("o04-", "o05-", "o06-", "o07-", "o08-", "o09-", "o10-", "o11-", "o12-")):
             if not row["experiment"]["fallback"]:
                 tile_counts(row)
+        if args.case == "pan-zoom" and row["outcome"] == "screened":
+            steps = {int(t * 5) for t, _ in row["samples"]}
+            if (steps != set(range(15)) or not row["experiment"]["engaged"]
+                    or row["experiment"]["fallback"] or row["actual"] != 24):
+                print(mode, "inconclusive", "sampled poses", sorted(steps))
         print(mode, row["outcome"], row["timing"], row.get("experiment"), flush=True)
     save(root / "elapsed.json", dict(prior_s=args.spent, elapsed_s=time.monotonic()-START))
 

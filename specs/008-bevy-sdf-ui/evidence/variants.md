@@ -463,3 +463,36 @@ All four paths drew the same static grid of 100 clipped results and 400 primitiv
 Stages overlap. Geometry removed 2,300 redundant collinear vertices per frame and changed the draw count. At half scale the 4.25-unit blur samples every quarter texel. Folding bilinear weights gives 25 texel loads in place of 289 filtered samples per kernel invocation. These are algorithm counts. GPU timestamps, actual memory traffic and fragment counts were unavailable. No unexpected fallback occurred.
 
 At half zoom geometry matched the complete full-detail RGBA8 image exactly. Effects and both differed in 432 channels each by at most 1/255. At full zoom all four images matched exactly and all 100 results retained full detail. Full zoom is an inactive control. These checks use the same cropped reference and cannot independently validate the crop. T114c retains full-size timing, animated and larger cells, display simulations, independent visual review and transition checks. Larger cells require bounded batching or packing before execution.
+
+## O12 pan and zoom
+
+[Reproduction](../quickstart.md#o12-motion-checks) · [Test record](tests.md#o12-pan-and-zoom) · [Rationale](../research.md#o12--pan-and-zoom)
+
+The O06 control redraws from current tile lists. All three opt-in modes retain premultiplied UI color separately from the backdrop. The prototype admits flat, unmodified circles on a half-pixel lattice at uniform scales 0.5, 1 and 2, with default AA and no active clips. Unsupported scenes use analytic rendering. The normal renderer and defaults stay unchanged.
+
+- `o12-shift` maps an integer translation to overlapping source pixels and redraws disjoint exposed strips. The first 24-pixel right, 16-pixel upward movement reused 2,017,344 pixels and redrew 56,256.
+- `o12-resample` also permits temporary bilinear reuse on safe flat regions. Tiles close to boundaries or outside the source footprint use analytic fields. The half-pixel step reused 1,649,664 pixels and redrew 423,936. The next settled frame regenerated all 2,073,600 pixels.
+- `o12-world` also retains one previous scale with its world placement. Returning to 1× at step 8 used 1,712,128 pixels from the earlier level. Revisiting 2× at step 10 used 2,056,320. A changed scene cannot reuse an incompatible level.
+
+At 1920 × 1080 the two RGBA32F layer capacity bound is 66,355,200 bytes. World reuse allows three layers or 99,532,800 bytes. These figures exclude other resources. Reuse counts describe avoided analytic reconstruction. A reprojection pass can still touch the whole texture before strip redraws and final composition.
+
+### Matched movement screen
+
+Apple M1 Pro, MacBookPro18,3, macOS 27.3, SDF Forge debug, Metal offscreen, RGBA8, 24 overlapping and partially visible circles. The 15 live poses contain seven distinct images. Each of the 45 candidate images matched the corresponding O06 frame byte for byte, including the first frame after movement and the settled poses. This checks the sampled trajectory only.
+
+The development screen took 26.215 of 180 seconds including startup and warm-up. All modes sampled all 15 steps, accounted for 24 shapes and reported activation without fallback. Each process used the same three-second elapsed-time trajectory. For movement, select the first sample in steps 1, 2, 3, 5, 7, 8, 10, 12 and 14 (zero-based, step = floor(5t)). These are the nine changes of transform. A hold excludes those nine frames and any subsequent analytic regeneration flagged by the renderer. All times are milliseconds.
+
+| Mode | Frames | Overall median | Overall p95 | Hold median | Movement median | Movement maximum | Frames over 16.67 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| O06 redraw | 367 | 7.229 | 11.606 | 7.227 | 7.353 | 15.191 | 0 |
+| O12 shift | 593 | 4.767 | 5.686 | 4.766 | 12.029 | 25.021 | 2 |
+| O12 resample | 607 | 4.749 | 5.011 | 4.745 | 11.242 | 19.501 | 2 |
+| O12 world | 614 | 4.737 | 5.003 | 4.732 | 9.203 | 19.293 | 1 |
+
+Shift reused three integer translations. Resample took three shifts and six temporary frames followed by six regenerations (12.725 ms median). World took four shifts and five temporary frames followed by five regenerations (13.055 ms median). Two world frames reused a previous level, including the second 2× visit at 5.91 ms compared with 19.29 ms on the first 2× visit. The counts overlap when a previous level also needs shifting or filtering.
+
+Stationary frames dominate the whole-run distribution. Every candidate showed a higher median on the nine changes of transform than O06. The scene includes substantial blank space and discrete jumps. A single short screen cannot establish continuous-motion performance, statistical significance or production defaults. Keep O12 opt-in. Formal runs of `panels`, `scroll`, `zoom` and `reduced` remain deferred.
+
+Local evidence root `/private/tmp/sdf-pan.N8iPS7` contains `final` for live captures and `screen` for timing. Showcase SHA-256 `7548c8f724727b8e4279918f9af3a0e56700039a562456833fee6759f4cf331a`.
+
+After tightening directory checks, the final capture-only rerun under `recheck` matched all 45 candidate images again. Probe SHA-256 `c21c916188f92ea646f67ee1fa0cd734595c1f7ce731b24cfe5cdb32df7c8d34`. The timing binary was unchanged.

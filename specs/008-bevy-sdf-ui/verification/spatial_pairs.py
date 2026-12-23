@@ -15,7 +15,8 @@ def tile_counts(row):
     cells = ((width + side - 1) // side) * ((height + side - 1) // side)
     frames = row["timing"]["frames"]
     lod = row["variant"].startswith("o11-")
-    compact = lod or row["variant"] in ("o05-serial", "o05-parallel", "o06-tiled", "o07-empty", "o08-dirty", "o09-layer", "o09-tiles", "o10-membership")
+    pan = row["variant"].startswith("o12-")
+    compact = pan or lod or row["variant"] in ("o05-serial", "o05-parallel", "o06-tiled", "o07-empty", "o08-dirty", "o09-layer", "o09-tiles", "o10-membership")
     storage = "list_bytes" if compact else "mask_bytes"
     fields = ["entries", "memberships", storage, "build_ns"]
     if compact:
@@ -41,6 +42,21 @@ def tile_counts(row):
                 or data[storage][i] != 16 * (1 + words)):
             raise ValueError("Invalid tile membership, storage or timing")
         skipped += cells * entries - links
+    if pan:
+        counts = row["pan_zoom"]["pixels"]
+        if len(counts) != frames:
+            raise ValueError("Missing O12 frames")
+        for saved, fresh, shifted, temporary, settled, world in counts:
+            if (saved + fresh != width * height or min(saved, fresh, shifted, temporary, settled, world) < 0
+                    or shifted + temporary > saved or settled > fresh or world > saved):
+                raise ValueError("Inconsistent O12 pixel accounting")
+        used = [sum(column) for column in zip(*counts)]
+        active = (used[2] > 0
+                  and (row["variant"] == "o12-shift" or (used[3] > 0 and used[4] > 0))
+                  and (row["variant"] != "o12-world" or used[5] > 0))
+        if active != row["experiment"]["engaged"]:
+            raise ValueError("Inconsistent O12 activation")
+        return used[0] if active else 0
     if lod or row["variant"] in ("o07-empty", "o08-dirty", "o09-layer", "o09-tiles", "o10-membership"):
         stats = row["early_exit"]
         empty, pixels = stats["empty_cells"], stats["eligible_pixels"]

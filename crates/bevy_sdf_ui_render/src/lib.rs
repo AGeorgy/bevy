@@ -23,6 +23,7 @@ impl Plugin for SdfUiRenderPlugin {
         );
         bevy_asset::embedded_asset!(app, "shaders/shape.wesl");
         bevy_asset::embedded_asset!(app, "shaders/variants/persistent.wesl");
+        bevy_asset::embedded_asset!(app, "shaders/variants/pan_zoom.wesl");
         bevy_shader::load_shader_library!(app, "shaders/paint.wesl");
         bevy_shader::load_shader_library!(app, "shaders/variants/bounds.wesl");
         bevy_shader::load_shader_library!(app, "shaders/variants/grid.wesl");

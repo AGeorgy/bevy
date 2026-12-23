@@ -1,4 +1,5 @@
 use crate::extract::{Item, Leaf, Scenes};
+use crate::variants::pan_zoom;
 use bevy_asset::{load_embedded_asset, AssetServer, Handle};
 use bevy_core_pipeline::FullscreenShader;
 use bevy_ecs::{entity::EntityHashMap, prelude::*};
@@ -19,6 +20,8 @@ pub(crate) struct Pipeline {
     surfaces: BindGroupLayoutDescriptor,
     retained: BindGroupLayoutDescriptor,
     present: Handle<Shader>,
+    reproject: Handle<Shader>,
+    motion: BindGroupLayoutDescriptor,
     vertex: FullscreenShader,
     fragment: Handle<Shader>,
 }
@@ -56,6 +59,17 @@ pub(crate) fn init(
                 binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
             ),
         ),
+        reproject: load_embedded_asset!(assets.as_ref(), "shaders/variants/pan_zoom.wesl"),
+        motion: BindGroupLayoutDescriptor::new(
+            "SDF reprojection",
+            &BindGroupLayoutEntries::sequential(
+                ShaderStages::FRAGMENT,
+                (
+                    binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
+                    binding_types::uniform_buffer::<Vec4>(false),
+                ),
+            ),
+        ),
         present: load_embedded_asset!(assets.as_ref(), "shaders/variants/persistent.wesl"),
         vertex: vertex.clone(),
         fragment: load_embedded_asset!(assets.as_ref(), "shaders/shape.wesl"),
@@ -70,6 +84,7 @@ pub(crate) enum Stage {
     PanelSource,
     PanelComposite,
     Retain,
+    Reproject,
     Present,
 }
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -90,6 +105,8 @@ impl SpecializedRenderPipeline for Pipeline {
             label: Some("fullscreen SDF UI".into()),
             layout: if stage == Stage::Present {
                 vec![self.retained.clone()]
+            } else if stage == Stage::Reproject {
+                vec![self.motion.clone()]
             } else if matches!(stage, Stage::Composite | Stage::PanelComposite) {
                 vec![self.layout.clone(), self.surfaces.clone()]
             } else {
@@ -99,6 +116,8 @@ impl SpecializedRenderPipeline for Pipeline {
             fragment: Some(FragmentState {
                 shader: if stage == Stage::Present {
                     self.present.clone()
+                } else if stage == Stage::Reproject {
+                    self.reproject.clone()
                 } else {
                     self.fragment.clone()
                 },
@@ -143,8 +162,11 @@ impl SpecializedRenderPipeline for Pipeline {
                 ],
                 targets: vec![Some(ColorTargetState {
                     format,
-                    blend: (!matches!(stage, Stage::Source | Stage::PanelSource | Stage::Retain))
-                        .then_some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    blend: (!matches!(
+                        stage,
+                        Stage::Source | Stage::PanelSource | Stage::Retain | Stage::Reproject
+                    ))
+                    .then_some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: ColorWrites::ALL,
                 })],
                 ..Default::default()
@@ -187,6 +209,17 @@ impl Record {
 pub(crate) struct Draws(pub EntityHashMap<ViewDraw>);
 // Own the view and bind group across frames. No texture-cache lease can
 // be recycled underneath the retained image.
+pub(crate) struct ImageLayer {
+    pub view: TextureView,
+    pub group: BindGroup,
+}
+struct MotionHistory {
+    policy: pan_zoom::Policy,
+    current: pan_zoom::Frame,
+    temporary: bool,
+    spare: Option<ImageLayer>,
+    other: Option<(pan_zoom::Frame, ImageLayer)>,
+}
 pub(crate) struct Layer {
     key: (
         Entity,
@@ -195,8 +228,9 @@ pub(crate) struct Layer {
         TextureFormat,
         CachedRenderPipelineId,
     ),
-    pub view: TextureView,
-    pub group: BindGroup,
+    pub image: ImageLayer,
+    motion: Option<Box<MotionHistory>>,
+    pub warp: Option<(CachedRenderPipelineId, BindGroup)>,
     pub present: CachedRenderPipelineId,
     pub valid: core::sync::atomic::AtomicBool,
     pub regions: Vec<bevy_math::URect>,
@@ -923,7 +957,7 @@ pub(crate) fn prepare(
                     (format, 1, Stage::Present, false, Evaluation::Full),
                 );
                 let key = (view, target_id, dims, format, present);
-                let mut saved = retained.take().filter(|l| l.key == key).unwrap_or_else(|| {
+                let allocate = || {
                     let texture = device.create_texture(&TextureDescriptor {
                         label: Some("persistent SDF UI"),
                         size,
@@ -941,20 +975,114 @@ pub(crate) fn prepare(
                         &cache.get_bind_group_layout(&pipeline.retained),
                         &BindGroupEntries::single(&surface),
                     );
-                    Layer {
-                        key,
+                    ImageLayer {
                         view: surface,
                         group,
+                    }
+                };
+                let mut saved = retained
+                    .take()
+                    .filter(|l| l.key == key && l.motion.as_ref().map(|m| m.policy) == exp.pan)
+                    .unwrap_or_else(|| Layer {
+                        key,
+                        image: allocate(),
+                        motion: None,
+                        warp: None,
                         present,
                         valid: Default::default(),
                         regions: Vec::new(),
-                    }
-                });
+                    });
                 // A skipped or pending draw cannot validate the next frame.
                 let valid = saved
                     .valid
                     .swap(false, core::sync::atomic::Ordering::AcqRel);
-                if let Some(plan) = exp.reuse_plan(valid) {
+                if let Some(policy) = exp.pan {
+                    if let Some(frame) = crate::variants::motion_frame(leaves) {
+                        let id = variants.specialize(
+                            &cache,
+                            &pipeline,
+                            (
+                                TextureFormat::Rgba32Float,
+                                1,
+                                Stage::Reproject,
+                                false,
+                                Evaluation::Full,
+                            ),
+                        );
+                        // Render the analytic layer while reprojection compiles.
+                        let old = saved.motion.take().filter(|h| {
+                            valid
+                                && cache.get_render_pipeline(id).is_some()
+                                && h.current.retain_for(&frame, h.temporary)
+                        });
+                        let plan = pan_zoom::plan(
+                            dims,
+                            policy,
+                            &frame,
+                            old.as_ref().map(|m| &m.current),
+                            old.as_ref().and_then(|m| m.other.as_ref().map(|(f, _)| f)),
+                            old.as_ref().is_some_and(|m| m.temporary),
+                        );
+                        let mut spare = None;
+                        let mut other = None;
+                        saved.warp = None;
+                        if let Some(mut history) = old {
+                            spare = history.spare.take();
+                            other = history.other.take();
+                            // On a level switch retain the current image in world
+                            // coordinates. Recycle the least recent level first.
+                            let switching = policy == pan_zoom::Policy::World
+                                && history.current.scale != frame.scale;
+                            if switching {
+                                let replacement = other
+                                    .take()
+                                    .map(|(_, image)| image)
+                                    .or_else(|| spare.take())
+                                    .unwrap_or_else(allocate);
+                                let previous = core::mem::replace(&mut saved.image, replacement);
+                                other = Some((history.current, previous));
+                            }
+                            if let Some(map) = plan.mapping {
+                                // Never read from the receiving attachment. If
+                                // revisiting the alternate level, it is now current.
+                                let source = if let Some((_, image)) =
+                                    other.as_ref().filter(|_| switching && !plan.other)
+                                {
+                                    image
+                                } else {
+                                    let replacement = spare.take().unwrap_or_else(allocate);
+                                    spare.insert(core::mem::replace(&mut saved.image, replacement))
+                                };
+                                let mut params = UniformBuffer::from(map);
+                                let start = profile.as_ref().map(|_| std::time::Instant::now());
+                                params.write_buffer(&device, &queue);
+                                if let (Some(prof), Some(t)) = (&profile, start) {
+                                    prof.update(|s| {
+                                        s.upload_ns += t.elapsed().as_nanos() as u64;
+                                        s.bytes_uploaded += 16;
+                                    });
+                                }
+                                let group = device.create_bind_group(
+                                    "SDF motion source",
+                                    &cache.get_bind_group_layout(&pipeline.motion),
+                                    &BindGroupEntries::sequential((&source.view, &params)),
+                                );
+                                saved.warp = Some((id, group));
+                            }
+                        }
+                        exp.record_motion(plan.counts, plan.mapping.is_some());
+                        saved.motion = Some(Box::new(MotionHistory {
+                            policy,
+                            current: frame,
+                            temporary: plan.counts[3] > 0,
+                            other,
+                            spare,
+                        }));
+                        saved.regions = plan.regions;
+                        layer = Some(saved);
+                        stage = Stage::Retain;
+                    }
+                } else if let Some(plan) = exp.reuse_plan(valid) {
                     saved.regions = plan.regions;
                     layer = Some(saved);
                     stage = Stage::Retain;

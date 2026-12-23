@@ -21,6 +21,8 @@ mod fixtures;
 mod matched;
 #[path = "offscreen.rs"]
 mod offscreen;
+#[path = "pan_zoom.rs"]
+pub mod pan_zoom;
 #[path = "scripts.rs"]
 mod scripts;
 #[path = "verify.rs"]
@@ -35,6 +37,9 @@ fn items(case: &Case, size: [u32; 2], frame: u32) -> fixtures::Result<Vec<fixtur
             animated,
         } => fixtures::stress(*count, *distribution, *animated, size, frame),
         Case::Diagnostic(id) => diagnostics::scene(id, size, frame),
+        Case::Script(id) if id == "pan-zoom" && size == pan_zoom::SIZE => {
+            pan_zoom::items(pan_zoom::step(f64::from(frame) / 60.))
+        }
         Case::Script(id) => scripts::scene(id, size, frame),
         Case::Matched(_) => Err("Use the shared comparison description"),
     }
@@ -399,6 +404,31 @@ fn update(world: &mut World, mut drain: Local<u8>) {
 mod tests {
     use super::*;
     #[test]
+    fn pan_zoom_screen_has_a_live_foreground_and_exposed_strip() {
+        let path = std::env::temp_dir().join(format!("pan-zoom-{}.json", std::process::id()));
+        let args = [
+            "--screen-v1",
+            "pan-zoom",
+            "--report",
+            path.to_str().unwrap(),
+        ]
+        .map(String::from);
+        assert!(Request::parse(&args, false).is_err());
+        let Request::Bench(input) = Request::parse(&args, true).unwrap() else {
+            panic!("Expected an offscreen trial");
+        };
+        assert_eq!(input.size, [1920, 1080]);
+        let initial = items(&input.case, input.size, 0).unwrap();
+        let moved = items(&input.case, input.size, 12).unwrap();
+        assert_eq!(initial.len(), 24);
+        assert!(initial[0].center.x < initial[0].half.x);
+        for (start, end) in initial.iter().zip(&moved) {
+            assert_eq!(start.shape, end.shape);
+            assert_eq!(end.center - start.center, Vec2::new(24., -16.));
+        }
+    }
+
+    #[test]
     fn replay_changes_only_the_stress_hierarchy() {
         let mut world = World::new();
         world.insert_resource(Time::<Real>::default());
@@ -472,6 +502,9 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
             }
             let world = app.world_mut();
             let camera = world.spawn((SdfUiCamera, target, Msaa::Off)).id();
+            if input.id == "pan-zoom" {
+                return pan_zoom::spawn(world, camera);
+            }
             let root = root(world, camera);
             if let Case::Matched(n) = case {
                 draw::matched_scene(world, root, &matched::stimulus(*n, size, 0)?)?;
@@ -481,6 +514,9 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
             }
         },
         |world, entities, t| {
+            if input.id == "pan-zoom" {
+                return pan_zoom::advance(world, entities, pan_zoom::step(t));
+            }
             if input.id.starts_with("cards-") {
                 return Ok(());
             }
@@ -573,6 +609,7 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
                         detail: t.detail,
                         upload_bytes: t.upload_bytes,
                         reductions: t.reductions,
+                        pan_zoom: t.pan_zoom,
                         changes: t.changes,
                         edits: t.membership_edits,
                         kinds: t.change_kinds,

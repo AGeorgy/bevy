@@ -151,7 +151,7 @@ impl Request {
                 let case = if show
                     && matches!(
                         id.as_str(),
-                        "lod" | "lod-10000" | "cards-half" | "cards-full"
+                        "pan-zoom" | "lod" | "lod-10000" | "cards-half" | "cards-full"
                     ) {
                     Case::Script(id.clone())
                 } else if show && matches!(id.as_str(), "reuse" | "recolor") {

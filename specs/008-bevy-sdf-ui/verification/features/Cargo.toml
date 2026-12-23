@@ -131,3 +131,8 @@ required-features = ["drawing"]
 name = "lod_motion"
 path = "src/lod_motion.rs"
 required-features = ["drawing"]
+
+[[bin]]
+name = "pan_motion"
+path = "src/pan_motion.rs"
+required-features = ["drawing"]

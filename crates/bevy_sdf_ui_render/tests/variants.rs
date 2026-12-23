@@ -71,3 +71,6 @@ mod incremental;
 
 #[path = "variants/lod.rs"]
 mod lod;
+
+#[path = "variants/pan_zoom.rs"]
+mod pan_zoom;

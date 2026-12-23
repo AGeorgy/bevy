@@ -263,3 +263,15 @@ Compared 50 same-target live frames and six Full HD stills against O10. The pair
 ### Fixed-zoom compound probe
 
 SDF Forge macOS debug passed 120 tests across the two examples and the renderer library, variants, views, arguments, reports, timing, effects, reference, catalogue and compound suites. Focused Clippy passed for the renderer and drawing probes with the existing probe allowances. The two new tests exercise independent selectors and reconstruct the five per-axis weights from the original 17 bilinear samples. See [Metal captures and limitations](variants.md#fixed-zoom-compounds).
+
+### O12 pan and zoom
+
+The first SDF Forge run of `test -p bevy_sdf_ui_render --test variants pan_zoom` failed on an unrecognized selector (one failure, 40 filtered). The starting tree was `04d81c44c`. The expanded comparison checks overlap and newly exposed pixels, coverage near a transformed edge, regeneration after temporary reuse and invalidation on content changes.
+
+All four focused O12 checks passed after the planner implementation. Live rendering and timing are tracked under T116.
+
+Final renderer checks passed 113 tests with zero ignored, including five O12 tests. SDF Forge ran `test -p bevy_sdf_ui_render --lib --test variants --test views --test arguments --test reports --test timing --test effects --test reference --test catalogue --test compound` and `clippy --no-deps -p bevy_sdf_ui_render --lib --tests -- -D warnings`. Focused formatting and whitespace checks passed.
+
+Independent review against `04d81c44c` found two in-scope issues. O12-R1 could carry temporary pixels into a shifted layer or another zoom level. The renderer now rejects that history before changing pose and regenerates the first settled frame. The fifth regression test covers both sequences. O12-R2 reported storage through O09 counters. O12 now reports a layer capacity upper bound. Independent recheck cleared both findings.
+
+The initial showcase CLI and fixture test rejected the missing script. Final Forge runs passed 13 showcase, three stress and three live probe tests, for 132 focused tests including the renderer. Drawing and stock probe Clippy checks passed. O12-R3 concerned a self-comparison if reference and candidate directories coincided. The live probe now rejects matching canonical paths, including symlink aliases. A negative check confirmed rejection before capture. Independent review cleared R3. After the fix the probe passed its three tests again and captured 60 Full HD frames in separate directories. All 45 comparisons passed byte for byte. [Timing and limitations](variants.md#o12-pan-and-zoom) include the intentionally deferred formal matrix.

@@ -42,10 +42,12 @@ pub(crate) fn draw(
     let (target, camera) = view.into_inner();
     let ready = scene.filter(|draw| {
         SdfViewState::from_pipeline(cache.get_render_pipeline_state(draw.id)) == SdfViewState::Ready
-            && draw
-                .layer
-                .as_ref()
-                .is_none_or(|l| cache.get_render_pipeline(l.present).is_some())
+            && draw.layer.as_ref().is_none_or(|l| {
+                cache.get_render_pipeline(l.present).is_some()
+                    && l.warp
+                        .as_ref()
+                        .is_none_or(|(id, _)| cache.get_render_pipeline(*id).is_some())
+            })
             && draw
                 .passes
                 .iter()
@@ -74,13 +76,13 @@ pub(crate) fn draw(
     if let Some(draw) = ready
         && let Some(layer) = &draw.layer
     {
-        if !layer.regions.is_empty() {
+        if !layer.regions.is_empty() || layer.warp.is_some() {
             // Replacement writes transparent pixels too, clearing vacated
             // shapes. The first update covers the complete layer.
             let mut update = context.begin_tracked_render_pass(RenderPassDescriptor {
                 label: Some("refresh SDF layer"),
                 color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &layer.view,
+                    view: &layer.image.view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: Operations {
@@ -90,6 +92,11 @@ pub(crate) fn draw(
                 })],
                 ..Default::default()
             });
+            if let Some((id, group)) = &layer.warp {
+                update.set_render_pipeline(cache.get_render_pipeline(*id).unwrap());
+                update.set_bind_group(0, group, &[]);
+                update.draw(0..3, 0..1);
+            }
             update.set_render_pipeline(cache.get_render_pipeline(draw.id).unwrap());
             update.set_bind_group(0, &draw.groups[0], &[]);
             for r in &layer.regions {
@@ -103,7 +110,7 @@ pub(crate) fn draw(
             ..Default::default()
         });
         present.set_render_pipeline(cache.get_render_pipeline(layer.present).unwrap());
-        present.set_bind_group(0, &layer.group, &[]);
+        present.set_bind_group(0, &layer.image.group, &[]);
         present.draw(0..3, 0..1);
         layer
             .valid
@@ -111,8 +118,8 @@ pub(crate) fn draw(
         if let (Some(profile), Some(t)) = (profile, started) {
             profile.update(|s| {
                 s.encode_ns = t.elapsed().as_nanos() as u64;
-                s.passes = 1 + usize::from(!layer.regions.is_empty());
-                s.draws = 1 + layer.regions.len();
+                s.passes = 1 + usize::from(!layer.regions.is_empty() || layer.warp.is_some());
+                s.draws = 1 + layer.regions.len() + usize::from(layer.warp.is_some());
                 s.entries = draw.entries;
             });
         }

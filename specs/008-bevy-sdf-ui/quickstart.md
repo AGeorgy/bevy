@@ -289,3 +289,28 @@ python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$OUT/fixed" \
 ```
 
 The same clock covers the four trials and four separate O01 profiles. Apply the [fixed-zoom contract](contracts/benchmarks.md#fixed-zoom-compounds) before interpreting results.
+
+### O12 motion checks
+
+From the repository root, use a fresh absolute evidence directory outside the target tree. Keep the same Metal adapter and debug binaries throughout. The live probe captures the first submitted frame of each pose, including repeated poses after movement.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/target" WGPU_BACKEND=metal
+docs/agents/sdf-forge build --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml \
+  --features drawing --bin pan_motion --example sdf_ui_showcase
+for mode in o06-tiled o12-shift o12-resample o12-world; do
+  mkdir "$EVIDENCE/$mode"
+  SDF_REFERENCE="$EVIDENCE/o06-tiled" SDF_EVIDENCE="$EVIDENCE/$mode" target/debug/pan_motion "$mode" || exit 1
+done
+```
+
+Compare all 15 RGBA8 frames per alternative with the matching O06 frame. Check exposed strips, overlapping shapes, fractional edges, the first stationary frame and the return to each scale. Inspect the counters for reused, redrawn, shifted, resampled, regenerated and previous-level pixels in that order. The last four are overlapping classifications. Only reused plus redrawn should equal the full target size.
+
+After image checks pass, run one [bounded comparison](contracts/benchmarks.md#routine-optimization-budget). Account for earlier timing attempts with `--spent`.
+
+```sh
+python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/screen" \
+  --case pan-zoom --control o06-tiled --variants o12-shift o12-resample o12-world
+```
+
+The timing script holds each pose for 200 ms. Separate first frames after a transform change from stationary frames when interpreting the results.

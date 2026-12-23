@@ -66,6 +66,7 @@ pub struct Experiment {
     counts: [usize; 5],
     pub(crate) fixed: Option<&'static str>,
     pub(crate) crop: bool,
+    pub(crate) pan: Option<pan_zoom::Policy>,
     requested: Mode,
     actual: Mode,
     rejected: usize,
@@ -96,6 +97,8 @@ pub struct TileStats {
     pub upload_bytes: u64,
     /// Reduced polygons, polylines, adaptive curves, rejected subtrees and removed vertices.
     pub reductions: Option<[usize; 5]>,
+    /// Reused, regenerated, shifted, resampled, settled and world-level hit pixels.
+    pub pan_zoom: Option<[usize; 6]>,
     /// Retained UI layer work, if available.
     pub reuse: Option<persistent::Stats>,
     /// Empty tile count and corresponding viewport pixels for early return.
@@ -120,8 +123,14 @@ impl Experiment {
         let fixed = ["fx-full", "fx-geometry", "fx-effects", "fx-both"]
             .into_iter()
             .find(|&v| v == name);
+        let pan = match name {
+            "o12-shift" => Some(pan_zoom::Policy::Shift),
+            "o12-resample" => Some(pan_zoom::Policy::Resample),
+            "o12-world" => Some(pan_zoom::Policy::World),
+            _ => None,
+        };
         let requested = match name {
-            _ if fixed.is_some()=>Mode::Direct,
+            _ if fixed.is_some() || pan.is_some()=>Mode::Direct,
             "untuned" => Mode::Untuned,
             "o02-grid" => Mode::Grid,
             "o02-tree" => Mode::Tree,
@@ -145,12 +154,13 @@ impl Experiment {
                 Mode::Tiles(grid::Side::new(pixels).ok_or("Unsupported tile width")?)
             }
             _ => {
-                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial, o05-parallel, o06-tiled, o07-empty, o08-dirty, o09-layer, o09-tiles o10-membership or o11-{simple,silhouette,aggregate,negligible,auto,extended}")
+                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial, o05-parallel, o06-tiled, o07-empty, o08-dirty, o09-layer, o09-tiles o10-membership, o12-{shift,resample,world} or o11-{simple,silhouette,aggregate,negligible,auto,extended}")
             }
         };
         Ok(Self {
             requested,
             fixed,
+            pan,
             ..Self::default()
         })
     }
@@ -169,18 +179,30 @@ impl Experiment {
     }
     /// Name supplied by the experiment runner.
     pub fn requested(&self) -> &'static str {
-        self.fixed.unwrap_or(self.requested.label())
+        match self.pan {
+            Some(pan_zoom::Policy::Shift) => "o12-shift",
+            Some(pan_zoom::Policy::Resample) => "o12-resample",
+            Some(pan_zoom::Policy::World) => "o12-world",
+            None => self.fixed.unwrap_or(self.requested.label()),
+        }
     }
     /// Executed implementation for this scene.
     pub fn actual(&self) -> &'static str {
         if self.actual == Mode::Direct {
-            self.fixed.unwrap_or(self.actual.label())
+            if self.tiles().is_some_and(|t| t.pan_zoom.is_some()) {
+                self.requested()
+            } else {
+                self.fixed.unwrap_or(self.actual.label())
+            }
         } else {
             self.actual.label()
         }
     }
     /// Missing support never counts as engagement.
     pub fn fallback(&self) -> Option<&'static str> {
+        if self.pan.is_some() && self.actual == Mode::Direct && self.requested() != self.actual() {
+            return Some("Motion cache requires one unfiltered view of flat circles");
+        }
         if self.actual == Mode::Dirty && self.actual != self.requested {
             return Some("Layer requires one unfiltered full-target draw");
         }
@@ -235,6 +257,12 @@ impl Experiment {
     }
     /// Distinguish active guards from viewport-wide fallback.
     pub fn engaged(&self) -> bool {
+        if self.pan.is_some() {
+            return self
+                .tiles()
+                .and_then(|t| t.pan_zoom)
+                .is_some_and(|p| p[0] > 0);
+        }
         if matches!(self.requested, Mode::Detail(_)) {
             return self.detail()
                 && self.tile_data.is_some()
@@ -287,6 +315,7 @@ mod empty;
 mod grid;
 mod lists;
 pub(crate) mod lod;
+pub(crate) mod pan_zoom;
 pub(crate) mod persistent;
 mod tiled;
 mod viewport;
@@ -374,7 +403,18 @@ impl Experiment {
             Mode::Dirty | Mode::Membership | Mode::Detail(_) | Mode::Persistent { .. }
         )
     }
+    pub(crate) fn record_motion(&mut self, counts: [usize; 6], mapped: bool) {
+        if let Some(t) = self.tile_data.as_mut() {
+            t.pan_zoom = Some(counts);
+            if mapped {
+                t.upload_bytes += 16;
+            }
+        }
+    }
     pub(crate) fn persistent(&self) -> bool {
+        if self.pan.is_some() {
+            return self.actual == Mode::Direct;
+        }
         if self.streaming {
             return false;
         }
@@ -394,7 +434,9 @@ impl Experiment {
         Some(plan)
     }
     pub(crate) fn full_redraw(&mut self) {
-        self.actual = Mode::Dirty;
+        if self.pan.is_none() {
+            self.actual = Mode::Dirty;
+        }
     }
     pub(crate) fn invalidate(&mut self) {
         self.cache = dirty::Cache::default();
@@ -501,6 +543,7 @@ impl Experiment {
             cells: grid.cols as usize * grid.rows as usize,
             memberships: index.memberships,
             reuse: None,
+            pan_zoom: None,
             changes,
             membership_edits,
             change_kinds: self.selective().then_some(self.kinds),
@@ -591,6 +634,40 @@ impl Experiment {
         self.rejected = before - leaves.len();
         self.actual = self.requested;
     }
+}
+
+// Keep the proof in physical pixels. Dyadic translations and power-of-two
+// scales make the local sample coordinates exact even after many shifts.
+pub(crate) fn motion_frame(leaves: &[Leaf]) -> Option<pan_zoom::Frame> {
+    let scale = leaves.first()?.inverse.matrix2.x_axis.x.recip();
+    if !matches!(scale, 0.5 | 1.0 | 2.0) {
+        return None;
+    }
+    let mut discs = Vec::with_capacity(leaves.len());
+    for leaf in leaves {
+        eligible(leaf)?;
+        let Item::Shape(Shape::Circle(radius)) = &leaf.geometry else {
+            return None;
+        };
+        let center = -leaf.inverse.translation * scale;
+        if leaf.origin != Vec2::ZERO
+            || leaf.aa.0.get() != 1.0
+            || leaf.inverse.matrix2 != bevy_math::Mat2::from_diagonal(Vec2::splat(scale.recip()))
+            || center.abs().max_element() > 65536.
+            || (center * 2.).round() != center * 2.
+            || radius.get() > 65536.
+        {
+            return None;
+        }
+        discs.push(pan_zoom::Disc {
+            entity: leaf.source,
+            center,
+            radius: radius.get(),
+            opacity: leaf.opacity,
+            fill: leaf.fill,
+        });
+    }
+    Some(pan_zoom::Frame { scale, discs })
 }
 
 // Only independent flat fills can bypass the general paint path. In
