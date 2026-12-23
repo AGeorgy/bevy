@@ -83,6 +83,37 @@ pub enum Request {
         path: PathBuf,
     },
 }
+/// Authored dimensions and optional fixed scale for the O13 count screen.
+#[derive(Clone, Copy, Debug)]
+pub struct RepeatGrid {
+    pub columns: i32,
+    pub rows: i32,
+    pub fixed: Option<f32>,
+}
+impl RepeatGrid {
+    pub fn parse(id: &str) -> Option<Self> {
+        let (count, level) = id.strip_prefix("repeat-")?.split_once('-')?;
+        let (columns, rows) = match count {
+            "10" => (5, 2),
+            "100" => (10, 10),
+            "1000" => (40, 25),
+            "10000" => (125, 80),
+            _ => return None,
+        };
+        let fixed = match level {
+            "half" => Some(0.5),
+            "one" => Some(1.),
+            "two" => Some(2.),
+            "animated" => None,
+            _ => return None,
+        };
+        Some(Self {
+            columns,
+            rows,
+            fixed,
+        })
+    }
+}
 fn dimensions(s: &str) -> Result<[u32; 2], &'static str> {
     let (w, h) = s.split_once('x').ok_or("Expected WxH")?;
     let side = |s| u32::try_from(positive(s)?).map_err(|_| "Size too large");
@@ -113,15 +144,20 @@ impl Request {
                 }
                 Ok(Self::Capture {
                     case: if show
-                        && matches!(
-                            id.as_str(),
-                            "patterns"
-                                | "tile-layers"
-                                | "lod"
-                                | "lod-10000"
-                                | "cards-half"
-                                | "cards-full"
-                        ) {
+                        && (RepeatGrid::parse(id).is_some()
+                            || matches!(
+                                id.as_str(),
+                                "repeat-extra"
+                                    | "repeat-infinite"
+                                    | "repeat-row"
+                                    | "patterns"
+                                    | "tile-layers"
+                                    | "lod"
+                                    | "lod-10000"
+                                    | "cards-half"
+                                    | "cards-full"
+                            ))
+                    {
                         Case::Script(id.clone())
                     } else {
                         Case::parse(id, show)?
@@ -154,10 +190,16 @@ impl Request {
                     return Err("Expected new absolute report path");
                 }
                 let case = if show
-                    && matches!(
-                        id.as_str(),
-                        "patterns" | "pan-zoom" | "lod" | "lod-10000" | "cards-half" | "cards-full"
-                    ) {
+                    && (RepeatGrid::parse(id).is_some()
+                        || matches!(
+                            id.as_str(),
+                            "patterns"
+                                | "pan-zoom"
+                                | "lod"
+                                | "lod-10000"
+                                | "cards-half"
+                                | "cards-full"
+                        )) {
                     Case::Script(id.clone())
                 } else if show && matches!(id.as_str(), "reuse" | "recolor") {
                     Case::Script("radius".into())

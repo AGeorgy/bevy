@@ -211,7 +211,7 @@ fn perimeter_does_not_duplicate_corners_or_rows() {
         ([0, 0], [1, 1], 1),
     ] {
         let copies = Repetition::grid([10.; 2], x, y, true, [true, false]).unwrap();
-        assert_eq!(copies.copies().len(), n);
+        assert_eq!(copies.count(), Some(n));
     }
     assert!(Repetition::grid([10.; 2], [3, 1], [0, 0], false, [false; 2]).is_err());
 }
@@ -365,5 +365,167 @@ fn exact_zeroes_on_straight_and_circular_contours() {
         (Shape::chamfer_box(120., 80., 12.), [50., -38.]),
     ] {
         assert_eq!(shape.unwrap().distance(p), Some(0.), "{p:?}");
+    }
+}
+
+#[test]
+fn compact_layout_storage_and_replacements() {
+    use bevy_sdf::modifiers::{CopyTransform, Repetition};
+    let mut row = Repetition::grid([10.; 2], [0, 9999], [0, 0], false, [false; 2]).unwrap();
+    assert!(row.copies().is_none());
+    assert_eq!(row.count(), Some(10_000));
+    let circle = Shape::circle(1.).unwrap();
+    row.replace(
+        [2, 0],
+        CopyTransform::new([20., 0.], 0., 14., false).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(row.replacements().len(), 1);
+    assert!((row.distance(&circle, Vec2::new(4., 0.)).unwrap() - 2.).abs() < 1e-5);
+    row.replace(
+        [2, 0],
+        CopyTransform::new([20., 0.], 0., 0.25, false).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(row.replacements().len(), 1);
+    assert_eq!(row.distance(&circle, Vec2::new(20., 0.)), Some(-0.25));
+}
+
+#[test]
+fn compact_gradient_ties_match_explicit_including_reflection() {
+    use bevy_sdf::modifiers::{CopyTransform, Repetition};
+    let grid = Repetition::grid([10.; 2], [0, 1], [0, 0], false, [true, false]).unwrap();
+    let explicit = Repetition::new(vec![
+        CopyTransform::new([0., 0.], 0., 1., false).unwrap(),
+        CopyTransform::new([10., 0.], 0., 1., true).unwrap(),
+    ]);
+    for pattern in [grid, explicit] {
+        let circle = Shape::circle(2.).unwrap();
+        assert_eq!(
+            pattern.gradient(&circle, Vec2::new(5., 0.)),
+            Some(Vec2::ZERO)
+        );
+        assert_eq!(pattern.gradient(&circle, Vec2::ZERO), None);
+        let wide = Shape::rectangle(24., 2.).unwrap();
+        assert_eq!(pattern.gradient(&wide, Vec2::new(5., 2.)), Some(Vec2::Y));
+    }
+}
+
+#[test]
+fn compact_unlimited_rebases_far_queries_and_preserves_a_one_sided_end() {
+    use bevy_sdf::modifiers::Repetition;
+    let circle = Shape::circle(1.).unwrap();
+    let unlimited = Repetition::row(1., false, true).unwrap();
+    for x in [-33554432., -8388608., 8388608., 33554432.] {
+        assert_eq!(unlimited.distance(&circle, Vec2::new(x, 0.)), Some(-1.));
+    }
+    let one = Repetition::row(1., true, true).unwrap();
+    assert_eq!(one.distance(&circle, Vec2::new(-42., 0.)), Some(41.));
+    assert!(one.bounds(&circle, Affine2::IDENTITY, &[]).is_none());
+}
+
+#[test]
+fn compact_unlimited_search_finds_displaced_and_oversized_neighbors() {
+    use bevy_sdf::modifiers::{CopyTransform, Repetition};
+    let shape = Shape::capsule([28., -1.], [32., 1.], 1.).unwrap();
+    for one_sided in [false, true] {
+        let mut row = Repetition::row(10., one_sided, true)
+            .unwrap()
+            .with_origin([4., -3.])
+            .unwrap();
+        let changed = CopyTransform::new([-90., -3.], 0., 3., false).unwrap();
+        row.replace([100, 0], changed).unwrap();
+        let mut list = vec![changed];
+        // At |x| <= 40 all ordinary centers outside this range are
+        // farther than the closest endpoint plus the 33-unit support.
+        for i in (if one_sided { 0 } else { -14 })..=14 {
+            list.push(CopyTransform::new([4. + 10. * i as f32, -3.], 0., 1., i % 2 != 0).unwrap());
+        }
+        let reference = Repetition::new(list);
+        for i in -80..=80 {
+            let p = Vec2::new(i as f32 * 0.5, -2.);
+            assert_eq!(row.distance(&shape, p), reference.distance(&shape, p));
+        }
+    }
+}
+
+#[test]
+fn compact_finite_edits_and_bounds_cover_protrusions() {
+    use bevy_sdf::modifiers::{CopyTransform, Repetition};
+    let mut grid = Repetition::grid([10.; 2], [-1, 1], [-1, 1], true, [true, false])
+        .unwrap()
+        .with_origin([2., 3.])
+        .unwrap();
+    let shape = Shape::circle(1.).unwrap();
+    let edit = CopyTransform::new([300., 0.], 0., 4., false).unwrap();
+    assert!(grid.replace([0, 0], edit).is_err());
+    assert!(grid.replace([-2, 0], edit).is_err());
+    grid.replace([1, 0], edit).unwrap();
+    let b = grid
+        .bounds(&shape, Affine2::from_scale(Vec2::splat(2.)), &[])
+        .unwrap();
+    assert!(b.max.x >= 608.);
+    assert!(grid.distance(&shape, Vec2::new(12., 3.)).unwrap() > 0.);
+    assert!(grid.restore([1, 0]));
+    assert_eq!(grid.distance(&shape, Vec2::new(12., 3.)), Some(-1.));
+    assert!(grid.bounds(&shape, Affine2::IDENTITY, &[]).unwrap().max.x < 20.);
+}
+
+#[test]
+fn compact_gradient_includes_distant_plateau_ties() {
+    use bevy_sdf::modifiers::{CopyTransform, Repetition};
+    let finite = Repetition::grid([10.; 2], [0, 4], [0, 0], false, [false; 2]).unwrap();
+    let explicit = Repetition::new(
+        (0..5)
+            .map(|i| CopyTransform::new([10. * i as f32, 0.], 0., 1., false).unwrap())
+            .collect(),
+    );
+    let infinite = Repetition::row(10., true, false).unwrap();
+    let shape = Shape::rectangle(92., 20.).unwrap();
+    let p = Vec2::new(0., 4.);
+    for layout in [explicit, finite, infinite] {
+        assert_eq!(layout.distance(&shape, p), Some(-6.));
+        assert_eq!(layout.gradient(&shape, p), Some(Vec2::ZERO));
+    }
+}
+
+#[test]
+fn compact_polar_and_perimeter_generate_placements_without_a_table() {
+    use bevy_sdf::modifiers::{CopyTransform, Repetition};
+    let pivot = Vec2::new(10., 13.);
+    let polar = Repetition::polar(8, 0., pivot.into(), true).unwrap();
+    assert!(polar.copies().is_none());
+    for i in 0..8 {
+        let angle = core::f32::consts::TAU * (i as f32 / 8.);
+        let rot = Affine2::from_scale_angle_translation(
+            Vec2::new(if i % 2 == 1 { -1. } else { 1. }, 1.),
+            angle,
+            Vec2::ZERO,
+        );
+        let explicit = CopyTransform::new(
+            (pivot - rot.transform_vector2(pivot)).to_array(),
+            angle,
+            1.,
+            i % 2 == 1,
+        )
+        .unwrap();
+        let actual = polar.placement(i).unwrap().parameters().0;
+        assert!(actual.abs_diff_eq(explicit.parameters().0, 0.00001));
+    }
+    let perimeter = Repetition::grid([10.; 2], [-1, 1], [-1, 1], true, [false; 2]).unwrap();
+    for (i, key) in [
+        [-1, -1],
+        [0, -1],
+        [1, -1],
+        [-1, 0],
+        [1, 0],
+        [-1, 1],
+        [0, 1],
+        [1, 1],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(perimeter.cell(i), Some(key));
     }
 }

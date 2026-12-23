@@ -17,14 +17,41 @@ use bevy_sdf::{
     Shape,
 };
 
+fn explicit_grid(
+    pitch: [f32; 2],
+    xs: [i32; 2],
+    ys: [i32; 2],
+    perimeter: bool,
+    mirror: [bool; 2],
+) -> Result<Repetition, &'static str> {
+    let mut list = Vec::new();
+    for y in ys[0]..=ys[1] {
+        for x in xs[0]..=xs[1] {
+            if perimeter && !xs.contains(&x) && !ys.contains(&y) {
+                continue;
+            }
+            list.push(CopyTransform::new(
+                [pitch[0] * x as f32, pitch[1] * y as f32],
+                0.,
+                1.,
+                mirror[0] && x % 2 != 0,
+            )?);
+        }
+    }
+    Ok(Repetition::new(list))
+}
+
 fn compare(shape: &Shape, placements: &Repetition, kind: usize, p: Vec2) -> f32 {
-    let (params, group) = layout::recognize(shape, placements.copies()).unwrap();
+    let (params, group) = layout::recognize(shape, placements.copies().unwrap()).unwrap();
     assert_eq!(group, kind);
     let first = usize::from(params.w == 2.);
-    let count = placements.copies().len() - usize::from(params.w != 1.);
+    let count = placements.copies().unwrap().len() - usize::from(params.w != 1.);
     let cols = params.z as usize;
     let pitch = Vec2::new(params.x, params.y);
-    let origin = -placements.copies()[first].parameters().0.translation;
+    let origin = -placements.copies().unwrap()[first]
+        .parameters()
+        .0
+        .translation;
     let last = Vec2::new((cols - 1) as f32, (count / cols - 1) as f32);
     let lo = ((p - origin) / pitch).floor().clamp(Vec2::ZERO, last);
     let hi = (lo + Vec2::ONE).min(last);
@@ -34,7 +61,7 @@ fn compare(shape: &Shape, placements: &Repetition, kind: usize, p: Vec2) -> f32 
     let mut d = shape.distance(dxy.to_array()).unwrap();
     if params.w != 1. {
         let (transform, scale) =
-            placements.copies()[if first == 1 { 0 } else { count }].parameters();
+            placements.copies().unwrap()[if first == 1 { 0 } else { count }].parameters();
         d = d.min(
             scale
                 * shape
@@ -60,7 +87,7 @@ fn contours_match_explicit_copies_across_seams_and_finite_ends() {
         } else {
             [-2, 2]
         };
-        let repeated = Repetition::grid([16., 16.], cols, rows, false, [false; 2]).unwrap();
+        let repeated = explicit_grid([16., 16.], cols, rows, false, [false; 2]).unwrap();
         for scale in [0.5, 1., 2.] {
             for x in -120..121 {
                 for y in [-42., -8., 0., 8., 42.] {
@@ -108,11 +135,11 @@ fn irregular_or_transformed_layouts_require_exhaustive_evaluation() {
     let shape = Shape::circle(1.).unwrap();
     for placements in [
         variable([1., 14., 1.]),
-        Repetition::grid([10.; 2], [0, 2], [0, 2], true, [false; 2]).unwrap(),
-        Repetition::grid([10.; 2], [0, 2], [0, 2], false, [true, false]).unwrap(),
+        explicit_grid([10.; 2], [0, 2], [0, 2], true, [false; 2]).unwrap(),
+        explicit_grid([10.; 2], [0, 2], [0, 2], false, [true, false]).unwrap(),
         Repetition::default(),
     ] {
-        assert!(layout::recognize(&shape, placements.copies()).is_none());
+        assert!(layout::recognize(&shape, placements.copies().unwrap()).is_none());
     }
 }
 
@@ -120,7 +147,7 @@ fn irregular_or_transformed_layouts_require_exhaustive_evaluation() {
 fn rounding_relative_to_far_origin_does_not_cross_a_seam() {
     // At one ULP below the seam the offset from -4096 rounds to 6144.
     // Residuals from the actual centers still distinguish the nearer disk.
-    let row = Repetition::grid([4096., 1.], [-1, 1], [0, 0], false, [false; 2]).unwrap();
+    let row = explicit_grid([4096., 1.], [-1, 1], [0, 0], false, [false; 2]).unwrap();
     let x = f32::from_bits(2048_f32.to_bits() - 1);
     compare(&Shape::circle(2048.).unwrap(), &row, 1, Vec2::new(x, 0.));
 
@@ -138,4 +165,22 @@ fn rounding_relative_to_far_origin_does_not_cross_a_seam() {
         Vec2::new(x, 0.),
     );
     assert_eq!(d, x);
+}
+
+#[test]
+fn compact_upload_is_independent_of_count() {
+    let shape = Shape::circle(3.).unwrap();
+    for n in [10, 100, 1000, 10000] {
+        let mut repeated =
+            Repetition::grid([10.; 2], [0, n - 1], [0, 0], false, [false; 2]).unwrap();
+        let mut words = vec![];
+        assert_eq!(layout::encode(&mut words, &shape, &repeated), Some(1));
+        assert_eq!(words.len() * 16, 64);
+        repeated
+            .replace([0, 0], CopyTransform::new([0., 0.], 0., 2., false).unwrap())
+            .unwrap();
+        words.clear();
+        assert_eq!(layout::encode(&mut words, &shape, &repeated), Some(4));
+        assert_eq!(words.len() * 16, 112);
+    }
 }

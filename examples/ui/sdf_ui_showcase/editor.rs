@@ -123,16 +123,24 @@ impl Draft {
         }
     }
 
-    fn edit_geometry(&mut self, i: usize, value: f32) -> Result<Shape, &'static str> {
-        if matches!(self.model, 33 | 48) {
-            let mut v = self.geometry.clone();
-            v[i] = value;
-            let shape = self.path(&v)?;
-            self.geometry = v;
-            Ok(shape)
-        } else {
-            catalogue::row(self.model)?.edit(&mut self.geometry, i, value)
+    fn check_repeat_support(&self, shape: &Shape) -> Result<(), &'static str> {
+        if self.pages[9][0] >= 10. && Repetition::support(shape).is_none() {
+            return Err("Unlimited repetition requires bounded geometry");
         }
+        Ok(())
+    }
+
+    fn edit_geometry(&mut self, i: usize, value: f32) -> Result<Shape, &'static str> {
+        let mut values = self.geometry.clone();
+        let shape = if matches!(self.model, 33 | 48) {
+            values[i] = value;
+            self.path(&values)?
+        } else {
+            catalogue::row(self.model)?.edit(&mut values, i, value)?
+        };
+        self.check_repeat_support(&shape)?;
+        self.geometry = values;
+        Ok(shape)
     }
 
     fn vertex(&mut self, field: usize, insert: bool) -> Result<Shape, &'static str> {
@@ -155,6 +163,7 @@ impl Draft {
             values.drain(2 * index..2 * index + 2);
         }
         let result = self.path(&values)?;
+        self.check_repeat_support(&result)?;
         self.geometry = values;
         Ok(result)
     }
@@ -235,7 +244,11 @@ impl Draft {
                 self.pages[20][2..].copy_from_slice(&controls);
             } else {
                 let controls = v[2..].try_into().unwrap();
-                self.cells.insert(key, controls);
+                if controls == [0., 0., 1., 0., 0.] {
+                    self.cells.remove(&key);
+                } else {
+                    self.cells.insert(key, controls);
+                }
             }
         }
         Ok(())

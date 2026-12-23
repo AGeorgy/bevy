@@ -67,6 +67,8 @@ pub struct Experiment {
     pub(crate) fixed: Option<&'static str>,
     pub(crate) crop: bool,
     pub(crate) patterns: bool,
+    compact: bool,
+    repeated: bool,
     pub(crate) pan: Option<pan_zoom::Policy>,
     requested: Mode,
     actual: Mode,
@@ -102,6 +104,8 @@ pub struct TileStats {
     pub pan_zoom: Option<[usize; 6]>,
     /// Grids, dots, indicators, dashes, endpoint variations and exhaustive fallback arrays.
     pub patterns: Option<[usize; 6]>,
+    /// Descriptors, sparse replacements, descriptor bytes, explicit transforms.
+    pub compact: Option<[usize; 4]>,
     /// Retained UI layer work, if available.
     pub reuse: Option<persistent::Stats>,
     /// Empty tile count and corresponding viewport pixels for early return.
@@ -137,7 +141,7 @@ impl Experiment {
             "untuned" => Mode::Untuned,
             "o02-grid" => Mode::Grid,
             "o02-tree" => Mode::Tree,
-            "o06-tiled" | "o13-patterns" => Mode::Direct,
+            "o06-tiled" | "o13-patterns" | "o13-compact" => Mode::Direct,
             "o11-extended" => Mode::Detail(lod::Policy::Extended),
             "o11-simple"=>Mode::Detail(lod::Policy::SimpleOnly),
             "o11-silhouette"=>Mode::Detail(lod::Policy::SilhouetteOnly),
@@ -157,13 +161,14 @@ impl Experiment {
                 Mode::Tiles(grid::Side::new(pixels).ok_or("Unsupported tile width")?)
             }
             _ => {
-                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial, o05-parallel, o06-tiled, o07-empty, o08-dirty, o09-layer, o09-tiles o10-membership, o12-{shift,resample,world}, o13-patterns or o11-{simple,silhouette,aggregate,negligible,auto,extended}")
+                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial, o05-parallel, o06-tiled, o07-empty, o08-dirty, o09-layer, o09-tiles o10-membership, o12-{shift,resample,world}, o13-patterns, o13-compact or o11-{simple,silhouette,aggregate,negligible,auto,extended}")
             }
         };
         Ok(Self {
             requested,
             fixed,
             patterns: name == "o13-patterns",
+            compact: name == "o13-compact",
             pan,
             ..Self::default()
         })
@@ -183,6 +188,9 @@ impl Experiment {
     }
     /// Name supplied by the experiment runner.
     pub fn requested(&self) -> &'static str {
+        if self.compact {
+            return "o13-compact";
+        }
         if self.patterns {
             return "o13-patterns";
         }
@@ -197,7 +205,11 @@ impl Experiment {
     pub fn actual(&self) -> &'static str {
         if self.actual == Mode::Direct {
             if self.tiles().is_some_and(|t| {
-                t.pan_zoom.is_some() || t.patterns.is_some_and(|c| c[..5].iter().any(|&v| v > 0))
+                t.pan_zoom.is_some()
+                    || self.compact && t.compact.is_some_and(|c| c[0] > 0)
+                    || self.patterns
+                        && t.compact.is_some_and(|c| c[3] > 0)
+                        && t.patterns.is_some_and(|c| c[..5].iter().any(|&v| v > 0))
             }) {
                 self.requested()
             } else {
@@ -209,7 +221,10 @@ impl Experiment {
     }
     /// Missing support never counts as engagement.
     pub fn fallback(&self) -> Option<&'static str> {
-        if self.patterns && self.actual == Mode::Direct && self.actual() != self.requested() {
+        if (self.patterns || self.compact)
+            && self.actual == Mode::Direct
+            && self.actual() != self.requested()
+        {
             return Some("No compatible procedural arrays");
         }
         if self.pan.is_some() && self.actual == Mode::Direct && self.requested() != self.actual() {
@@ -264,12 +279,12 @@ impl Experiment {
                 | Mode::Membership
                 | Mode::Detail(_)
                 | Mode::Persistent { .. }
-        ) && (self.bounded > 0 || self.patterns))
+        ) && (self.bounded > 0 || self.patterns || self.compact || self.repeated))
             .then_some(&self.limits)
     }
     /// Distinguish active guards from viewport-wide fallback.
     pub fn engaged(&self) -> bool {
-        if self.patterns {
+        if self.patterns || self.compact {
             return self.fallback().is_none();
         }
         if self.pan.is_some() {
@@ -349,6 +364,7 @@ impl Experiment {
         self.tile_data = None;
         self.kinds = [false; 5];
         self.crop = false;
+        self.repeated = false;
         self.reductions = [0; 5];
     }
     pub(crate) fn reduce_blur(&self) -> bool {
@@ -419,9 +435,12 @@ impl Experiment {
             Mode::Dirty | Mode::Membership | Mode::Detail(_) | Mode::Persistent { .. }
         )
     }
-    pub(crate) fn record_patterns(&mut self, counts: [usize; 6]) {
+    pub(crate) fn record_patterns(&mut self, counts: [usize; 6], compact: [usize; 4]) {
         if let Some(t) = self.tile_data.as_mut() {
-            t.patterns = Some(counts);
+            if self.patterns || self.compact {
+                t.patterns = Some(counts);
+            }
+            t.compact = Some(compact);
         }
     }
     pub(crate) fn record_motion(&mut self, counts: [usize; 6], mapped: bool) {
@@ -566,6 +585,7 @@ impl Experiment {
             reuse: None,
             pan_zoom: None,
             patterns: None,
+            compact: None,
             changes,
             membership_edits,
             change_kinds: self.selective().then_some(self.kinds),
@@ -599,6 +619,8 @@ impl Experiment {
             | Mode::Detail(_)
             | Mode::Persistent { .. } => {
                 self.actual = self.requested;
+                self.repeated =
+                    self.actual == Mode::Direct && leaves.iter().any(|l| l.copies.is_some());
                 if let Mode::Detail(policy) = self.actual {
                     self.select_detail(policy, leaves);
                 }
@@ -1334,6 +1356,48 @@ mod tests {
             experiment.filter(&mut fresh, Vec2::splat(128.));
             assert_eq!(fresh.len(), 1);
             assert!(!experiment.engaged());
+        }
+    }
+
+    #[test]
+    fn unsupported_unlimited_operand_only_removes_its_own_result() {
+        let mut bad = offscreen(2);
+        bad.geometry = Item::Shape(Shape::parabola(1.).unwrap());
+        bad.copies = Some(bevy_sdf_ui::SdfCopies(
+            bevy_sdf::modifiers::Repetition::row(5., false, false).unwrap(),
+        ));
+        let mut items = vec![offscreen(0), offscreen(1), bad];
+        crate::extract::check_patterns(&mut items, 1);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].stack, 0);
+        let mut repaired = offscreen(2);
+        repaired.copies = Some(bevy_sdf_ui::SdfCopies(
+            bevy_sdf::modifiers::Repetition::row(5., false, false).unwrap(),
+        ));
+        items.push(repaired);
+        crate::extract::check_patterns(&mut items, 1);
+        assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn selectors_do_not_claim_reductions_for_a_mismatched_representation() {
+        for (selector, receipt) in [
+            ("o13-patterns", [1, 0, 64, 0]),
+            ("o13-compact", [0, 0, 0, 16]),
+        ] {
+            let mut experiment = Experiment::select(selector).unwrap();
+            let mut leaves = vec![offscreen(0)];
+            let mut styles = vec![bevy_math::Vec4::ZERO];
+            experiment.filter(&mut leaves, Vec2::splat(32.));
+            assert!(experiment.pack_tiles(
+                &mut styles,
+                Vec2::ZERO,
+                100,
+                [(0, Some(0))].into_iter()
+            ));
+            experiment.record_patterns([0, 1, 0, 0, 0, 0], receipt);
+            assert!(!experiment.engaged());
+            assert!(experiment.fallback().is_some());
         }
     }
 }

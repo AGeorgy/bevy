@@ -165,3 +165,21 @@ fn recolor_is_a_short_showcase_comparison() {
     assert!(Request::parse(&args, false).is_err());
     assert!(Case::parse("recolor", true).is_err());
 }
+
+#[test]
+fn repetition_dimensions_and_zoom_are_independent() {
+    for count in [10, 100, 1000, 10000] {
+        for (label, fixed) in [
+            ("half", Some(0.5)),
+            ("one", Some(1.)),
+            ("two", Some(2.)),
+            ("animated", None),
+        ] {
+            let grid = RepeatGrid::parse(&format!("repeat-{count}-{label}")).unwrap();
+            assert_eq!(grid.columns * grid.rows, count);
+            assert_eq!(grid.fixed, fixed);
+        }
+    }
+    assert!(RepeatGrid::parse("repeat-9-half").is_none());
+    assert!(RepeatGrid::parse("repeat-100-full").is_none());
+}

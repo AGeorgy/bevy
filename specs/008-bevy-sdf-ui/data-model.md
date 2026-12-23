@@ -51,3 +51,7 @@ Canonical conceptual names for task references. Each row inherits the validity a
 - **Example state** — `ExampleState.catalogueId`, `ExampleState.index`, `ExampleState.selection`, `ExampleState.edits`, `ExampleState.pan`, `ExampleState.zoom`, `ExampleState.tool`. See [domain constraints](contracts/benchmarks.md) and the lifecycle above.
 
 - **Measurement** — `Measurement.version`, `Measurement.case`, `Measurement.device`, `Measurement.dimensions`, `Measurement.build`, `Measurement.revision`, `Measurement.variant`, `Measurement.repeat`, `Measurement.phases`, `Measurement.counts`, `Measurement.timing`, `Measurement.outcome`. See [domain constraints](contracts/benchmarks.md) and the lifecycle above.
+
+## Domain repetition
+
+An SDF shape owns one repetition description. Explicit irregular placements and procedural domains are separate representations. A grid carries an origin, pitch, index domains and orientation rules. A radial pattern carries its pivot, angular start, count and reflection rule. A sparse replacement has a unique cell key and an absolute placement in pattern space. A second edit at that key replaces the first. Restore removes the replacement and exposes the regular cell. Revalidate the domain, invalidate affected bounds and refresh shader data after changes. A placement count can be finite or unbounded. It does not imply ownership of a transform slice.

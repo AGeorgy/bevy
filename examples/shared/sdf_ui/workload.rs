@@ -68,6 +68,8 @@ fn capture(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let receipt = SdfSubmission::default();
     enum Scene {
+        Array(args::RepeatGrid),
+        Check(String),
         Patterns,
         Layers,
         Matched(matched::Stimulus),
@@ -75,7 +77,24 @@ fn capture(
     }
     let mask = matches!(case, Case::Matched(_)) && std::env::var_os("SDF_COVERAGE").is_some();
     let expected;
-    let input = if matches!(case,Case::Script(id) if id=="patterns") {
+    let compact = variant.requested() == "o13-compact";
+    let input = if let Case::Script(id) = case
+        && id.starts_with("repeat-")
+    {
+        if size != [1920, 1080] {
+            return Err("Repetition fixtures require Full HD".into());
+        }
+        if let Some(array) = args::RepeatGrid::parse(id) {
+            if frame > 8 {
+                return Err("Use repetition phase 0..8".into());
+            }
+            expected = 1;
+            Scene::Array(array)
+        } else {
+            expected = if id == "repeat-extra" { 5 } else { 1 };
+            Scene::Check(id.clone())
+        }
+    } else if matches!(case,Case::Script(id) if id=="patterns") {
         if size != [1920, 1080] {
             return Err("Pattern replay requires Full HD".into());
         }
@@ -115,6 +134,10 @@ fn capture(
             let camera = world.spawn((SdfUiCamera, target, Msaa::Off)).id();
             let root = root(world, camera);
             match input {
+                Scene::Array(grid) => {
+                    grid.spawn(world, root, f64::from(frame) * 0.375, compact)?;
+                }
+                Scene::Check(id) => patterns::check(world, root, &id, compact)?,
                 Scene::Patterns => patterns::spawn(world, root, f64::from(frame) / 60.)?,
                 Scene::Layers => draw::tile_layers(world, root, frame)?,
                 Scene::Matched(data) => draw::matched_scene(world, root, &data)?,
@@ -414,6 +437,21 @@ fn update(world: &mut World, mut drain: Local<u8>) {
 mod tests {
     use super::*;
     #[test]
+    fn repetition_counts_and_zoom_are_drawing_probe_only() {
+        for count in [10, 100, 1000, 10000] {
+            for scale in ["half", "one", "two", "animated"] {
+                let id = format!("repeat-{count}-{scale}");
+                let args =
+                    ["--capture-v1", &id, "--size", "1920x1080", "--frame", "0"].map(String::from);
+                assert!(Request::parse(&args, false).is_err());
+                assert!(
+                    matches!(Request::parse(&args,true),Ok(Request::Capture {case:Case::Script(s),..}) if s==id)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn pattern_capture_and_screen_share_a_script() {
         let path = std::env::temp_dir().join(format!("patterns-{}.json", std::process::id()));
         for args in [
@@ -517,7 +555,11 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
     use fixtures::Group;
     let size = input.size;
     let case = &input.case;
-    let expected = if input.id == "patterns" {
+    let array = args::RepeatGrid::parse(&input.id);
+    let compact = variant.requested() == "o13-compact";
+    let expected = if array.is_some() {
+        1
+    } else if input.id == "patterns" {
         patterns::COUNT
     } else if let Case::Matched(n) = case {
         matched::stimulus(*n, size, 0)?.items.len()
@@ -548,7 +590,9 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
                 return pan_zoom::spawn(world, camera);
             }
             let root = root(world, camera);
-            if input.id == "patterns" {
+            if let Some(grid) = array {
+                Ok(vec![root, grid.spawn(world, root, 0., compact)?])
+            } else if input.id == "patterns" {
                 patterns::spawn(world, root, 0.)?;
                 Ok(vec![root])
             } else if let Case::Matched(n) = case {
@@ -559,6 +603,15 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
             }
         },
         |world, entities, t| {
+            if let Some(grid) = array {
+                if grid.fixed.is_none() {
+                    world
+                        .get_mut::<UiTransform>(entities[0])
+                        .ok_or("Missing repeat root")?
+                        .scale = Vec2::splat(grid.scale(t));
+                }
+                return Ok(());
+            }
             if input.id == "patterns" {
                 *world
                     .get_mut::<UiTransform>(entities[0])
@@ -647,7 +700,7 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
             }
             Ok(())
         },
-        |app, _| {
+        |app, entities| {
             let mode = app.sub_app(RenderApp).world().get_resource::<Experiment>();
             trial::Observation {
                 count: receipt.accounted(mode),
@@ -662,6 +715,9 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
                         reductions: t.reductions,
                         pan_zoom: t.pan_zoom,
                         patterns: t.patterns,
+                        compact: t.compact,
+                        array: array.and_then(|grid| grid.measured(app.world(), entities[1])),
+                        selector: mode.map(Experiment::actual),
                         changes: t.changes,
                         edits: t.membership_edits,
                         kinds: t.change_kinds,

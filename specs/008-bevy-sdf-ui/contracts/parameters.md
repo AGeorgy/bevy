@@ -110,3 +110,7 @@ Colors below are straight linear RGBA tuples, RGB in [0,1] and alpha F, interpre
 ## References and limits of authority
 
 Geometric families follow [Quilez’s 2D functions](https://iquilezles.org/articles/distfunctions2d/), [gradients](https://iquilezles.org/articles/distgradfunctions2d/), [repetition](https://iquilezles.org/articles/sdfrepetition/) and [corners](https://iquilezles.org/articles/roundedboxes/). U10–U18 and the [research assessment](../../../.specify/assessments/bevy-sdf-ui/research.md) supply the remaining behavior. Numeric presets, coordinate conventions and validation choices are local planning decisions. Do not infer universal source-author defaults or device capacities from them.
+
+### Compact placement edits
+
+For regular layouts, an override has a unique integer key. Moving or scaling it replaces the authored cell, including its previous footprint. The shared shape still supplies its geometry. A restored cell resumes the underlying transform and mirror parity. Check both orientations of the U5 case, then shrink the oversized endpoint and verify the ordinary cell is absent until restored. For a finite row the first and last cells remain selectable beyond the ends. For an infinite domain, compare at negative coordinates and far from the origin. See [compact repetition](optimization.md#compact-domain-repetition).

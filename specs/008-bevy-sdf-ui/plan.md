@@ -99,3 +99,7 @@ Keep the flat selectors as controls. Apply display normalization only to the sel
 ## Fixed-zoom compound experiment
 
 T114a–c isolate geometry cost from effect cost in a matched four-way design. Use a single shared input generator and uncached output. Bound intermediate storage before allocation. Prioritize a complete 100-result set at reduced size. Retain the full-size comparison, scale simulations and larger workloads as explicit follow-ups when they cannot fit. Reuse O11 contour proofs. O15–16 own general expression and subtree changes. O27–29 own mask reuse, sampled field storage and resolution comparisons. Neither the old mixed zoom screen nor a single reduced-size run closes those tasks.
+
+## O13 compact repetition
+
+The original O13 hybrid recognized regularity after uploading explicit placements. Reopen O13 under FR-019 and FR-020. Keep domain math and checked constructors in bevy_sdf, the existing SdfCopies component in bevy_sdf_ui, and extraction, packing, conservative influence and field evaluation in bevy_sdf_ui_render. Share the distance and gradient selection rules. Derive cells only when evaluating a query. Preserve irregular inputs and the mixed 40-placement baseline. Keep the three-way fixture separate from the public authoring API. Follow the [representation](contracts/optimization.md#compact-domain-repetition) and [measurement](contracts/benchmarks.md#repetition-by-count-and-zoom) contracts. Verify against the starting revision with independent review before handoff.

@@ -157,7 +157,7 @@ impl Draft {
         let origin = [v[3], v[4]];
         let count = choice(v[5], 256)? as u32;
         let alternate = choice(v[7], 1)? == 1;
-        let kind = choice(v[0], 9)?;
+        let kind = choice(v[0], 12)?;
         let mut copies = None;
         let range = &self.pages[19];
         let index = |x: f32| choice(x + 16., 32).map(|i| i as i32 - 16);
@@ -197,6 +197,20 @@ impl Draft {
                     count, v[6], origin, alternate,
                 )?))
             }
+            10..=12 => {
+                let shape = if matches!(self.model, 33 | 48) {
+                    self.path(&self.geometry)?
+                } else {
+                    catalogue::row(self.model)?.build(&self.geometry)?
+                };
+                self.check_repeat_support(&shape)?;
+                let domain = if kind == 12 {
+                    Repetition::row(pitch[0], alternate, flip)?
+                } else {
+                    Repetition::infinite_grid(pitch, [kind == 11; 2])?
+                };
+                copies = Some(SdfCopies(domain.with_origin(origin)?));
+            }
             _ => {
                 let x = choice(v[8], 16)? as i32;
                 let y = choice(v[9], 16)? as i32;
@@ -205,35 +219,28 @@ impl Draft {
                 } else {
                     ([-x, x], [-y, y])
                 };
-                let mut placements = Repetition::grid(pitch, xs, ys, kind == 9, [alternate, flip])?
-                    .copies()
-                    .to_vec();
-                for copy in &mut placements {
-                    let t = copy.parameters().0.inverse();
-                    let key = (
-                        (t.translation.x / pitch[0]).round() as i32,
-                        (t.translation.y / pitch[1]).round() as i32,
-                    );
-                    let [dx, dy, scale, angle, mirror] = self
-                        .cells
-                        .get(&key)
-                        .copied()
-                        .unwrap_or([0., 0., 1., 0., 0.]);
-                    let base = t.matrix2.y_axis;
-                    let rotation = if base.y < 0. {
-                        core::f32::consts::PI
-                    } else {
-                        0.
-                    };
-                    let reflected = (t.matrix2.determinant() < 0.) ^ (mirror == 1.);
-                    *copy = CopyTransform::new(
-                        (t.translation + Vec2::from(origin) + Vec2::new(dx, dy)).into(),
-                        rotation + angle,
-                        scale,
-                        reflected,
-                    )?;
-                }
-                copies = Some(SdfCopies(Repetition::new(placements)));
+                copies = Some(SdfCopies(
+                    Repetition::grid(pitch, xs, ys, kind == 9, [alternate, flip])?
+                        .with_origin(origin)?,
+                ));
+            }
+        }
+        // Only edited keys need transforms. Keep cells from other domains in the
+        // draft, so a change of layout or range can be undone without losing edits.
+        if let Some(SdfCopies(domain)) = &mut copies {
+            for (&(x, y), &[dx, dy, scale, angle, mirror]) in &self.cells {
+                let Some(base) = domain.at([x, y]) else {
+                    continue;
+                };
+                let transform = base.parameters().0.inverse();
+                let axis = transform.matrix2.y_axis;
+                let rotation = bevy::math::ops::atan2(-axis.x, axis.y);
+                let reflected = (transform.matrix2.determinant() < 0.) ^ (mirror == 1.);
+                let offset = transform.translation + Vec2::new(dx, dy);
+                domain.replace(
+                    [x, y],
+                    CopyTransform::new(offset.into(), rotation + angle, scale, reflected)?,
+                )?;
             }
         }
         Ok((SdfModifiers(ops), copies))

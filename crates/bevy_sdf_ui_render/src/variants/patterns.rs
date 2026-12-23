@@ -74,3 +74,123 @@ pub(crate) fn recognize(shape: &Shape, copies: &[CopyTransform]) -> Option<(Vec4
     };
     Some((pitch.extend(cols as f32).extend(tag), kind))
 }
+
+// Four vectors per domain, plus three per replacement. Explicit transforms
+// are separately encoded by the legacy path and never synthesized here.
+pub(crate) fn encode(
+    words: &mut Vec<Vec4>,
+    shape: &Shape,
+    copies: &bevy_sdf::modifiers::Repetition,
+) -> Option<usize> {
+    let (header, category) = descriptor(shape, copies)?;
+    words.extend(header);
+    let edits = copies.replacements();
+    for &([i, j], placement) in edits {
+        let (t, s) = placement.parameters();
+        words.extend([
+            Vec4::new(i as f32, j as f32, 0., 0.),
+            t.matrix2.row(0).extend(t.translation.x).extend(s),
+            t.matrix2.row(1).extend(t.translation.y).extend(0.),
+        ]);
+    }
+    Some(category)
+}
+
+pub(crate) fn descriptor(
+    shape: &Shape,
+    copies: &bevy_sdf::modifiers::Repetition,
+) -> Option<([Vec4; 4], usize)> {
+    use bevy_sdf::modifiers::{Layout, Repetition};
+    let (layout, origin) = copies.layout()?;
+    let edits = copies.replacements();
+    let mut support = Vec2::ZERO;
+    let (pitch, limits, kind, bits, fast, category) = match layout {
+        Layout::Grid {
+            pitch,
+            x,
+            y,
+            perimeter,
+            mirror,
+            positive,
+        } => {
+            let mode = match (x, y) {
+                (Some(_), _) if perimeter => 1.,
+                (Some(_), _) => 0.,
+                (None, None) => 4.,
+                _ if positive => 3.,
+                _ => 2.,
+            };
+            let (cols, rows) = (x.unwrap_or([0, 0]), y.unwrap_or([0, 0]));
+            let limits = Vec4::new(
+                cols[0] as f32,
+                rows[0] as f32,
+                cols[1] as f32,
+                rows[1] as f32,
+            );
+            let bits = u32::from(mirror[0]) + 2 * u32::from(mirror[1]);
+            let (monotone, category) = match shape {
+                Shape::Circle(_) => (true, 1),
+                Shape::Rectangle(w, h) => (
+                    true,
+                    if (cols[0] != cols[1] && h.get() >= pitch.x)
+                        || (rows[0] != rows[1] && w.get() >= pitch.y)
+                    {
+                        0
+                    } else {
+                        2
+                    },
+                ),
+                Shape::Path(p) if matches!(p.kind(), PathKind::Line) && p.radius() > 0. => {
+                    let [a, b] = p.endpoints();
+                    (a == -b && a.y == 0., 3)
+                }
+                _ => (false, 5),
+            };
+            let fast = monotone && !perimeter && edits.is_empty();
+            if x.is_none() {
+                support = Repetition::support(shape)?;
+                if !(support / pitch).is_finite()
+                    || (support / pitch).max_element() + 2. * (edits.len() + 2) as f32 > 8388608.
+                {
+                    return None;
+                }
+            }
+            (
+                pitch,
+                limits,
+                mode,
+                bits,
+                fast,
+                if perimeter { 5 } else { category },
+            )
+        }
+        Layout::Polar {
+            count,
+            start,
+            pivot,
+            alternate,
+        } => {
+            support = pivot;
+            (
+                Vec2::new(start, count as f32),
+                Vec4::new(0., 0., (count - 1) as f32, 0.),
+                5.,
+                u32::from(alternate),
+                false,
+                5,
+            )
+        }
+    };
+    let header = [
+        Vec4::new(pitch.x, pitch.y, origin.x, origin.y),
+        limits,
+        Vec4::new(
+            kind,
+            bits as f32,
+            edits.len() as f32,
+            if fast { 1. } else { 0. },
+        ),
+        support.extend(0.).extend(0.),
+    ];
+    Some((header, if edits.is_empty() { category } else { 4 }))
+}

@@ -334,3 +334,21 @@ python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/screen" \
 ```
 
 Expect nine top-level entries. The six pattern counters count grid fields, dot fields, indicators, dash rows, exceptional endpoints and fallback fields in that order. The expected vector is `[2, 1, 1, 1, 3, 0]`. The independent circle has no copies and contributes to none of these counters.
+
+### Compact repetition and three-way zoom comparison
+
+Use `Repetition::grid([6., 6.], [0, 124], [0, 79], false, [false; 2])?` for a 125 × 80 lattice. Attach it as `SdfCopies` alongside one `SdfShape`. The finite count is `Some(10_000)` and `copies()` is `None`. Use `replace` for one authored exception and `restore` to remove it. See [migration and inspection](contracts/interface.md#repetition-authoring).
+
+Build the macOS debug drawing example using the O13 instructions above. From the repository root with a fresh absolute evidence directory outside target, run the untimed comparison first.
+
+```sh
+python3 -B specs/008-bevy-sdf-ui/verification/compare_repeat.py "$EVIDENCE/images"
+```
+
+The same executable must pass the image checks before timing. Use the existing shared budget for all three representations, all selected cells and the separate profiles.
+
+```sh
+python3 -B specs/008-bevy-sdf-ui/verification/repeat_screen.py "$EVIDENCE/screen" --images "$EVIDENCE/images"
+```
+
+Both commands accept `--cases` with identifiers such as `repeat-10-animated` or `repeat-100-one`. Fixed suffixes are `half`, `one` and `two`. Large explicit controls require `--large-controls` on both commands and remain deferred. The default 1,000 and 10,000 cases use an independent pixel check at 1× and time only the compact representation. Charge earlier timing attempts with `--spent`. Check `status.json` for missing, cancelled, deferred and inconclusive results. Never infer a crossover from a single development run.

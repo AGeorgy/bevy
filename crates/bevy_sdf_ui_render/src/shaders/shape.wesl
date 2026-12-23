@@ -4,7 +4,7 @@ import package::shaders::variants::empty::empty_tile;
 import package::shaders::variants::lod::{silhouette,over_sample};
 import package::shaders::variants::tiled::{draw_range,quad_step};
 import package::shaders::variants::lists::{list_word,list_range,list_seek};
-import package::shaders::variants::patterns::folded_point;
+import package::shaders::variants::patterns::{folded_point,search,regular,replacement,advance_cell,Placement};
 import package::shaders::variants::grid::{tile_row,tile_contains};
 import package::shaders::paint::{coverage, coats};
 
@@ -286,6 +286,8 @@ fn field(leaf:Record,p:vec2<f32>,start:u32)->f32{
     var d=1e30;
     if leaf.inspect.w==0u {
         d=primitive_distance(leaf,q,start);
+    }else if leaf.inspect.w==0xffffffffu{
+        d=compact_field(leaf,q,start,false).x;
     }else{
         var begin=0u;
         var end=leaf.inspect.w;
@@ -338,6 +340,39 @@ fn local_gradient(leaf:Record,p:vec2<f32>,d:f32,start:u32)->vec2<f32>{
     }
 }
 
+// Iterate the same domain for distance, derivative and inspection.
+// The common monotone distance path visits one regular cell. Unproven
+// finite shapes visit every placement in row order without a table.
+fn compact_field(leaf:Record,p:vec2<f32>,start:u32,gradient:bool)->vec3<f32>{
+    let base=leaf.inspect.z;
+    let flags=styles[base+2u];
+    let area=search(base,p,gradient);
+    var index=area.lo;
+    var k=0u;
+    var best=vec3(1e30,0.0,0.0);
+    loop {
+        var placement:Placement;
+        if index.y>area.hi.y{
+            if k>=u32(flags.z){break;}
+            placement=replacement(base,p,k);
+            k+=1u;
+        }else{
+            placement=regular(base,p,area,index);
+            index=advance_cell(index,area,u32(flags.x));
+        }
+        if placement.scale==0.0 {continue;}
+        let local=primitive_distance(leaf,placement.point,start);
+        let d=placement.scale*local;
+        if d<=best.x{
+            var n=vec2(0.0);
+            if gradient {n=placement.scale*(placement.pull*local_gradient(leaf,placement.point,local,start));}
+            if d<best.x {best=vec3(d,n);}
+            else if any(n!=best.yz){best=vec3(d,0.0,0.0);}
+        }
+    }
+    return best;
+}
+
 fn analytic(leaf:Record,p:vec2<f32>,start:u32)->vec2<f32>{
     if leaf.edits.w!=0u && any(styles[leaf.edits.w+1u].xyz!=vec3(0.0)){return vec2(0.0);}
     let q=domain(p,leaf.edits.xy);
@@ -346,6 +381,10 @@ fn analytic(leaf:Record,p:vec2<f32>,start:u32)->vec2<f32>{
     if leaf.inspect.w==0u {
         d=primitive_distance(leaf,q,start);
         n=local_gradient(leaf,q,d,start);
+    }else if leaf.inspect.w==0xffffffffu{
+        let result=compact_field(leaf,q,start,true);
+        d=result.x;
+        n=result.yz;
     }else{
         for(var i=0u;i<leaf.inspect.w;i++){
             let base=leaf.inspect.z+i*2u;

@@ -196,10 +196,10 @@ pub(crate) fn diagnostics(
     use bevy_sdf::Trace;
     use bevy_sdf_ui::{Influence, SdfInspection};
     let mut result = UVec4::ZERO;
-    if let Some(copies) = &leaf.copies {
+    if let Some(copies) = leaf.copies.as_ref().and_then(|c| c.0.copies()) {
         result.z = data.len() as u32;
-        result.w = copies.0.copies().len() as u32;
-        for placement in copies.0.copies() {
+        result.w = copies.len() as u32;
+        for placement in copies {
             let (t, s) = placement.parameters();
             data.extend([
                 t.matrix2.row(0).extend(t.translation.x).extend(s),
@@ -254,12 +254,7 @@ pub(crate) fn diagnostics(
                 .as_ref()
                 .map_or(&[][..], |edits| edits.0.as_slice());
             let mut r = if let Some(repetition) = &leaf.copies {
-                let mut all = None;
-                for copy in repetition.0.copies() {
-                    let b = s.modified_bounds(t * copy.parameters().0.inverse(), changes)?;
-                    all = Some(all.map_or(b, |previous: bevy_math::Rect| previous.union(b)));
-                }
-                all?
+                repetition.0.bounds(s, t, changes)?
             } else {
                 s.modified_bounds(t, changes)?
             };

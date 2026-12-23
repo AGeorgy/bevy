@@ -401,6 +401,7 @@ pub(crate) fn prepare(
         let mut implicit = false;
         let patterns = experiment.as_ref().is_some_and(|e| e.patterns);
         let mut counts = [0usize; 6];
+        let mut compact = [0usize; 4];
         for (i, (leaf, contour)) in leaves.iter().zip(contours).enumerate() {
             match &leaf.geometry {
                 Item::Shape(s) if leaf.operand => {
@@ -468,10 +469,25 @@ pub(crate) fn prepare(
             }
             record.edits.w = crate::appearance::mask(&mut styles, leaf);
             record.inspect = crate::appearance::diagnostics(&mut styles, leaf, contour.as_deref());
-            if let Some(copies) = &leaf.copies
-                && copies.0.copies().is_empty()
-            {
-                record.edits.z = 1;
+            if let Some(copies) = &leaf.copies {
+                if let Some(explicit) = copies.0.copies() {
+                    compact[3] += explicit.len();
+                    if explicit.is_empty() {
+                        record.edits.z = 1;
+                    }
+                } else if let Item::Shape(s) = &leaf.geometry {
+                    let start = styles.len();
+                    let group = crate::variants::patterns::encode(&mut styles, s, &copies.0)
+                        .expect("compact pattern validated during extraction");
+                    if !patterns {
+                        counts[group] += 1;
+                    }
+                    compact[0] += 1;
+                    compact[1] += copies.0.replacements().len();
+                    compact[2] += (styles.len() - start) * 16;
+                    record.inspect.z = start as u32;
+                    record.inspect.w = u32::MAX;
+                }
             }
             if leaf.effects.is_some_and(|fx| {
                 fx.blur.get() > 0.
@@ -569,7 +585,7 @@ pub(crate) fn prepare(
                     }
                 },
             };
-            if patterns && let Some(copies) = &leaf.copies {
+            if patterns && let Some(copies) = leaf.copies.as_ref().and_then(|c| c.0.copies()) {
                 // Use unused parameters on circles, boxes and capsules only.
                 // Keep the explicit transforms for analytic derivatives and
                 // for the original path if the tile index exceeds capacity.
@@ -588,7 +604,7 @@ pub(crate) fn prepare(
                                     | bevy_sdf_ui::SdfInspection::Distance
                             ) =>
                     {
-                        crate::variants::patterns::recognize(s, copies.0.copies())
+                        crate::variants::patterns::recognize(s, copies)
                     }
                     _ => None,
                 };
@@ -828,8 +844,8 @@ pub(crate) fn prepare(
                 max_vectors as usize,
                 instructions(&records),
             ) {
-                if patterns {
-                    exp.record_patterns(counts);
+                if patterns || compact[0] + compact[3] > 0 {
+                    exp.record_patterns(counts, compact);
                 }
                 evaluation = if exp.direct() {
                     Evaluation::Candidates {

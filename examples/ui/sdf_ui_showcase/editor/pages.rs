@@ -62,6 +62,7 @@ pub(super) const PAGES: &[&[(f32, f32)]] = &[
         (0., 0.001),
         (0., 0.05),
     ],
+    // Repetition 10/11/12 add compact grid, mirrored grid and row.
     // repetition, pitch, offset, count, angle, alternating, grid radii
     &[
         (0., 1.),
@@ -256,7 +257,7 @@ impl Draft {
             (7, 2) => [(2. * v[3]).max(0.1), v[2].max(48.)],
             (7, 3) => [0., 0.5 * v[2]],
             (8, 3 | 4) => [-0.05, 0.05],
-            (9, 0) => [0., 9.],
+            (9, 0) => [0., 12.],
             (9, 5) | (18, 1) => [1., 16.],
             (9, 8 | 9) => [0., 3.],
             (10, 0 | 1) | (12, 1 | 3) => [0., 4.],

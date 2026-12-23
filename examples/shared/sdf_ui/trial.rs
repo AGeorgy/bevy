@@ -127,6 +127,9 @@ pub struct TileObservation {
     pub reductions: Option<[usize; 5]>,
     pub pan_zoom: Option<[usize; 6]>,
     pub patterns: Option<[usize; 6]>,
+    pub compact: Option<[usize; 4]>,
+    pub selector: Option<&'static str>,
+    pub array: Option<(usize, usize, f32)>,
     pub upload_bytes: u64,
     pub changes: Option<(usize, usize)>,
     pub edits: Option<usize>,
@@ -235,7 +238,8 @@ pub fn run<T>(
         "scene":format!("{:?}",input.case),"phases":{"warmup_s":clock.warmup(),"sample_s":clock.interval(),"stall_s":clock.timeout(),"period_s":10},
         "samples":[], "stable":false,"outcome":"pending","diagnostic":diagnostic
     });
-    if matches!(input.id.as_str(), "lod-10000" | "pan-zoom" | "patterns") {
+    let repetition = args::RepeatGrid::parse(&input.id);
+    if repetition.is_some() || matches!(input.id.as_str(), "lod-10000" | "pan-zoom" | "patterns") {
         record["phases"]["period_s"] = json!(3);
     }
     if input.id == "lod-10000" {
@@ -407,7 +411,7 @@ pub fn run<T>(
             || matches!(variant, "o09-layer" | "o09-tiles" | "o10-membership");
         let compact = variant.starts_with("fx-")
             || variant.starts_with("o12-")
-            || variant == "o13-patterns"
+            || matches!(variant, "o13-patterns" | "o13-compact")
             || persistent
             || variant.starts_with("o05-")
             || matches!(variant, "o06-tiled" | "o07-empty" | "o08-dirty");
@@ -467,7 +471,42 @@ pub fn run<T>(
                     });
                 }
             }
-            if variant == "o13-patterns" {
+            if let Some(grid) = repetition {
+                // A single repeated field occupies every tile. Zero skipped tiles
+                // still exercises the explicit placement loop and both alternatives.
+                let count = (grid.columns * grid.rows) as usize;
+                active = name == variant
+                    && fallback.is_none()
+                    && frame_count > 0
+                    && tile_samples.len() == frame_count
+                    && tile_samples.iter().all(|t| {
+                        let representation = match (variant, t.compact) {
+                            ("o13-compact", Some([1, 0, bytes, 0])) => bytes > 0,
+                            ("o06-tiled" | "o13-patterns", Some([0, 0, 0, n])) => n == count,
+                            _ => false,
+                        };
+                        let dots = usize::from(variant != "o06-tiled");
+                        t.selector == Some(variant)
+                            && representation
+                            && t.patterns.unwrap_or_default() == [0, dots, 0, 0, 0, 0]
+                            && t.entries == 1
+                            && t.memberships == t.cells
+                            && t.array.is_some_and(|(authored, visible, _)| {
+                                authored == count && visible == count
+                            })
+                    });
+                record["array"] = json!({
+                    "authored":count,
+                    "fixed_scale":grid.fixed,
+                    "placements":tile_samples.iter().map(|t|t.array).collect::<Vec<_>>(),
+                    "storage":tile_samples.iter().map(|t|t.compact).collect::<Vec<_>>(),
+                    "selectors":tile_samples.iter().map(|t|t.selector).collect::<Vec<_>>(),
+                });
+                record["patterns"] = json!(tile_samples
+                    .iter()
+                    .map(|t| t.patterns.unwrap_or_default())
+                    .collect::<Vec<_>>());
+            } else if variant == "o13-patterns" {
                 let counts: Vec<_> = tile_samples.iter().filter_map(|t| t.patterns).collect();
                 active =
                     name == variant && fallback.is_none() && patterns_active(&counts, frame_count);

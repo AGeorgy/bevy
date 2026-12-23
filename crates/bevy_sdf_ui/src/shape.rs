@@ -11,7 +11,7 @@ pub struct SdfShape(pub Shape);
 #[derive(Component, Default, Debug, Clone, PartialEq)]
 pub struct SdfModifiers(pub Vec<bevy_sdf::modifiers::Modifier>);
 
-/// Resolve the full set of finite placements into one field before applying paint.
+/// Resolve a compact domain or explicitly placed copies into one field before applying paint.
 #[derive(Component, Default, Clone, Debug)]
 pub struct SdfCopies(pub bevy_sdf::modifiers::Repetition);
 

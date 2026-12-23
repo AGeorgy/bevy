@@ -46,7 +46,8 @@ fn variable_perimeter_keeps_the_selected_cell_and_its_neighbors() {
     draft.cells.insert((2, 0), [0., 0., 14., 0., 0.]);
     let (_, copies) = draft.modifiers().unwrap();
     let grid = copies.unwrap().0;
-    assert_eq!(grid.copies().len(), 3);
+    assert_eq!(grid.count(), Some(3));
+    assert!(grid.copies().is_none());
     let d = grid
         .distance(&Shape::circle(1.).unwrap(), Vec2::new(4., 0.))
         .unwrap();
@@ -189,4 +190,30 @@ fn disabling_and_reenabling_each_effect_preserves_its_settings() {
         draft.set(23, i, 1.).unwrap();
     }
     assert_eq!(draft.effects().unwrap().blur.get(), 3.);
+}
+
+#[test]
+fn compact_domains_accept_only_valid_sparse_edits() {
+    for mode in [7., 10., 11., 12.] {
+        let mut draft = Draft::new(1);
+        draft.set(9, 0, mode).unwrap();
+        draft.set(9, 7, 1.).unwrap();
+        draft.set(20, 0, 1.).unwrap();
+        draft.set(20, 2, 4.).unwrap();
+        draft.set(20, 4, 0.5).unwrap();
+        let (_, copies) = draft.modifiers().unwrap();
+        let repeat = copies.unwrap().0;
+        assert!(repeat.copies().is_none());
+        assert_eq!(repeat.replacements().len(), 1);
+        assert_eq!(repeat.at([1, 0]).unwrap().parameters().1, 0.5);
+        assert_eq!(repeat.at([0, 0]).unwrap().parameters().1, 1.);
+        if mode == 12. {
+            assert!(repeat.at([-1, 0]).is_none());
+        }
+    }
+    let mut plane = Draft::new(49);
+    assert!(plane.set(9, 0, 10.).is_err());
+    assert_eq!(plane.pages[9][0], 0.);
+    plane.set(9, 0, 1.).unwrap();
+    assert!(plane.modifiers().unwrap().1.is_none());
 }

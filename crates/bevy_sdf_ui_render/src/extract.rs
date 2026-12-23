@@ -257,6 +257,7 @@ pub(crate) fn extract(
                 },
             });
         }
+        check_patterns(items, checkpoint);
     }
     for leaves in scenes.0.values_mut() {
         leaves.sort_by_key(|leaf| leaf.stack);
@@ -324,5 +325,20 @@ impl StockUiVisuals {
                     .any(|shadow| !shadow.color.is_fully_transparent())
             })
             || self.0.iter().any(|id| node.contains_type_id(*id))
+    }
+}
+
+// Reject only the affected top-level result, including a compound if
+// one of its operands has no provable search region.
+pub(crate) fn check_patterns(items: &mut Vec<Leaf>, checkpoint: usize) {
+    for leaf in &items[checkpoint..] {
+        if let (Item::Shape(shape), Some(copies)) = (&leaf.geometry, &leaf.copies)
+            && copies.0.count().is_none()
+            && crate::variants::patterns::descriptor(shape, &copies.0).is_none()
+        {
+            bevy_log::warn_once!("SDF operand {:?} in result {:?} requires finite Euclidean support and a representable search window for unlimited repetition",leaf.source,items.last().map(|l|l.source));
+            items.truncate(checkpoint);
+            break;
+        }
     }
 }

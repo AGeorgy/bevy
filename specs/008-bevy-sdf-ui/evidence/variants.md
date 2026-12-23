@@ -519,3 +519,44 @@ Apple M1 Pro, macOS 27.3, Metal, SDF Forge debug, 1920 × 1080 offscreen. The on
 All 34 O13 frames reported `[2, 1, 1, 1, 3, 0]` and neither mode fell back. Both reported 16,329–16,336 memberships, 73,504–73,536 list bytes and 76,816–76,848 upload bytes. The smaller observed median accompanied a higher p95. This single short run does not establish a speedup or a regression. Keep O13 opt-in and defer formal verification.
 
 Local evidence under `/private/tmp/sdf-patterns.xGo4fk` includes `final/images.json`, `screen` and `final-check0` through `final-check3`. Both captures and timing used showcase SHA-256 `131da238fcc7618d5730d31304e5b18256edae6f608197aa7445092fb6caf2bd`.
+
+## Compact domain repetition
+
+[Reproduction](../quickstart.md#compact-repetition-and-three-way-zoom-comparison) · [Verification](tests.md#compact-o13-verification) · [Contract](../contracts/benchmarks.md#repetition-by-count-and-zoom)
+
+The mixed [40-placement experiment](#o13-procedural-backgrounds) remains historical hybrid evidence. In this extension the explicit path evaluates authored placements, the hybrid folds a regular lattice while retaining the same placement table, and the compact path receives only a description of the lattice. Both controls use their own explicit source data. The GPU representation is four vectors for a compact lattice, plus three vectors per replacement. Explicit and hybrid placement uploads use two vectors per copy. At 10,000 copies the explicit format would require 320,000 placement bytes, a format calculation only.
+
+Regular distance queries use nearest-cell folding for supported symmetric geometry. Sparse edits, more general finite shapes and tied-gradient queries can require traversing a full finite domain on demand. Unlimited queries use a repeating local frame with an extent based on shape support, mirror parity and the number of replacements. Evaluate replacements independently. The storage guarantee does not bound evaluation time.
+
+### Images
+
+The final Metal probe captured 44 Full HD RGBA8 images. The three representations were byte-identical across 12 matched poses, including the nine animated phases and loop closure. Explicit and compact results also matched exactly for three additional comparisons covering a one-sided row, an unlimited lattice, mirrored perimeter, radial copies, gradient inspection and sparse changes. The five-field case used four replacements and 512 placement bytes. At 1× the independent full-image dot reference had a maximum channel error of one level out of 255 for 10, 1,000 and 10,000 dots, and zero for 100. Only the compact path was captured at 1,000 and 10,000. These checks do not establish three-way parity at the large counts.
+
+### Timing and storage
+
+One shared development screen took 110.051 seconds out of 180 on Apple M1 Pro, macOS 27.3, Metal, SDF Forge debug at 1920 × 1080. Each timed path has a separate O01 profile. Prepare is one CPU sample in milliseconds from that diagnostic process. Median and p95 are end-to-end milliseconds from the unprofiled process. Bytes are the encoded upload payload per frame, including a common 16,352-byte tile list. Hardware traffic and isolated GPU cost were unavailable. In every timed frame the authored count equalled the visible count, the requested path was active and no fallback occurred.
+
+| Dots | Zoom | Path | Frames | Median | p95 | Prepare | Upload bytes |
+|---:|---|---|---:|---:|---:|---:|---:|
+| 10 | 1× | Explicit | 123 | 23.969 | 26.816 | 0.496 | 17,072 |
+| 10 | 1× | Hybrid | 127 | 23.265 | 29.733 | 0.475 | 17,072 |
+| 10 | 1× | Compact | 125 | 23.690 | 27.730 | 0.437 | 16,816 |
+| 10 | 2× | Explicit | 126 | 23.628 | 25.832 | 0.503 | 17,072 |
+| 10 | 2× | Hybrid | 187 | 15.394 | 21.602 | 0.438 | 17,072 |
+| 10 | 2× | Compact | 168 | 17.443 | 20.533 | 0.408 | 16,816 |
+| 10 | Animated | Explicit | 125 | 23.921 | 26.265 | 0.620 | 17,072 |
+| 10 | Animated | Hybrid | 160 | 17.004 | 25.436 | 0.643 | 17,072 |
+| 10 | Animated | Compact | 134 | 22.398 | 27.491 | 0.462 | 16,816 |
+| 100 | 1× | Explicit | 32 | 93.602 | 98.480 | 0.521 | 19,952 |
+| 100 | 1× | Hybrid | 139 | 22.106 | 28.975 | 0.561 | 19,952 |
+| 100 | 1× | Compact | 136 | 22.657 | 26.153 | 0.470 | 16,816 |
+| 1,000 | 1× | Compact | 165 | 17.440 | 22.437 | 0.507 | 16,816 |
+| 10,000 | 1× | Compact | 136 | 19.814 | 28.132 | 0.464 | 16,816 |
+
+The compact placement payload remained 64 bytes across every sampled count and scale. The total upload remained 16,816 bytes. At 100 dots and 1×, both folding paths had much lower observed frame times than explicit evaluation. The compact path had a slightly higher median and lower p95 than the hybrid. At 10 dots under animation, the hybrid recorded the lowest median and p95. **Crossover is inconclusive** for all comparisons. There are no independent paired repeats or measured noise margins. These observations cannot select a production default.
+
+### Deferred comparisons
+
+All three paths completed at 10 dots for 1×, 2× and animated zoom, and at 100 dots for 1×. Explicit and hybrid controls remain deferred at 1,000 and 10,000 dots for 1× because the full-screen explicit loop risks long GPU stalls. Only compact data is available there. All three paths remain deferred for 10 dots at 0.5× and for 100, 1,000 and 10,000 dots at 0.5×, 2× and animated zoom. No attempt was cancelled. The exhaustive matrix and formal repeats await an explicit request.
+
+Local evidence root `/private/tmp/sdf-repeat.Fi6HjK` contains `images/images.json`, `screen/status.json` and per-case timing and profile reports. The shared showcase SHA-256 was `e8797c42e075cf34b1c59365de34e58208468f70bafa855e88fe0481308491ea`.

@@ -285,3 +285,26 @@ O13-R1 (medium) exposed a sign error at a seam when subtracting a distant origin
 The SDF Forge debug command `test -p bevy_sdf_ui_render --lib --test variants --test views --test arguments --test reports --test timing --test effects --test reference --test catalogue --test compound` passed 118 tests with zero ignored, including five O13 checks. Renderer `clippy --no-deps -p bevy_sdf_ui_render --lib --tests -- -D warnings` and scoped rustfmt passed.
 
 Final drawing checks passed 31 tests (17 showcase, seven stress, seven pan_motion). The shared harness tests run under each target. Focused drawing and stock Clippy checks, rustfmt and whitespace checks passed. Independent read-only review against `a3288c0a7` cleared O13-R1 and O13-R2 after fixes. The first partial capture run stopped after three matched frames for the seam correction. The final binary passed all six Full HD comparisons and the independent distance scan. See [measurements and limitations](variants.md#o13-procedural-backgrounds). No exhaustive run or other target was used.
+
+### Compact O13 verification
+
+The starting point was `23310c9cf`. The initial storage test failed against the explicit-only API. The new fixture parser rejected the missing repetition script and the Python harness tests lacked the new runner. Additional red checks covered opposing gradients, a far row center and ignored polar edits. See the [representation contract](../contracts/optimization.md#compact-domain-repetition).
+
+The packing test measures the actual vector count, independent of inline type size. At 10, 100, 1,000 and 10,000 regular placements, the descriptor occupies four 16-byte vectors. A single replacement adds three vectors (112 bytes total) at every count. The explicit reference and hybrid inputs are independently constructed. No regular transform array is requested from the procedural authoring API.
+
+The final field suite passed 29 tests. The renderer passed 122 tests across the library, arguments, catalogue, compound, effects, reference, reports, timing, variants and views. The drawing probe passed 20 showcase, nine stress and nine pan_motion tests, including shared harness tests in each target. SDF Forge used the existing macOS debug target. Focused Clippy covered the three SDF crates with `--lib --tests --no-deps -- -D warnings`. An argument test now consumes the parsed matrix fields, resolving an initial unused-field failure.
+
+Independent review against `23310c9cf` cleared six findings after correction.
+
+| Finding | Resolution |
+|---|---|
+| R1 · conflicting minimizers | Preserve a common derivative, return zero on disagreement and retain the unsupported state separately. |
+| R2 · editor coverage | Preserve the legacy folds and add compact unlimited choices and polar edits. |
+| R3 · distant center | Rebase infinite queries in mirror periods so padding cannot reject a valid center. |
+| R4 · unsupported field | Reject only the affected top-level result before upload, preserving siblings. |
+| R5 · wide plateau | Search all potentially tied gradients, including distant overlapping rectangles. |
+| R6 · activation | Distinguish compact descriptors from successful hybrid recognition. |
+
+The three Python checks passed, covering placement receipts, animated coverage and interpretation of noisy or incomplete crossover evidence. Drawing and stock Clippy passed. The live Metal field probe passed including nine smooth derivative anchors. The final [image record](variants.md#compact-domain-repetition) covers all three paths plus independent compact-only checks.
+
+The historical 40-placement probe also passed all six byte-exact comparisons on the final binary. In total the capture checks covered 56 Full HD images. The 14 timed runs and 14 diagnostic processes used a single 110.051-second budget charge. Formal repeats remain deferred under T118d.
