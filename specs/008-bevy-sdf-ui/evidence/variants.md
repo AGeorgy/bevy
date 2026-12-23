@@ -560,3 +560,17 @@ The compact placement payload remained 64 bytes across every sampled count and s
 All three paths completed at 10 dots for 1×, 2× and animated zoom, and at 100 dots for 1×. Explicit and hybrid controls remain deferred at 1,000 and 10,000 dots for 1× because the full-screen explicit loop risks long GPU stalls. Only compact data is available there. All three paths remain deferred for 10 dots at 0.5× and for 100, 1,000 and 10,000 dots at 0.5×, 2× and animated zoom. No attempt was cancelled. The exhaustive matrix and formal repeats await an explicit request.
 
 Local evidence root `/private/tmp/sdf-repeat.Fi6HjK` contains `images/images.json`, `screen/status.json` and per-case timing and profile reports. The shared showcase SHA-256 was `e8797c42e075cf34b1c59365de34e58208468f70bafa855e88fe0481308491ea`.
+
+## Source audit record
+
+[Coverage and source comparisons](../coverage.md#optimization-source-audit) · [Open work](../tasks.md#source-audit-follow-ups)
+
+The independent reviewer checked the completed experiments against revision `311b67bc1`, including the linked local reports. For 168 JSON records containing samples and timing from 14 experiment roots, the recomputed frame count, median and nearest-rank p95 agreed with the reports within 0.0001 ms. The set included 106 complete and 62 screened records, including pilots. These are arithmetic checks of existing data. They are not 168 independent acceptance runs or new benchmarks.
+
+| Finding | Scope and severity | Evidence and disposition |
+|---|---|---|
+| AUD-01 | Required telemetry, medium | [Baseline](baseline.md#measurement-boundaries) explains the flat-scan count. [Tile statistics](../../../crates/bevy_sdf_ui_render/src/variants/mod.rs) expose total memberships and cells but no peak. [Trial reports](../../../examples/shared/sdf_ui/trial.rs) can still declare binning and dirty regions unavailable alongside measured values. T118e remains open. |
+| AUD-02 | Required visual evidence, medium | [Original images](visual-audit.md), [cold checks](../verification/compare_audits.py) and [live edits](../verification/features/src/dirty_tiles.rs) cover different conditions. The live light intensity edit does not establish restoration after an off-tile caster moves clear. No visual defect inferred. T118f remains open. |
+| AUD-03 | Required isolation, medium | [O06](#o06-fullscreen-tile-evaluation) changed the eligible compound program guard as well as traversal. [The direct-only condition](../../../crates/bevy_sdf_ui_render/src/variants/mod.rs) accounts for different lists. Keep the combined comparison, withhold attribution to traversal alone and track T118g. |
+
+This audit authorized no timing. Continue with the existing macOS debug build via SDF Forge. Use one representative Full HD screen per optimization step within the shared 180-second ceiling, including launch, warm-up, profiles, stalls and retries. Exhaustive runs stay deferred.

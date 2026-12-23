@@ -32,7 +32,7 @@ The four contracts supply planning references. The later PLAN-01 through PLAN-04
 - **Language/version** — Rust 2024, workspace minimum Rust 1.100.0. Follow this checkout’s WESL conventions and WGSL target.
 - **Primary dependencies** — Existing Bevy 0.20.0-dev ECS, app, math, color, camera, asset, image, shader, UI layout, core pipeline and render crates. Use the existing wgpu 31 integration. Taffy 0.16 stays behind stock layout. No new external runtime dependency proposed.
 - **Storage** — ECS authoring data, per-view transient GPU resources and later versioned caches. No persistent user database. Store capture and timing evidence outside Cargo output.
-- **Testing** — Focused Rust tests under mbx, deterministic scalar references, actual Metal frame captures, independent visual review, targeted comparison traces. [Quickstart](quickstart.md).
+- **Testing** — Focused Rust tests via docs/agents/sdf-forge on the existing macOS debug target, deterministic scalar references, actual Metal frame captures, independent visual review, targeted comparison traces. [Quickstart](quickstart.md).
 - **Target platform** — macOS, Windows, Linux, iOS and Android. Only the existing macOS debug target on George’s Mac is authorized for local checks. Do not create a simulator build, worktree build, release profile or new target directory. Local evidence cannot establish shipping performance elsewhere.
 - **Project type** — Optional workspace crates with feature-gated default plugins and root examples. No upstream publication.
 - **Performance** — 60 FPS showcase, 95% within 1/60 s per interaction in every repeat. Stock parity within measured noise where output matches. Prefer p95 then median. Stress has no FPS floor.
