@@ -25,6 +25,26 @@ this change can warrant a task to remove it. Preserve native output formats and 
 Use the yellow notice with the existing choice prompt for material expansions.
 An excluded discovery alone does not trigger a handoff.
 
+## Research at algorithm handoffs
+
+Apply the [prior-art workflow](prior-art.md) to substantial algorithms and
+optimizations in new and resumed features. Carry source IDs across handoffs
+even when the next agent starts without conversation history.
+
+- **Assess and specify.** Retain supplied sources, scope decisions and unresolved
+  evidence. State the observable outcomes the user requires.
+- **Plan.** Map each relevant technique to its assumptions, decision, alternatives
+  and a distinguishing acceptance case in the existing research or coverage table.
+- **Tasks and analysis.** Link each algorithmic task to those rows and its
+  acceptance check. Flag missing links, uncovered requirements and benchmarks
+  that cannot demonstrate the proposed advantage.
+- **Implement.** Revisit the linked evidence before coding. Supply missing links
+  on resumed tasks within scope. Record actual behavior, limitations and test
+  results against the source, including fallback behavior.
+- **Review and converge.** Require independent source comparison before closing
+  algorithmic work. Keep required gaps open and report optional opportunities
+  separately. Preserve read-only phases, existing approval gates and task formats.
+
 ## Interactive Spec Kit handoffs
 
 - Use guided mode by default for feature, assessment and bug workflows.

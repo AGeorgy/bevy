@@ -11,3 +11,10 @@ applicable. Follow the scope notices in `docs/agents/scope.md`. Keep unresolved 
 Stop when the objective and agreed checks pass.
 Use `docs/agents/verification.md` to check test selection and `CODING_STANDARDS.md`
 during review. Capture the affected outcome, matched results and disposition for each finding.
+
+For each substantial algorithm or optimization, include a source link or stable
+research ID and a distinguishing acceptance check in the task description.
+Before coding, check the linked technique and assumptions. Before closure,
+require independent comparison of sources with code, tests and benchmark
+activation under `docs/agents/prior-art.md`. Record evidence and justified
+departures in the existing comparison table. Keep required gaps open.

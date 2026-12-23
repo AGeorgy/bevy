@@ -22,7 +22,11 @@ before expanding. Keep read-only reviews read-only.
   `speckit`. Submit only approved changes via `pr/<slug>` from clean `main`.
 - For Spec Kit use the native skills, [workflow and handoffs](docs/agents/speckit.md)
   and [.specify/memory/constitution.md](.specify/memory/constitution.md).
-  For substantial algorithms check [prior art](docs/agents/prior-art.md) first.
+- For every substantial algorithm or optimization, follow the
+  [prior-art workflow](docs/agents/prior-art.md) before design and implementation.
+  Give implementers and independent reviewers the relevant user sources,
+  decisions and acceptance cases. Require independent source comparison before
+  closing the work. This applies outside Spec Kit too.
 - Before working with AGeorgy/bevy tickets read [issue tracker](docs/agents/issue-tracker.md).
   Before triage read [the five default labels](docs/agents/triage-labels.md).
 
@@ -41,6 +45,8 @@ before expanding. Keep read-only reviews read-only.
   `rust_review` independently review the changes in read-only mode against a
   specified comparison base. Route fixes through `rust_dev` and have
   `rust_review` recheck them. Give both agents the scope and exclusions.
+  For algorithmic work, `rust_dev` must check the source techniques before
+  coding and `rust_review` must independently check their coverage and evidence.
 - For other Bevy work, when delegating Rust edits and tests, use `rust_dev`
   with explicit file ownership and `rust_review` for independent read-only
   review after edits. Give the reviewer the comparison base and both agents
