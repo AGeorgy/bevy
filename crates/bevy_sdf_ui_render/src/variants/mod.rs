@@ -10,6 +10,7 @@ enum Mode {
     Bounds,
     Direct,
     Empty,
+    Dirty,
     Tiles(grid::Side),
     Lists {
         parallel: bool,
@@ -21,6 +22,7 @@ impl Mode {
             Self::Untuned => "untuned",
             Self::Grid => "o02-grid",
             Self::Tree => "o02-tree",
+            Self::Dirty => "o08-dirty",
             Self::Empty => "o07-empty",
             Self::Direct => "o06-tiled",
             Self::Bounds => "o03-bounds",
@@ -47,6 +49,8 @@ pub struct Experiment {
     bounded: usize,
     grid: Option<grid::Grid>,
     tile_data: Option<TileStats>,
+    cache: dirty::Cache,
+    pub(crate) changes: Vec<bool>,
 }
 /// Single-view tile classification before GPU submission.
 #[derive(Clone, Copy, Debug)]
@@ -55,6 +59,8 @@ pub struct TileStats {
     pub side: u32,
     /// Number of tiles including empty cells.
     pub cells: usize,
+    /// Changed instructions and refreshed tiles for incremental preparation.
+    pub changes: Option<(usize, usize)>,
     /// Empty tile count and corresponding viewport pixels for early return.
     /// These are coverage counts, not avoided GPU fragment invocations.
     pub empty: Option<(usize, usize)>,
@@ -79,6 +85,7 @@ impl Experiment {
             "o02-grid" => Mode::Grid,
             "o02-tree" => Mode::Tree,
             "o06-tiled" => Mode::Direct,
+            "o08-dirty" => Mode::Dirty,
             "o07-empty" => Mode::Empty,
             "o03-bounds" => Mode::Bounds,
             "o05-serial" => Mode::Lists { parallel: false },
@@ -88,7 +95,7 @@ impl Experiment {
                 Mode::Tiles(grid::Side::new(pixels).ok_or("Unsupported tile width")?)
             }
             _ => {
-                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial, o05-parallel, o06-tiled or o07-empty")
+                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial, o05-parallel, o06-tiled, o07-empty or o08-dirty")
             }
         };
         Ok(Self {
@@ -113,7 +120,7 @@ impl Experiment {
         if self.actual == Mode::Bounds
             && matches!(
                 self.requested,
-                Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct | Mode::Empty
+                Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct | Mode::Empty | Mode::Dirty
             )
         {
             return Some("Tile index exceeds capacity");
@@ -135,12 +142,23 @@ impl Experiment {
     pub(crate) fn limits(&self) -> Option<&[Option<Rect>]> {
         (matches!(
             self.actual,
-            Mode::Bounds | Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct | Mode::Empty
+            Mode::Bounds
+                | Mode::Tiles(_)
+                | Mode::Lists { .. }
+                | Mode::Direct
+                | Mode::Empty
+                | Mode::Dirty
         ) && self.bounded > 0)
             .then_some(&self.limits)
     }
     /// Distinguish active guards from viewport-wide fallback.
     pub fn engaged(&self) -> bool {
+        if self.requested == Mode::Dirty {
+            return self.tracks_changes()
+                && self
+                    .tile_data
+                    .is_some_and(|t| t.changes.is_some_and(|(_, dirty)| dirty < t.cells));
+        }
         if self.requested == Mode::Empty {
             return self.skips_empty()
                 && self
@@ -150,7 +168,7 @@ impl Experiment {
         }
         if matches!(
             self.requested,
-            Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct | Mode::Empty
+            Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct | Mode::Empty | Mode::Dirty
         ) {
             return self
                 .tile_data
@@ -161,6 +179,7 @@ impl Experiment {
 }
 
 mod bounds;
+mod dirty;
 mod empty;
 mod grid;
 mod lists;
@@ -179,11 +198,17 @@ impl Experiment {
         self.grid = None;
         self.tile_data = None;
     }
+    pub(crate) fn tracks_changes(&self) -> bool {
+        self.actual == Mode::Dirty
+    }
+    pub(crate) fn invalidate(&mut self) {
+        self.cache = dirty::Cache::default();
+    }
     pub(crate) fn direct(&self) -> bool {
-        matches!(self.actual, Mode::Direct | Mode::Empty)
+        matches!(self.actual, Mode::Direct | Mode::Empty | Mode::Dirty)
     }
     pub(crate) fn skips_empty(&self) -> bool {
-        self.actual == Mode::Empty
+        matches!(self.actual, Mode::Empty | Mode::Dirty)
     }
     pub(crate) fn fallback_to_bounds(&mut self) {
         self.actual = Mode::Bounds;
@@ -210,6 +235,7 @@ impl Experiment {
         // Header coordinates and indices are exact integers in float storage.
         let budget = max_vectors.saturating_sub(base + 1);
         let mut entries = self.limits.len();
+        let mut changes = None;
         let index = if base <= 1 << 24 && budget > 0 {
             // The neighboring lane used by screen derivatives needs its field
             // even when that lane falls in a different tile.
@@ -223,7 +249,19 @@ impl Experiment {
                     .map(|(offset, guard)| (offset, guard.and_then(|id| limits[id])))
                     .unzip();
                 entries = starts.len();
-                tiled::build(grid, origin, &support, &starts, budget)
+                if self.tracks_changes() {
+                    let changed = &self.changes;
+                    self.cache
+                        .update(grid, origin, &support, &starts, budget, |i| {
+                            changed.get(i).copied().unwrap_or(true)
+                        })
+                        .map(|(index, stats)| {
+                            changes = Some((stats.changed, stats.dirty_tiles));
+                            index
+                        })
+                } else {
+                    tiled::build(grid, origin, &support, &starts, budget)
+                }
             } else if let Mode::Lists { parallel } = self.actual {
                 lists::build(grid, origin, &limits, budget, parallel)
             } else {
@@ -249,6 +287,7 @@ impl Experiment {
             side: grid.side.pixels(),
             cells: grid.cols as usize * grid.rows as usize,
             memberships: index.memberships,
+            changes,
             empty: self.skips_empty().then(|| empty::count(grid, &index)),
             unrestricted: if self.direct() {
                 0
@@ -265,7 +304,12 @@ impl Experiment {
     pub(crate) fn filter(&mut self, leaves: &mut Vec<Leaf>, size: Vec2) {
         let index = match self.requested {
             Mode::Untuned => return,
-            Mode::Bounds | Mode::Tiles(_) | Mode::Lists { .. } | Mode::Direct | Mode::Empty => {
+            Mode::Bounds
+            | Mode::Tiles(_)
+            | Mode::Lists { .. }
+            | Mode::Direct
+            | Mode::Empty
+            | Mode::Dirty => {
                 self.actual = self.requested;
                 if let Mode::Tiles(side) = self.requested {
                     self.grid = grid::Grid::new(size.as_uvec2(), side);

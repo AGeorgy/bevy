@@ -41,3 +41,7 @@ Tile-specific loops may diverge. Instead of differentiating through those loops,
 ## O07 · Empty regions
 
 The O06 control at `e21f20523` reads a row-major interval, intersects it with the current draw and breaks on exhaustion. The O07 variant reuses equal offsets as a proof of global emptiness before the draw intersection. Using the original premultiplied blend and camera clear/load behavior preserves the current backdrop. Counting intervals that contain layer markers as occupied keeps the shortcut conservative. The [assessment register](../../.specify/assessments/bevy-sdf-ui/research.md) separates fullscreen candidate rejection from reducing the rasterized area. The latter is a different experiment under O22.
+
+## O08 · Previous and current influence
+
+The [assessment register](../../.specify/assessments/bevy-sdf-ui/research.md) covers WebRender damage tracking and Luma invalidation. The local O07 control at `fe63ffb8f` already projects complete group influence and builds an ordered, absolute-address stream. O08 tracks that stream after layout, clip and dependency resolution. An entity-only change flag would miss a shared cutter's effect on other programs. A bounds-only comparison would miss a paint edit with unchanged geometry. Compare encoded values and addressed style ranges, then conservatively refresh both old and new extents. Address shifts may refresh extra cells. This stage preserves complete uploads and redraws so it needs no assumption about retained framebuffer contents.

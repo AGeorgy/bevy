@@ -194,8 +194,8 @@ Each variant pair below is a separate red → green → evidence slice. Starting
 
 #### Incremental work and zoom
 
-- [ ] T107 [US5] Add a failing O08 control comparison in crates/bevy_sdf_ui_render/tests/variants/dirty.rs and register it in crates/bevy_sdf_ui_render/tests/variants.rs. Move, delete, restyle and reparent a shape. Refresh old and new extents, dependent groups, clips, lighting and effect margins.
-- [ ] T108 [US5] Add change tracking (O08) in crates/bevy_sdf_ui_render/src/variants/dirty.rs. Integrate every O08 alternative, rerun the preceding checks and record matched results per the optimization phase rules.
+- [X] T107 [US5] Add a failing O08 control comparison in crates/bevy_sdf_ui_render/tests/variants/dirty.rs and register it in crates/bevy_sdf_ui_render/tests/variants.rs. Move, delete, restyle and reparent a shape. Refresh old and new extents, dependent groups, clips, lighting and effect margins.
+- [X] T108 [US5] Add change tracking (O08) in crates/bevy_sdf_ui_render/src/variants/dirty.rs. Integrate every O08 alternative, rerun the preceding checks and record matched results per the optimization phase rules.
 - [ ] T109 [US5] Add a failing O09 control comparison in crates/bevy_sdf_ui_render/tests/variants/persistent.rs and register it in crates/bevy_sdf_ui_render/tests/variants.rs. Compare an idle frame and a local edit to full redraw. Measure cache space, misses, invalidation and saved work.
 - [ ] T110 [US5] Add persistent tile and layer reuse (O09) in crates/bevy_sdf_ui_render/src/variants/persistent.rs and crates/bevy_sdf_ui_render/src/shaders/variants/persistent.wesl. Integrate every O09 alternative, rerun the preceding checks and record matched results per the optimization phase rules.
 - [ ] T111 [US5] Add a failing O10 control comparison in crates/bevy_sdf_ui_render/tests/variants/incremental.rs and register it in crates/bevy_sdf_ui_render/tests/variants.rs. Distinguish transform, geometry, material, ordering and shading changes. Recolor without stale coverage or unnecessary spatial rebuilds.

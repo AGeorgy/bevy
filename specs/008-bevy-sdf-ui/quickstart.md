@@ -191,3 +191,18 @@ python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o07" --case s
 ```
 
 The report's `early_exit` section counts empty cells and eligible viewport pixels per frame. A tile with any instruction remains eligible for traversal. Check activation and fallback separately. Do not equate eligible area with avoided fragment launches or saved distance evaluations.
+
+### Incremental tile preparation
+
+Use a fresh evidence directory and the existing macOS debug target. The two untimed runs replay the same live edits. Compare the archived images before running the single development screen.
+
+```sh
+for mode in o07-empty o08-dirty; do
+    mkdir "$EVIDENCE/$mode"
+    SDF_EVIDENCE="$EVIDENCE/$mode" docs/agents/sdf-forge run --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml --features drawing --bin dirty_tiles -- "$mode"
+done
+diff -rq "$EVIDENCE/o07-empty" "$EVIDENCE/o08-dirty"
+python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o08" --case radius --control o07-empty --variants o08-dirty
+```
+
+Check `incremental.changed_instructions` and `incremental.dirty_tiles` for every frame. Subtract the refreshed count from `tiles.cells` to obtain reused lists. The count measures CPU list reuse. Rendering still covers the full target.

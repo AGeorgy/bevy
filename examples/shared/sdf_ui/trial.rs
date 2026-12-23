@@ -123,6 +123,7 @@ pub struct TileObservation {
     pub side: u32,
     pub cells: usize,
     pub empty: Option<(usize, usize)>,
+    pub changes: Option<(usize, usize)>,
     pub memberships: usize,
     pub unrestricted: usize,
     pub bands: usize,
@@ -372,16 +373,33 @@ pub fn run<T>(
     }
     if let Some(name) = executed {
         let mut active = (rejected > 0 || bounded > 0) && fallback.is_none() && name == variant;
-        let compact = variant.starts_with("o05-") || matches!(variant, "o06-tiled" | "o07-empty");
+        let compact = variant.starts_with("o05-")
+            || matches!(variant, "o06-tiled" | "o07-empty" | "o08-dirty");
         if variant.starts_with("o04-") || compact {
             let frame_count = if diagnostic { 1 } else { samples.len() };
             active &= tile_samples
                 .iter()
                 .any(|t| t.memberships < t.entries * t.cells)
                 && tile_samples.len() == frame_count;
-            if variant == "o07-empty" {
+            if variant == "o08-dirty" {
+                let changes: Vec<_> = tile_samples.iter().filter_map(|t| t.changes).collect();
+                active = fallback.is_none()
+                    && name == variant
+                    && changes.len() == frame_count
+                    && tile_samples
+                        .iter()
+                        .any(|t| t.changes.is_some_and(|(_, dirty)| dirty < t.cells));
+                record["incremental"] = json!({
+                    "changed_instructions":changes.iter().map(|t|t.0).collect::<Vec<_>>(),
+                    "dirty_tiles":changes.iter().map(|t|t.1).collect::<Vec<_>>()
+                });
+            }
+            if matches!(variant, "o07-empty" | "o08-dirty") {
                 let empty: Vec<_> = tile_samples.iter().filter_map(|t| t.empty).collect();
-                active &= empty.len() == frame_count && empty.iter().any(|&(cells, _)| cells > 0);
+                if variant == "o07-empty" {
+                    active &=
+                        empty.len() == frame_count && empty.iter().any(|&(cells, _)| cells > 0);
+                }
                 record["early_exit"] = json!({
                     "empty_cells":empty.iter().map(|t|t.0).collect::<Vec<_>>(),
                     "eligible_pixels":empty.iter().map(|t|t.1).collect::<Vec<_>>(),

@@ -118,7 +118,7 @@ impl SpecializedRenderPipeline for Pipeline {
 
 // One leaf followed by its inherited clip rectangles. The shader walks this
 // stream in paint order, evaluating every leaf for every sample.
-#[derive(ShaderType, Default, Clone)]
+#[derive(ShaderType, Default, Clone, PartialEq)]
 struct Record {
     x: Vec4,
     y: Vec4,
@@ -160,7 +160,36 @@ pub(crate) struct SurfacePass {
     pub group: BindGroup,
 }
 
+// Keep exact encoded values rather than hashes. A command owns its trailing
+// clip/geometry payload and the range of style vectors emitted for it.
+pub(crate) struct Snapshot {
+    view: Entity,
+    records: Vec<Record>,
+    styles: Vec<Vec4>,
+}
+impl Snapshot {
+    fn changes(
+        &self,
+        records: &[Record],
+        styles: &[Vec4],
+        paint: &[(usize, core::ops::Range<usize>)],
+    ) -> Vec<bool> {
+        let mut paint = paint.iter().peekable();
+        instructions(records)
+            .map(|(start, _)| {
+                let info = records[start].info;
+                let range = start..start + 1 + info.y as usize + info.w as usize;
+                let style_changed = paint
+                    .next_if(|(at, _)| *at == start)
+                    .is_some_and(|(_, r)| self.styles.get(r.clone()) != Some(&styles[r.clone()]));
+                style_changed || self.records.get(range.clone()) != Some(&records[range])
+            })
+            .collect()
+    }
+}
+
 pub(crate) fn prepare(
+    mut history: Local<Option<Snapshot>>,
     mut experiment: Option<ResMut<crate::variants::Experiment>>,
     profile: Option<Res<crate::diagnostics::FrameProfile>>,
     mut draws: ResMut<Draws>,
@@ -174,6 +203,7 @@ pub(crate) fn prepare(
     mut variants: ResMut<SpecializedRenderPipelines<Pipeline>>,
 ) {
     let started = profile.as_ref().map(|_| std::time::Instant::now());
+    let mut previous = history.take();
     draws.0.clear();
     let limits = device.limits();
     for (&view, leaves) in &scenes.0 {
@@ -212,6 +242,10 @@ pub(crate) fn prepare(
             continue;
         }
         let mut styles = vec![Vec4::ZERO];
+        let tracking = experiment
+            .as_deref()
+            .is_some_and(crate::variants::Experiment::tracks_changes);
+        let mut paint = Vec::new();
         let mut records = Vec::new();
         let mut depth = 0u32;
         let mut peak = 1u32;
@@ -247,6 +281,7 @@ pub(crate) fn prepare(
                 layers = &leaf.layers;
                 peak = peak.max(layers.len() as u32);
             }
+            let style_start = styles.len();
             let clips = leaf.clips.rects().unwrap_or_default();
             let offset = Affine2::from_translation(-leaf.origin);
             let mut record = Record::transform(leaf.inverse * offset);
@@ -465,6 +500,9 @@ pub(crate) fn prepare(
                     ));
                 }
             }
+            if tracking {
+                paint.push((records.len(), style_start..styles.len()));
+            }
             records.push(record);
             for span in contour.into_iter().flatten() {
                 let (bounds, sweep) = match span {
@@ -534,6 +572,23 @@ pub(crate) fn prepare(
             && tiles
             && let Some(exp) = experiment.as_deref_mut()
         {
+            if tracking {
+                let mut snapshot = if let Some(old) = previous.take().filter(|s| s.view == view) {
+                    exp.changes = old.changes(&records, &styles, &paint);
+                    old
+                } else {
+                    exp.invalidate();
+                    exp.changes.clear();
+                    Snapshot {
+                        view,
+                        records: Vec::new(),
+                        styles: Vec::new(),
+                    }
+                };
+                snapshot.records.clone_from(&records);
+                snapshot.styles.clone_from(&styles);
+                *history = Some(snapshot);
+            }
             // A direct draw needs one additional record for the global base.
             // If it cannot fit, use the existing bounds draw without truncation.
             if exp.direct() && ranges.iter().any(|r| r.len() >= capacity) {
@@ -554,6 +609,9 @@ pub(crate) fn prepare(
                     Evaluation::Mask
                 };
             }
+        }
+        if tracking && !matches!(evaluation, Evaluation::Candidates { .. }) {
+            *history = None;
         }
         let style_bytes = styles.len() as u64 * 16;
         let mut style_buffer = StorageBuffer::from(styles);
@@ -866,6 +924,27 @@ mod tests {
 #[cfg(test)]
 mod submission_tests {
     use super::*;
+    #[test]
+    fn snapshot_tracks_style_and_clip_payload_changes() {
+        let mut records = vec![Record::default(); 4];
+        records[0].info.y = 1;
+        records[2].info.w = 1;
+        let mut styles = vec![Vec4::ZERO; 3];
+        let paint = [(0, 1..2), (2, 2..3)];
+        let old = Snapshot {
+            view: Entity::PLACEHOLDER,
+            records: records.clone(),
+            styles: styles.clone(),
+        };
+        assert_eq!(old.changes(&records, &styles, &paint), [false, false]);
+        styles[2].y = 0.25;
+        assert_eq!(old.changes(&records, &styles, &paint), [false, true]);
+        records[1].bounds.x = 16.;
+        assert_eq!(old.changes(&records, &styles, &paint), [true, true]);
+        styles[2].y = 0.;
+        records[3].bounds.y = 7.;
+        assert_eq!(old.changes(&records, &styles, &paint), [true, true]);
+    }
     #[test]
     fn splits_only_between_complete_draws() {
         let mut scene = Vec::new();

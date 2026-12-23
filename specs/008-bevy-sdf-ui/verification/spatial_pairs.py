@@ -14,7 +14,7 @@ def tile_counts(row):
     width, height = row["dimensions"]
     cells = ((width + side - 1) // side) * ((height + side - 1) // side)
     frames = row["timing"]["frames"]
-    compact = row["variant"] in ("o05-serial", "o05-parallel", "o06-tiled", "o07-empty")
+    compact = row["variant"] in ("o05-serial", "o05-parallel", "o06-tiled", "o07-empty", "o08-dirty")
     storage = "list_bytes" if compact else "mask_bytes"
     fields = ["entries", "memberships", storage, "build_ns"]
     if compact:
@@ -40,7 +40,7 @@ def tile_counts(row):
                 or data[storage][i] != 16 * (1 + words)):
             raise ValueError("Invalid tile membership, storage or timing")
         skipped += cells * entries - links
-    if row["variant"] == "o07-empty":
+    if row["variant"] in ("o07-empty", "o08-dirty"):
         stats = row["early_exit"]
         empty, pixels = stats["empty_cells"], stats["eligible_pixels"]
         if (len(empty) != frames or len(pixels) != frames
@@ -51,6 +51,17 @@ def tile_counts(row):
             if (not 0 <= count <= cells or not count <= area <= width * height
                     or area > count * side * side or not cells-count <= links <= (cells-count)*entries):
                 raise ValueError("Invalid empty tile count or area")
+        if row["variant"] == "o08-dirty":
+            updates = row["incremental"]
+            dirty = updates["dirty_tiles"]
+            changed = updates["changed_instructions"]
+            if (len(dirty) != frames or len(changed) != frames or min(changed) < 0
+                    or not all(0 <= n <= cells for n in dirty)):
+                raise ValueError("Invalid change tracking counts")
+            reused = sum(cells - n for n in dirty)
+            if bool(reused) != row["experiment"]["engaged"]:
+                raise ValueError("Inconsistent incremental activation")
+            return reused
         if bool(sum(pixels)) != row["experiment"]["engaged"]:
             raise ValueError("Inconsistent empty tile activation")
         return sum(pixels)
@@ -81,7 +92,7 @@ def audit(paths, case, variant, control="untuned"):
             if evidence["actual"] != name or evidence["fallback"]:
                 raise ValueError(f"Implementation fallback {path}")
             count = evidence["bounded_total"] if name == "o03-bounds" else evidence["rejected_total"]
-            if name.startswith(("o04-", "o05-", "o06-", "o07-")):
+            if name.startswith(("o04-", "o05-", "o06-", "o07-", "o08-")):
                 count = tile_counts(row)
             if (count > 0) != evidence["engaged"]:
                 raise ValueError(f"Inconsistent activation {path}")
@@ -113,7 +124,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case")
     parser.add_argument("variant")
-    parser.add_argument("--control", choices=("untuned", "o03-bounds", "o04-32", "o05-serial", "o06-tiled"), default="untuned")
+    parser.add_argument("--control", choices=("untuned", "o03-bounds", "o04-32", "o05-serial", "o06-tiled", "o07-empty"), default="untuned")
     parser.add_argument("reports", type=Path, nargs=6)
     args = parser.parse_args()
     rows = audit(args.reports, args.case, args.variant, args.control)

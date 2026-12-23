@@ -252,3 +252,43 @@ One 1920 × 1080 scroll screen on the Apple M1 Pro. The elapsed time including s
 The current-frame tables identified 837–1,080 empty cells out of 2,040. Accounting for the partial bottom row, an average of 943,328 pixels (45.5%) qualified for the shortcut. These are geometric counts, not measured GPU invocations. Both paths launch fullscreen fragments, so O07 avoids zero fragment launches. O06 already evaluates no distance fields for empty lists, so O07 saves zero additional field evaluations there. The change skips per-fragment setup for those pixels. Active-only dispatch remains O22.
 
 Raw medians, p95, dimensions, activation and empty-area accounting were checked. This one screen does not certify a speedup or satisfy the 60 Hz target. The original default is unchanged. No exhaustive sweep or other device test ran.
+
+## O08 incremental tile preparation
+
+The opt-in `o08-dirty` mode compares each instruction and its trailing payload and style data with the previous frame. It marks both the old and new tile ranges for changed, removed or relocated commands. Each affected cell is repopulated in current paint order. Other cells keep their existing lists. Dependent Boolean instructions share the complete group bound. Unknown support, including lighting, conservatively refreshes the whole view when it changes. A different view, grid or origin invalidates history. An unsuccessful allocation or capacity check cannot publish a partially updated index.
+
+The experiment still extracts and encodes the scene, checks the current spans, packs and uploads the complete table and redraws the view. List reuse does not imply pixel reuse or partial GPU uploads. O09 and O10 cover persistent output and more selective membership maintenance.
+
+### Visual verification
+
+One 193 × 129 target per mode, 32-pixel tiles, 35 cells. Both runs started from the same scene. Every O08 image matched O07 full reconstruction, including the idle frame and all edits. Counts below describe the first affected frame of each edit. Later unchanged frames refreshed zero tiles.
+
+| Edit | Refreshed tiles |
+|---|---:|
+| Initial draw | 35 |
+| Idle | 0 |
+| Move disk | 6 |
+| Recolor disk | 4 |
+| Reparent into second panel | 8 |
+| Narrow panel clip | 4 |
+| Move Boolean operand | 8 |
+| Add shadow | 14 |
+| Move shadow | 6 |
+| Add light | 35 |
+| Change light intensity | 35 |
+| Delete lit disk | 35 |
+
+Full HD radius, smooth, scroll, zoom and tile-layers images also matched at frame 150. Raw images and logs are in `/private/tmp/sdf-dirty.FL8zoZ/verified` on the Mac.
+
+### Full HD development screen
+
+One 1920 × 1080 radius-edit run per mode, 32-pixel tiles, Apple M1 Pro Metal, macOS debug via SDF Forge. The scene updates ten rounded rectangles and keeps the remaining entries fixed. This isolates local edits better than moving the whole viewport. Both modes accounted for 146 top-level entries and 1,971 instruction-to-tile links per frame. All 149 incremental samples changed ten encoded instructions and refreshed 81 of 2,040 tiles. The remaining 1,959 lists (96.0%) were reused.
+
+| Mode | Frames | Median index build (ms) | Median frame (ms) | p95 frame (ms) | Within 16.67 ms |
+|---|---:|---:|---:|---:|---:|
+| O07 full preparation | 120 | 0.289 | 24.89 | 32.91 | 4 |
+| O08 incremental | 149 | 0.278 | 17.44 | 30.59 | 3 |
+
+Index construction includes tile classification and packing. The separate snapshot comparison and copy are charged to total frame time. The measured index-build difference is small relative to the end-to-end difference. This single short comparison cannot attribute the latter to the optimization or establish a production default. The 60 Hz target remains unmet.
+
+The runner took 11.99 of 180 seconds including startup, control and alternative. Raw reports in `/private/tmp/sdf-dirty.FL8zoZ/screen` use showcase SHA-256 `1f204dbb444e8d3aa533cc277d9a48e85995de46945acbd0c5f0d403676a6f4c`, built from **perf(sdf-ui): add opt-in early exits for empty tiles** (`fe63ffb8f`) plus local O08 changes. Raw sample statistics, counts, activation and report eligibility were rechecked. Formal pairs and full sweeps remain deferred.
