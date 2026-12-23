@@ -59,10 +59,10 @@ pub(crate) enum Stage {
     Composite,
 }
 impl SpecializedRenderPipeline for Pipeline {
-    type Key = (TextureFormat, u32, Stage, bool, bool, bool);
+    type Key = (TextureFormat, u32, Stage, bool, bool, bool, bool);
     fn specialize(
         &self,
-        (format, depth, stage, implicit, bounded, tiled): Self::Key,
+        (format, depth, stage, implicit, bounded, tiled, listed): Self::Key,
     ) -> RenderPipelineDescriptor {
         RenderPipelineDescriptor {
             label: Some("fullscreen SDF UI".into()),
@@ -78,7 +78,8 @@ impl SpecializedRenderPipeline for Pipeline {
                     ShaderDefVal::UInt("SDF_DEPTH".into(), depth),
                     ShaderDefVal::Bool("SDF_IMPLICIT".into(), implicit),
                     ShaderDefVal::Bool("SDF_BOUNDS".into(), bounded),
-                    ShaderDefVal::Bool("SDF_TILED".into(), tiled),
+                    ShaderDefVal::Bool("SDF_TILED".into(), tiled && !listed),
+                    ShaderDefVal::Bool("SDF_LISTS".into(), listed),
                     ShaderDefVal::Bool("SDF_SOURCE".into(), stage == Stage::Source),
                     ShaderDefVal::Bool("SDF_COMPOSITE".into(), stage == Stage::Composite),
                 ],
@@ -565,7 +566,7 @@ pub(crate) fn prepare(
             let id = variants.specialize(
                 &cache,
                 &pipeline,
-                (format, peak, Stage::Source, implicit, false, false),
+                (format, peak, Stage::Source, implicit, false, false, false),
             );
             for (layer, items) in sources.into_iter().enumerate() {
                 let view = surface.texture.create_view(&TextureViewDescriptor {
@@ -612,6 +613,10 @@ pub(crate) fn prepare(
                 implicit,
                 bounded,
                 tiled,
+                tiled
+                    && experiment
+                        .as_deref()
+                        .is_some_and(crate::variants::Experiment::uses_lists),
             ),
         );
         draws.0.insert(

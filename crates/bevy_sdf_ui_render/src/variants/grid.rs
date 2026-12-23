@@ -20,8 +20,9 @@ pub struct Grid {
     pub side: Side,
     size: UVec2,
 }
-pub struct Mask {
+pub struct TileIndex {
     pub words: Vec<Vec4>,
+    pub bands: usize,
     pub memberships: usize,
 }
 impl Grid {
@@ -42,7 +43,37 @@ impl Grid {
                 .min(self.size),
         }
     }
-    pub fn build(&self, origin: Vec2, items: &[Option<Rect>], max_words: usize) -> Option<Mask> {
+    /// Inclusive tile range. Unproven support covers the whole viewport.
+    pub fn span(&self, origin: Vec2, item: Option<Rect>) -> Option<(UVec2, UVec2)> {
+        let side = self.side.pixels() as f32;
+        let end = origin + self.tile(self.cols - 1, self.rows - 1).max.as_vec2();
+
+        let (lo, hi) = if let Some(r) = item
+            && r.min.is_finite()
+            && r.max.is_finite()
+            && r.min.cmple(r.max).all()
+        {
+            if r.max.cmplt(origin).any() || r.min.cmpgt(end).any() {
+                return None;
+            }
+            // Inclusive overlap retains both neighbors on exact boundaries.
+            let lo = ((r.min - origin) / side).ceil() - 1.;
+            let hi = ((r.max - origin) / side).floor();
+            (
+                lo.as_uvec2(),
+                hi.as_uvec2().min(UVec2::new(self.cols - 1, self.rows - 1)),
+            )
+        } else {
+            (UVec2::ZERO, UVec2::new(self.cols - 1, self.rows - 1))
+        };
+        Some((lo, hi))
+    }
+    pub fn build(
+        &self,
+        origin: Vec2,
+        items: &[Option<Rect>],
+        max_words: usize,
+    ) -> Option<TileIndex> {
         let stride = items.len().div_ceil(64);
         let len = (self.cols as usize)
             .checked_mul(self.rows as usize)?
@@ -54,26 +85,9 @@ impl Grid {
         words.try_reserve_exact(len).ok()?;
         words.resize(len, Vec4::ZERO);
         let mut memberships = 0usize;
-        let side = self.side.pixels() as f32;
-        let end = origin + self.tile(self.cols - 1, self.rows - 1).max.as_vec2();
         for (i, item) in items.iter().enumerate() {
-            let (lo, hi) = if let Some(r) = item
-                && r.min.is_finite()
-                && r.max.is_finite()
-                && r.min.cmple(r.max).all()
-            {
-                if r.max.cmplt(origin).any() || r.min.cmpgt(end).any() {
-                    continue;
-                }
-                // Inclusive overlap retains both neighbors on exact boundaries.
-                let lo = ((r.min - origin) / side).ceil() - 1.;
-                let hi = ((r.max - origin) / side).floor();
-                (
-                    lo.as_uvec2(),
-                    hi.as_uvec2().min(UVec2::new(self.cols - 1, self.rows - 1)),
-                )
-            } else {
-                (UVec2::ZERO, UVec2::new(self.cols - 1, self.rows - 1))
+            let Some((lo, hi)) = self.span(origin, *item) else {
+                continue;
             };
             for y in lo.y..=hi.y {
                 let row = y as usize * self.cols as usize;
@@ -84,6 +98,10 @@ impl Grid {
                 }
             }
         }
-        Some(Mask { words, memberships })
+        Some(TileIndex {
+            words,
+            memberships,
+            bands: 1,
+        })
     }
 }

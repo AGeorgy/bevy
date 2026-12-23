@@ -197,3 +197,11 @@ The renderer tests verify a capacity failure preserves the original style data, 
 ### Short timing protocol
 
 The initial tests rejected the new request and observed five warm-up seconds in the development clock. After separating the protocols, `docs/agents/sdf-forge test -p bevy_sdf_ui_render --test arguments --test timing --no-fail-fast` passed all nine tests. The final focused run passed 72 renderer tests and 12 example tests, zero ignored. All three Clippy checks passed again. Verified the runner's shared deadline at 180 seconds and with prior time charged. Recomputed all five development medians and p95 values from raw samples and checked the grid dimensions, byte counts, activation and formal-comparison exclusion. No exhaustive sweep ran.
+
+## T100–T101 · Ordered candidate lists
+
+With `docs/agents/sdf-forge test -p bevy_sdf_ui_render --test variants`, three new tests failed against the dense mask interface. The first tile decoded as empty, unrestricted entries consumed the wrong representation and the two selectors were missing. After implementation all 16 variant tests passed. The test scans every tile independently at four sizes, checks original indices and duplicate placements across 4,107 inputs, compares both builders byte for byte and rejects a budget one word too small. The renderer test also checks the actual fallback and unchanged scene.
+
+On the existing macOS debug target, the focused renderer test command from T095–T097 passed 76 tests. Both isolated example harnesses passed another 12. No ignores. Clippy with warnings denied passed for the renderer library and tests, drawing examples, stress_live and stock with the existing allowances. The isolated test's band-count assertion was added after the initial lint flagged the unread field. Rustfmt and whitespace checks passed.
+
+The [O05 evidence](variants.md#o05-compact-per-tile-lists) records 14 byte-identical captures, independent checks of raw medians, p95, charged time, capacity and activation. Only the single development screen ran. No multi-platform or formal paired performance result is claimed.

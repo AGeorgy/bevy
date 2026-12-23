@@ -1,5 +1,5 @@
 #[path = "../../src/variants/grid.rs"]
-mod tiling;
+pub(super) mod tiling;
 use bevy_math::{Rect, UVec2, Vec2};
 use bevy_sdf_ui_render::diagnostics::Experiment;
 use tiling::{Grid, Side};

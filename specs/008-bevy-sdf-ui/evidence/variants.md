@@ -155,3 +155,34 @@ One 481 × 323 scroll scene, with one second of warm-up and three seconds sample
 The 32-pixel mode had the lowest median and p95 in this screen. The short interval and single run cannot establish a winner or certify the 60 Hz target. All results are ineligible for formal comparison.
 
 An earlier 1080p pilot ended when the budget changed. It recorded one scroll repeat each at 8, 16 and 32 pixels (median/p95 489.570/507.689, 465.348/474.378 and 462.045/469.673 ms). The 64-pixel attempt was cancelled without a timing. The pilot did not reach sparse or dense. The new runner charged 130 seconds for this prior work and completed the short comparison in 31.96 seconds, using 161.96 of 180 seconds. The two resolutions are separate. Formal A4 pairs and full sweeps remain deferred.
+
+## O05 compact per-tile lists
+
+T100–T101 used the 32-pixel O04 mask as the immediate control. This size had the lowest median and p95 in the O04 development screen. It is an experiment setting only. The normal renderer remains untuned.
+
+The CPU builds one contiguous array of tile offsets followed by original expression indices. Entries with unrestricted support still run in the interpreter and count toward every tile's logical membership. They need no repeated index in the array. The processor counts and then fills entries in authored order. The parallel option builds disjoint row bands on Bevy's compute pool. The GPU follows each tile's sorted indices while walking the original expression stream. A new ordered draw can seek past IDs from an earlier draw. Both modes retain the O03 guard and fall back to bounds if allocation, capacity or integer precision is insufficient.
+
+### Image and membership checks
+
+All three modes matched the archived untuned Metal image byte for byte on each 481 × 323 fixture at frame 150. Both list modes also matched the frozen 1920 × 1080 scroll reference at frame 150. That is 14 image comparisons. The dense scene crosses ordered draw boundaries. Each row below has identical membership counts in all three modes. Bytes include the index parameter vector. The serial and parallel lists had the same size at the same phase.
+
+| Fixture | Logical memberships | Mask bytes | List bytes |
+|---|---:|---:|---:|
+| Scroll | 15,822 | 11,280 | 2,064 |
+| Zoom | 15,653 | 11,280 | 1,392 |
+| Sparse | 2,081 | 45,072 | 9,056 |
+| Dense | 56,592 | 222,480 | 227,104 |
+
+### Development screen
+
+Apple M1 Pro, macOS debug, Forge and Metal. Scroll at 481 × 323, 146 top-level entries, one second of warm-up and three seconds sampled per mode. Total runner time was 16.95 of 180 seconds including startup. Each mode engaged without fallback. Build times include classification and packing. Frame times include upload, submission and completion. The parallel mode used four row bands. The table reports milliseconds.
+
+| Mode | Frames | Median build | Median frame | p95 frame |
+|---|---:|---:|---:|---:|
+| o04-32 | 59 | 0.154 | 49.947 | 59.674 |
+| o05-serial | 52 | 0.044 | 57.770 | 66.066 |
+| o05-parallel | 51 | 0.080 | 59.285 | 69.459 |
+
+The lists reduced CPU index construction time in this scene. Both had higher end-to-end frame times in this single screen. It does not isolate a GPU cause or certify a winner. Dense lists can also exceed mask storage. Direct traversal of tile candidates remains O06. No exhaustive comparison ran.
+
+Local raw files are in `/private/tmp/sdf-lists.nsAI7b`, including `screen/session.json` and individual samples. Showcase SHA-256 `e111ff5ef045a7a629e93600b8521961519348fdc1ed63ca7b352d4d76fb8727`. Source is **perf(sdf-ui): add opt-in screen tiling and bounded benchmarks** (`2349d1c4c`) plus the local O05 changes.

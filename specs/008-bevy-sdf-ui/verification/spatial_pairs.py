@@ -8,22 +8,36 @@ from baseline_index import verify
 
 
 def tile_counts(row):
-    """Check each frame including partial tiles and packed 16-bit lanes."""
+    """Check each frame including partial tiles and mask or list storage."""
     data = row["tiles"]
     side = data["side"]
     width, height = row["dimensions"]
     cells = ((width + side - 1) // side) * ((height + side - 1) // side)
     frames = row["timing"]["frames"]
-    if (side not in (8, 16, 32, 64) or row["variant"] != f"o04-{side}"
+    compact = row["variant"] in ("o05-serial", "o05-parallel")
+    storage = "list_bytes" if compact else "mask_bytes"
+    fields = ["entries", "memberships", storage, "build_ns"]
+    if compact:
+        fields.extend(("unrestricted", "bands"))
+    expected = side == 32 if compact else row["variant"] == f"o04-{side}"
+    if (side not in (8, 16, 32, 64) or not expected
             or data["cells"] != cells or data["frames"] != frames
-            or any(len(data[key]) != frames for key in
-                   ("entries", "memberships", "mask_bytes", "build_ns"))):
+            or any(len(data[key]) != frames for key in fields)):
         raise ValueError("Invalid grid dimensions or incomplete samples")
     skipped = 0
-    for entries, links, size, ns in zip(data["entries"], data["memberships"],
-                                        data["mask_bytes"], data["build_ns"], strict=True):
-        if (entries <= 0 or not 0 <= links <= cells * entries or ns < 0
-                or size != 16 * (1 + cells * ((entries + 63) // 64))):
+    for i in range(frames):
+        entries, links = data["entries"][i], data["memberships"][i]
+        words = cells * ((entries + 63) // 64)
+        if compact:
+            implicit = data["unrestricted"][i]
+            bands = data["bands"][i]
+            if (not 0 <= implicit <= entries or links < implicit * cells
+                    or not 1 <= bands <= (height + side - 1) // side
+                    or (row["variant"] == "o05-serial" and bands != 1)):
+                raise ValueError("Invalid implicit count or row partition")
+            words = (cells + 1 + links - implicit * cells + 3) // 4
+        if (entries <= 0 or not 0 <= links <= cells * entries or data["build_ns"][i] < 0
+                or data[storage][i] != 16 * (1 + words)):
             raise ValueError("Invalid tile membership, storage or timing")
         skipped += cells * entries - links
     return skipped
@@ -53,7 +67,7 @@ def audit(paths, case, variant, control="untuned"):
             if evidence["actual"] != name or evidence["fallback"]:
                 raise ValueError(f"Implementation fallback {path}")
             count = evidence["bounded_total"] if name == "o03-bounds" else evidence["rejected_total"]
-            if name.startswith("o04-"):
+            if name.startswith(("o04-", "o05-")):
                 count = tile_counts(row)
             if (count > 0) != evidence["engaged"]:
                 raise ValueError(f"Inconsistent activation {path}")
@@ -85,7 +99,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case")
     parser.add_argument("variant")
-    parser.add_argument("--control", choices=("untuned", "o03-bounds"), default="untuned")
+    parser.add_argument("--control", choices=("untuned", "o03-bounds", "o04-32"), default="untuned")
     parser.add_argument("reports", type=Path, nargs=6)
     args = parser.parse_args()
     rows = audit(args.reports, args.case, args.variant, args.control)

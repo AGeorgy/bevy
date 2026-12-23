@@ -9,6 +9,9 @@ enum Mode {
     Tree,
     Bounds,
     Tiles(grid::Side),
+    Lists {
+        parallel: bool,
+    },
 }
 impl Mode {
     fn label(self) -> &'static str {
@@ -17,6 +20,8 @@ impl Mode {
             Self::Grid => "o02-grid",
             Self::Tree => "o02-tree",
             Self::Bounds => "o03-bounds",
+            Self::Lists { parallel: false } => "o05-serial",
+            Self::Lists { parallel: true } => "o05-parallel",
             Self::Tiles(side) => match side.pixels() {
                 8 => "o04-8",
                 16 => "o04-16",
@@ -48,9 +53,13 @@ pub struct TileStats {
     pub cells: usize,
     /// Number of entry-to-tile links, including unrestricted expression steps.
     pub memberships: usize,
+    /// Number of unrestricted entries retained in the interpreter.
+    pub unrestricted: usize,
+    /// Number of independently built tile-row bands.
+    pub bands: usize,
     /// Number of expression steps indexed by each tile.
     pub entries: usize,
-    /// GPU storage for the mask and its parameters.
+    /// GPU storage for the tile index and its parameters.
     pub bytes: usize,
     /// CPU classification and packing. Excludes GPU upload.
     pub build_ns: u64,
@@ -63,12 +72,14 @@ impl Experiment {
             "o02-grid" => Mode::Grid,
             "o02-tree" => Mode::Tree,
             "o03-bounds" => Mode::Bounds,
+            "o05-serial" => Mode::Lists { parallel: false },
+            "o05-parallel" => Mode::Lists { parallel: true },
             "o04-8" | "o04-16" | "o04-32" | "o04-64" => {
                 let pixels = name[4..].parse().map_err(|_| "Invalid tile width")?;
                 Mode::Tiles(grid::Side::new(pixels).ok_or("Unsupported tile width")?)
             }
             _ => {
-                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds or o04-{8,16,32,64}")
+                return Err("Expected untuned, o02-grid, o02-tree, o03-bounds, o04-{8,16,32,64}, o05-serial or o05-parallel")
             }
         };
         Ok(Self {
@@ -90,8 +101,10 @@ impl Experiment {
     }
     /// Missing support never counts as engagement.
     pub fn fallback(&self) -> Option<&'static str> {
-        if self.actual == Mode::Bounds && matches!(self.requested, Mode::Tiles(_)) {
-            return Some("Tile mask exceeds capacity");
+        if self.actual == Mode::Bounds
+            && matches!(self.requested, Mode::Tiles(_) | Mode::Lists { .. })
+        {
+            return Some("Tile index exceeds capacity");
         }
         (self.requested != self.actual).then_some("No compatible single view")
     }
@@ -103,17 +116,20 @@ impl Experiment {
     pub fn bounded(&self) -> usize {
         self.bounded
     }
-    /// Present only when the tile mask was built for the current frame.
+    /// Present only when the tile index was built for the current frame.
     pub fn tiles(&self) -> Option<TileStats> {
         self.tile_data
     }
     pub(crate) fn limits(&self) -> Option<&[Option<Rect>]> {
-        (matches!(self.actual, Mode::Bounds | Mode::Tiles(_)) && self.bounded > 0)
+        (matches!(
+            self.actual,
+            Mode::Bounds | Mode::Tiles(_) | Mode::Lists { .. }
+        ) && self.bounded > 0)
             .then_some(&self.limits)
     }
     /// Distinguish active guards from viewport-wide fallback.
     pub fn engaged(&self) -> bool {
-        if matches!(self.requested, Mode::Tiles(_)) {
+        if matches!(self.requested, Mode::Tiles(_) | Mode::Lists { .. }) {
             return self
                 .tile_data
                 .is_some_and(|t| t.memberships < t.cells * t.entries);
@@ -124,6 +140,7 @@ impl Experiment {
 
 mod bounds;
 mod grid;
+mod lists;
 mod viewport;
 use crate::extract::{Item, Leaf};
 use bevy_math::{Rect, Vec2};
@@ -137,6 +154,9 @@ impl Experiment {
         self.bounded = 0;
         self.grid = None;
         self.tile_data = None;
+    }
+    pub(crate) fn uses_lists(&self) -> bool {
+        matches!(self.actual, Mode::Lists { .. })
     }
     pub(crate) fn wants_tiles(&self) -> bool {
         self.grid.is_some()
@@ -155,7 +175,7 @@ impl Experiment {
         let base = styles.len();
         // Header coordinates and indices are exact integers in float storage.
         let budget = max_vectors.saturating_sub(base + 1);
-        let mask = if base <= 1 << 24 && budget > 0 {
+        let index = if base <= 1 << 24 && budget > 0 {
             // The neighboring lane used by screen derivatives needs its field
             // even when that lane falls in a different tile.
             let limits: Vec<_> = self
@@ -163,11 +183,15 @@ impl Experiment {
                 .iter()
                 .map(|b| b.map(|r| r.inflate(1.)))
                 .collect();
-            grid.build(origin, &limits, budget)
+            if let Mode::Lists { parallel } = self.actual {
+                lists::build(grid, origin, &limits, budget, parallel)
+            } else {
+                grid.build(origin, &limits, budget)
+            }
         } else {
             None
         };
-        let Some(mask) = mask.filter(|m| styles.try_reserve_exact(m.words.len() + 1).is_ok())
+        let Some(index) = index.filter(|m| styles.try_reserve_exact(m.words.len() + 1).is_ok())
         else {
             self.actual = Mode::Bounds;
             return false;
@@ -179,13 +203,15 @@ impl Experiment {
             0.,
             0.,
         ));
-        styles.extend_from_slice(&mask.words);
+        styles.extend_from_slice(&index.words);
         self.tile_data = Some(TileStats {
             side: grid.side.pixels(),
             cells: grid.cols as usize * grid.rows as usize,
-            memberships: mask.memberships,
+            memberships: index.memberships,
+            unrestricted: self.limits.len() - self.bounded,
+            bands: index.bands,
             entries: self.limits.len(),
-            bytes: (mask.words.len() + 1) * 16,
+            bytes: (index.words.len() + 1) * 16,
             build_ns: started.elapsed().as_nanos() as u64,
         });
         true
@@ -193,10 +219,13 @@ impl Experiment {
     pub(crate) fn filter(&mut self, leaves: &mut Vec<Leaf>, size: Vec2) {
         let index = match self.requested {
             Mode::Untuned => return,
-            Mode::Bounds | Mode::Tiles(_) => {
+            Mode::Bounds | Mode::Tiles(_) | Mode::Lists { .. } => {
                 self.actual = self.requested;
                 if let Mode::Tiles(side) = self.requested {
                     self.grid = grid::Grid::new(size.as_uvec2(), side);
+                }
+                if self.uses_lists() {
+                    self.grid = grid::Grid::new(size.as_uvec2(), grid::Side::new(32).unwrap());
                 }
                 self.limits = leaves.iter().map(|leaf| guard(leaf, size)).collect();
                 self.bounded = self.limits.iter().flatten().count();
@@ -358,6 +387,23 @@ mod tests {
         assert!(e.pack_tiles(&mut styles, Vec2::ZERO, 10));
         assert_eq!(e.tiles().unwrap().memberships, 1);
         assert!(!e.engaged());
+    }
+
+    #[test]
+    fn list_capacity_failure_preserves_the_original_scene() {
+        for name in ["o05-serial", "o05-parallel"] {
+            let mut experiment = Experiment::select(name).unwrap();
+            let mut leaves = vec![offscreen(0), offscreen(1)];
+            experiment.filter(&mut leaves, Vec2::new(193., 97.));
+            let mut styles = vec![bevy_math::Vec4::ZERO];
+            assert!(!experiment.pack_tiles(&mut styles, Vec2::ZERO, 4));
+            assert_eq!(experiment.actual(), "o03-bounds");
+            assert!(experiment.fallback().is_some());
+            assert_eq!(styles, [bevy_math::Vec4::ZERO]);
+            assert_eq!(experiment.limits().unwrap().len(), 2);
+            assert_eq!(experiment.rejected(), 0);
+            assert!(!experiment.engaged());
+        }
     }
 
     #[test]

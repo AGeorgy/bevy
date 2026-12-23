@@ -1,5 +1,6 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import package::shaders::variants::bounds::outside_support;
+import package::shaders::variants::lists::{list_word,list_range,list_seek};
 import package::shaders::variants::grid::{tile_row,tile_contains};
 import package::shaders::paint::{coverage, coats};
 
@@ -544,6 +545,8 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var layers: array<vec4<f32>,STACK_DEPTH>;
     var layer_depth=0u;
     var group_start=0u;
+    var candidates=vec2(0u);
+    @if(SDF_LISTS) {candidates=list_range(in.position.xy);}
     var row=0u;
     @if(SDF_TILED) {row=tile_row(in.position.xy);}
     var index = 0u;
@@ -585,6 +588,15 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         var skip_field=false;
         @if(SDF_BOUNDS) {
             if kind!=12u && leaf.filter_info.z!=0u {
+                @if(SDF_LISTS) {
+                    let entry=leaf.filter_info.y-3u;
+                    if candidates.x<candidates.y && list_word(candidates.x)<entry {
+                        candidates.x=list_seek(candidates.x,candidates.y,entry);
+                    }
+                    excluded=candidates.x>=candidates.y || list_word(candidates.x)!=entry;
+                    if !excluded {candidates.x+=1u;}
+                    skip_field=excluded;
+                }
                 @if(SDF_TILED) {
                     excluded=!tile_contains(row,leaf.filter_info.y-3u);
                     skip_field=excluded;

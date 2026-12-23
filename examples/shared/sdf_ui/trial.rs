@@ -123,6 +123,8 @@ pub struct TileObservation {
     pub side: u32,
     pub cells: usize,
     pub memberships: usize,
+    pub unrestricted: usize,
+    pub bands: usize,
     pub entries: usize,
     pub bytes: usize,
     pub build_ns: u64,
@@ -369,17 +371,24 @@ pub fn run<T>(
     }
     if let Some(name) = executed {
         let mut active = (rejected > 0 || bounded > 0) && fallback.is_none() && name == variant;
-        if variant.starts_with("o04-") {
+        if variant.starts_with("o04-") || variant.starts_with("o05-") {
             let frame_count = if diagnostic { 1 } else { samples.len() };
             active &= tile_samples
                 .iter()
                 .any(|t| t.memberships < t.entries * t.cells)
                 && tile_samples.len() == frame_count;
             if let Some(first) = tile_samples.first() {
+                let storage = if variant.starts_with("o05-") {
+                    "list_bytes"
+                } else {
+                    "mask_bytes"
+                };
                 record["tiles"] = json!({"side":first.side,"cells":first.cells,"frames":tile_samples.len(),
                     "entries":tile_samples.iter().map(|t|t.entries).collect::<Vec<_>>(),
                     "memberships":tile_samples.iter().map(|t|t.memberships).collect::<Vec<_>>(),
-                    "mask_bytes":tile_samples.iter().map(|t|t.bytes).collect::<Vec<_>>(),
+                    "bands":tile_samples.iter().map(|t|t.bands).collect::<Vec<_>>(),
+                    "unrestricted":tile_samples.iter().map(|t|t.unrestricted).collect::<Vec<_>>(),
+                    (storage):tile_samples.iter().map(|t|t.bytes).collect::<Vec<_>>(),
                     "build_ns":tile_samples.iter().map(|t|t.build_ns).collect::<Vec<_>>()});
             }
         }

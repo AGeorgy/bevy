@@ -156,3 +156,13 @@ unset SDF_BOUNDED_CAPTURE
 ```
 
 Check the actual mode, tile dimensions, membership count and fallback in addition to the pixels. Timing reports include per-frame `tiles.build_ns`, `tiles.mask_bytes`, `tiles.entries` and `tiles.memberships`. Build time covers CPU classification and packing. GPU uploads and submission waits are included in end-to-end frame time. For paired verification use the [pair audit](verification/spatial_pairs.py) with the matching session control, either `--control untuned` or `--control o03-bounds`. Keep separate report paths for each control, scene, tile size and repeat.
+
+### Compact tile lists
+
+Select `o05-serial` or `o05-parallel` on captures or a development screen. Both use 32-pixel tiles. The direct dependency on the workspace's `bevy_tasks` provides the existing compute pool. Compare against the same size mask once within the shared budget.
+
+```sh
+python3 -B specs/008-bevy-sdf-ui/verification/screen.py "$EVIDENCE/o05" --case scroll --control o04-32 --variants o05-serial o05-parallel
+```
+
+`tiles.list_bytes` includes the offset table, candidate IDs, padding and parameter vector. Each tile has an exclusive end offset. `tiles.unrestricted` gives the number of unbounded or otherwise unfiltered steps per frame, included in logical memberships. `tiles.bands` reports CPU partitions. The immediate control continues to report `tiles.mask_bytes`. Use fixed-phase captures to compare membership and storage, since time-driven trials sample different animation phases.

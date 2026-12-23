@@ -524,6 +524,8 @@ fn bench(input: &args::Bench, variant: Experiment) -> Result<(), Box<dyn std::er
                         side: t.side,
                         cells: t.cells,
                         memberships: t.memberships,
+                        unrestricted: t.unrestricted,
+                        bands: t.bands,
                         entries: t.entries,
                         bytes: t.bytes,
                         build_ns: t.build_ns,

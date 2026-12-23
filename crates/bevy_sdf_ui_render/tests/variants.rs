@@ -50,3 +50,6 @@ mod bounds;
 
 #[path = "variants/grid.rs"]
 mod grid;
+
+#[path = "variants/lists.rs"]
+mod lists;
