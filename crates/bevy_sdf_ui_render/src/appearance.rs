@@ -296,6 +296,11 @@ pub(crate) fn diagnostics(
             closest.z = -1.;
         }
     } else if let Some(probe) = leaf.probe
+        && matches!(leaf.geometry, crate::extract::Item::Finish)
+        && leaf.inspection == SdfInspection::Probe
+    {
+        point = t.transform_point2(probe.position()).extend(1.).extend(0.);
+    } else if let Some(probe) = leaf.probe
         && let Some(s) = shape
     {
         let q = probe.position();

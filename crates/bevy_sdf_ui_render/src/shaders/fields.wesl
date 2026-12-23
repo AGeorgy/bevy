@@ -129,6 +129,28 @@ fn inspect_field(mode:u32,offset:u32,p:vec2<f32>,d:f32,n:vec2<f32>,paint:vec4<f3
     return vec4(vec3(clamp(0.5+value/32.0,0.0,1.0)),1.0);
 }
 
+// A hard compound query returns signed local distance, quality and a
+// screen-space witness. Only verified distances get the exact display.
+fn show_projection(mode:u32,raw:bool,query:vec4<f32>,p:vec2<f32>,probe:vec4<f32>)->vec4<f32>{
+    if query.y==2.0 {return vec4(0.5,0.0,1.0,1.0);}
+    if query.y==3.0 {return vec4(1.0,0.7,0.0,1.0);}
+    if raw {
+        // Verification-only RGBA8 output. Keep the high 24 bits of the
+        // float, independent of the display ramp and alpha blending.
+        let bits=bitcast<u32>(query.x);
+        return vec4(vec3<f32>(vec3(bits>>8u,bits>>16u,bits>>24u)&vec3(255u))/255.0,1.0);
+    }
+    let value=clamp(0.5+query.x/32.0,0.0,1.0);
+    if query.y==1.0{return vec4(0.0,value,1.0,1.0);}
+    if mode==7u && probe.z>0.0 {
+        let v=p-probe.xy;
+        let ray=query.zw-probe.xy;
+        let t=clamp(dot(v,ray)/max(dot(ray,ray),0.000001),0.0,1.0);
+        if length(v-ray*t)<1.0 || length(v-ray)<3.0 {return vec4(0.25,1.0,0.65,1.0);}
+    }
+    return vec4(vec3(value),1.0);
+}
+
 fn unit(v:vec2<f32>)->vec2<f32>{
     if all(v==vec2(0.0)){return vec2(0.0);}
     return normalize(v);

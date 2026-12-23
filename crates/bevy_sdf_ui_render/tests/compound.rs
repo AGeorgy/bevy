@@ -104,3 +104,78 @@ fn approximate_interior() {
     let joined = disk(-3.).apply(disk(3.), Boolean::Union);
     assert!(joined.approximate_interior(Vec2::ZERO).unwrap() > -3.);
 }
+
+#[test]
+fn compound_stroke_in_local_or_screen_units_follows_exposed_edges() {
+    use bevy_math::{Affine2, Vec2};
+    use bevy_sdf::{boundary::Boundary, Shape};
+    let frame = Affine2::from_scale_angle_translation(
+        Vec2::new(2., 1.),
+        core::f32::consts::FRAC_PI_6,
+        Vec2::new(80., 80.),
+    );
+    for fixed in [false, true] {
+        let map = if fixed { frame } else { Affine2::IDENTITY };
+        let rect = |x, w, h| {
+            Boundary::new(
+                &Shape::rectangle(w, h).unwrap(),
+                map * Affine2::from_translation(Vec2::new(x, 0.)),
+            )
+            .unwrap()
+        };
+        let base = rect(-12., 36., 52.).apply(rect(12., 36., 52.), Boolean::Union);
+        let cut = base.apply(rect(0., 20., 16.), Boolean::Subtract);
+        for (mid, normal) in [
+            (Vec2::new(30., 0.), Vec2::X),
+            (Vec2::new(0., 26.), Vec2::Y),
+            (Vec2::new(10., 0.), Vec2::NEG_X),
+            (Vec2::new(0., 8.), Vec2::NEG_Y),
+        ] {
+            for sign in [-1., 1.] {
+                for offset in [-2.5, -1.5, 1.5, 2.5] {
+                    let p = sign * (mid + normal * offset);
+                    let d = cut.signed_distance(map.transform_point2(p)).unwrap();
+                    let expected = if fixed && normal.x != 0. {
+                        2. * offset
+                    } else {
+                        offset
+                    };
+                    assert!((d - expected).abs() < 0.0001, "{p:?} {d} {expected}");
+                }
+            }
+        }
+    }
+}
+
+#[path = "support/oracle.rs"]
+mod oracle;
+#[test]
+fn ellipse_slivers_and_real_crossings_survive_hard_boolean_cancellation() {
+    let ellipse = bevy_sdf::Shape::ellipse(10., 5.).unwrap();
+    for (name, operation) in [
+        ("audit-06-ellipse-subtract", Boolean::Subtract),
+        ("audit-06-ellipse-xor", Boolean::Xor),
+    ] {
+        let join = Join {
+            operation,
+            ..Default::default()
+        };
+        for shift in [0., 0.25, 12.] {
+            for y in -6..=6 {
+                for x in -18..=18 {
+                    let x = x as f32 + 0.125;
+                    let a = ellipse.distance([x + shift / 2., y as f32]).unwrap();
+                    let b = ellipse.distance([x - shift / 2., y as f32]).unwrap();
+                    if a.abs().min(b.abs()) < 0.0001 {
+                        continue;
+                    }
+                    let visible =
+                        oracle::reference(name, x.into(), y.into(), 1., shift.into())[0] > 0.;
+                    assert_eq!(join.evaluate(b, a).distance < 0., visible);
+                }
+            }
+        }
+        assert_eq!(oracle::reference(name, -10., 0., 1., 0.25)[0], 1.);
+        assert_eq!(oracle::reference(name, -0.125, 4., 1., 12.)[0], 1.);
+    }
+}

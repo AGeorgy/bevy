@@ -308,3 +308,51 @@ Independent review against `23310c9cf` cleared six findings after correction.
 The three Python checks passed, covering placement receipts, animated coverage and interpretation of noisy or incomplete crossover evidence. Drawing and stock Clippy passed. The live Metal field probe passed including nine smooth derivative anchors. The final [image record](variants.md#compact-domain-repetition) covers all three paths plus independent compact-only checks.
 
 The historical 40-placement probe also passed all six byte-exact comparisons on the final binary. In total the capture checks covered 56 Full HD images. The 14 timed runs and 14 diagnostic processes used a single 110.051-second budget charge. Formal repeats remain deferred under T118d.
+
+## Pre-O14 correctness checks
+
+Starting revision `7118d1025ebc6c075cbcc647ce7a310df88750fe`. An existing separate edit in `examples/ui/sdf_ui_showcase.rs` was present at the start (SHA-256 `f2e08fca8dbee657b69c4027c995cbf5f07b3165e6d91de71b0364b8b0e5963c`). The probes use the existing macOS debug target via SDF Forge with Metal. No timings. [Requirements](../spec.md#four-requirements-before-o14) · [Source rationale](../research.md#correctness-before-o14). Raw local evidence under `/private/tmp/sdf-pre14.B2P1X2` may be reclaimed by the OS.
+
+### T118h · Compound stroke scaling
+
+The original 640 × 320 Metal probe failed on 1,152 of 39,424 initial samples with AA off and on. Errors were confined to scaled top, bottom and hole boundaries. Fixed widths passed. The first implementation passed the perpendicular cuts but review H-R1 identified a paint metric coupled to the stroke selection. H-R2 identified that the 5% comparison allowance must be restricted to the AA edge band.
+
+H-R1 reproduced a change from 131 to 55 in the distance ramp and 112 to 96 in Distance when selecting a scaled width at a sample four screen pixels inside the top. Separate local stroke spans preserve the screen field for fill and inspection. The five stroke selections now give identical ramp and inspection samples. H-R2 tightened all channels outside the one-pixel AA band to one code and checks the opaque backdrop. H-R3 reproduced 77/255 instead of 64/255 on a centered quarter-unit stroke. Geometric normals on segments and arcs now avoid differentiating an unsigned distance at zero. Blur and bloom retain the original fill spread.
+
+The intermediate implementation produced black across the older contour control. Restricting local-band logic to its own shader specialization restored the control, including the green/black/black hole samples. This establishes the effect of the change on the tested path, without identifying a Metal driver cause. The unbounded-control diagnostic remains expected. The `hf` rerun passed 39,424 initial, 45,776 rotated and 39,424 restored perpendicular samples per mode. Independent review cleared H-R1 through H-R3.
+
+Use `docs/agents/sdf-forge build --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml --features drawing --bin strokes --bin contours` from the repository root. Run `target/debug/strokes` and `target/debug/contours` for the older controls. Run `target/debug/strokes <mode>` and `target/debug/strokes <mode> mixed` with `WGPU_BACKEND=metal` and fresh absolute `SDF_EVIDENCE` directories for each of `untuned` and `o06-tiled`. Three 640 × 650 pairs and the additional 128 × 64 mixed implicit ellipse and scaled box pair matched byte for byte. The original controls, 8 compound tests and focused Clippy passed.
+
+### T118i · Hard Boolean cancellation
+
+`i-red.log` records 1,072 unexpected pixels out of 9,600 in the first transparent image across all 12 combinations of operation, coats and AA. The initial geometric identity check cleared those cases while keeping the 0.25-pixel sliver and 12-pixel separation crossing. Nine existing blend profiles also passed. The independent f64 ellipse membership oracle tests parity and subtraction separately from the candidate shader.
+
+Review I-R1 and I-R2 showed that paint-only masks, neutral modifier lists, equal displacement with different paint and singleton wrappers could hide identical geometry. Each case had 292 spurious pixels. I-R3 added an ellipse with semiaxes (8,4) offset by 2 inside a (10,5) cutter. Internal tangency produced 33 unexpected pixels. Moving the inner ellipse another 0.25 pixel left a genuine protrusion. See `ir3-red.log`.
+
+The final seven 600 × 40 pairs in `ir-untuned` and `ir-o06-tiled` matched byte for byte, including restoration. The 30 configurations cover transparent and contrasting backdrops, a surviving sibling and a displaced positive control. The latter asserts visible geometry only, with the expected unsupported implicit precision warning. Nine boundary and nine compound tests, the nine blend profile controls and focused Clippy passed. Independent review cleared I-R1–R3.
+
+Build the same drawing manifest with `--bin compound` and run `target/debug/compound <mode>` in both modes with separate evidence directories. Omit the mode to check the original profiles. The proof compares complete ordered geometry after omitting paint-only finishes. A separate sufficient containment test accepts aligned, unmodified single disks or ellipses sharing a linear map when the normalized L1 center displacement plus the maximum semiaxis ratio is at most 1. No general equivalence of arbitrary implicit programs is claimed.
+
+### T118j · Stroke lens
+
+Case 10 now compares the two stroke transitions to separate f64 ramps. The first 256 × 768 scene failed with 1,356 mismatches at half strength (`j-red.log`). Red fill and green stroke expose the inner ramp and outer alpha independently on a transparent surface. A second set checks stroke-only paint above a sharp checkerboard. A two-pixel stroke checks overlapping ramps, a twelve-pixel stroke separates them and zero width checks suppression. The triangle has a clip. Restoring strength zero must restore the original image.
+
+Review J-R1 found a discontinuity on a quarter-pixel open centerline. The tiny-strength sample dropped from 159 to 64 rather than staying at 159 (`jr-red.log`). The direct open path now keeps its unsigned centerline transition as softness increases. Off-target filtered taps retain their existing two-sided integration. The open line checked 159 at zero and tiny strength, 143 at half, 138 at full, then 159 after restoration. The separate filled lens process retains the earlier control.
+
+The earlier contour control went black with the first lens shader, including simple disk and box controls. Moving implicit refinement after clipping alone did not restore it. Restricting filtered replay to the existing composite stages restored the control. Both composite stages still sample the isolated surface and replay off-target taps. The final `jf` logs show the expected 1/0/0 hole, all 12 appearance/removal controls and 11 exact untuned versus tiled pairs. Open-line center codes were 159, 159, 143, 138, 138, 138, 159. Independent review cleared J-R1 and the composite guard. This is not a claim of equivalence for every off-target filter tap.
+
+With the same drawing manifest build `--bin lens --bin strokes --bin contours --bin appearance`. Run `target/debug/lens <mode>`, `target/debug/lens <mode> filled` and `target/debug/strokes <mode> mixed` in separate processes with fresh evidence paths. The mixed target now includes an active lens. Also run `target/debug/contours` and `target/debug/appearance`. The 13 effects tests and focused Clippy passed. Live cache invalidation remains T118f.
+
+### T118k · Hard compound inspection
+
+The original Distance view gave gray 112 for the center of the ellipse union, consistent with the raw minimum −2 instead of the exposed boundary −3.2. The corresponding Probe view also failed to distinguish the modes. See `k-red2.log`. The control uses semiaxes (5,4) and centers (±c,0) with c = 3, 2, 3. The independent exact value is −4√(1 − c²/25) and the raw value is c − 5. The diagnostic readback preserves the high 24 bits of the float before mapping it to display intensity. It is not a lossless 32-bit readback.
+
+A first unclipped restoration failed, so the final checks include unclipped and clipped inputs. Refinement now replays signed hard geometry without paint. K-R1 forces a single iteration through the real search to check exhaustion. K-R2 checks the fixed outline outside a narrow inspection window. K-R3 initially displayed midgray at both a real zero and a tangent-only intersection. A positive neighbor of a zero is insufficient to certify an exposed boundary. Implicit zero queries require strict samples of both signs within tolerance.
+
+The first integrated replay exposed black output in the older contour fixture, whose only hard query is unsupported. That configuration now signals unsupported precision without enabling projection. The final control passed. The driver-level cause of the earlier black output was not established. Independent review cleared K-R1–R3 and the final shader guards.
+
+The final `kg-*` captures compared 13 pairs including clipped, unclipped, raw, exhausted and tangent controls. For c = 3 and 2, the measured values were −3.2011719 and −3.6679688 against −3.2 and −3.6660607. Approximate mode gave −2 and −3. The actual boundary was gray (128,128,128) and the unsupported grid was amber. Tangent-only contact and exhausted search were violet. The narrow inspection window left the fixed outline four pixels wide. All 21 earlier pairs were repeated under `guard` and matched. After K, H’s Distance code is 96 across all five stroke selections, reflecting the same local distance. The paint ramp remains 131.
+
+### Final focused checks
+
+[Replay commands and diagnostic key](../quickstart.md#pre-o14-correctness-replay). The final `kg-check0` through `kg-check5` logs cover the six drawing probes and their focused checks. SDF Forge ran `test -p bevy_sdf --test boundary` (10) and `test -p bevy_sdf_ui_render --test compound --test effects --test reference` (9, 13 and 7). The renderer library passed 15 tests. Focused Clippy, scoped rustfmt and whitespace checks passed. No ignored tests were counted. Existing strokes, compound, contours, appearance and fields controls passed. No timing, exhaustive matrix, mobile checks, retained-history replay or O14 work ran.

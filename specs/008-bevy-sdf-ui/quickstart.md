@@ -352,3 +352,37 @@ python3 -B specs/008-bevy-sdf-ui/verification/repeat_screen.py "$EVIDENCE/screen
 ```
 
 Both commands accept `--cases` with identifiers such as `repeat-10-animated` or `repeat-100-one`. Fixed suffixes are `half`, `one` and `two`. Large explicit controls require `--large-controls` on both commands and remain deferred. The default 1,000 and 10,000 cases use an independent pixel check at 1× and time only the compact representation. Charge earlier timing attempts with `--spent`. Check `status.json` for missing, cancelled, deferred and inconclusive results. Never infer a crossover from a single development run.
+
+### Pre-O14 correctness replay
+
+These probes are untimed. From the repository root set `EVIDENCE` to a new absolute directory outside the build tree. Use an empty directory for each readback. The ordinary controls run without a selector.
+
+```sh
+set -e
+export CARGO_TARGET_DIR="$PWD/target" WGPU_BACKEND=metal
+docs/agents/sdf-forge build --manifest-path specs/008-bevy-sdf-ui/verification/features/Cargo.toml \
+  --features drawing --bin strokes --bin compound --bin contours --bin appearance --bin lens --bin fields
+for probe in strokes compound contours appearance fields; do
+  mkdir -p "$EVIDENCE/control-$probe"
+  SDF_EVIDENCE="$EVIDENCE/control-$probe" "target/debug/$probe"
+done
+for mode in untuned o06-tiled; do
+  mkdir -p "$EVIDENCE/$mode"
+  export SDF_EVIDENCE="$EVIDENCE/$mode"
+  target/debug/strokes "$mode"
+  target/debug/strokes "$mode" mixed
+  target/debug/compound "$mode"
+  target/debug/lens "$mode"
+  target/debug/lens "$mode" filled
+  target/debug/fields "$mode"
+  target/debug/fields "$mode" boundary
+  mkdir -p "$EVIDENCE/$mode-unclipped"
+  SDF_EVIDENCE="$EVIDENCE/$mode-unclipped" target/debug/fields "$mode" unclipped
+done
+for mode in inspect-raw inspect-raw-tiled inspect-exhausted inspect-exhausted-tiled; do
+  mkdir -p "$EVIDENCE/$mode"
+  SDF_EVIDENCE="$EVIDENCE/$mode" target/debug/fields "$mode"
+done
+```
+
+Compare corresponding RGBA8 files in the two ordinary paths and the two pairs of diagnostic directories. Require matching file sets, dimensions and pixels, and check the numerical assertions in each process. The raw diagnostic packs the high 24 bits of a signed float before the display ramp. Forced exhaustion gives the query one cell visit. Normal hard-compound Distance displays verified values in gray. Probe can draw a green witness. Blue with a varying green channel marks explicit approximation, amber marks unsupported input and violet marks unresolved precision, including budget exhaustion. A missing witness is not a verified exact distance. This does not replace T118f’s retained-history tests.

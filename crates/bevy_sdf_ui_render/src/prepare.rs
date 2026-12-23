@@ -99,11 +99,17 @@ pub(crate) enum Evaluation {
         patterns: bool,
     },
 }
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Default)]
+pub(crate) struct ContourFeatures {
+    implicit: bool,
+    local_bands: bool,
+    inspect: bool,
+}
 impl SpecializedRenderPipeline for Pipeline {
-    type Key = (TextureFormat, u32, Stage, bool, Evaluation);
+    type Key = (TextureFormat, u32, Stage, ContourFeatures, Evaluation);
     fn specialize(
         &self,
-        (format, depth, stage, implicit, evaluation): Self::Key,
+        (format, depth, stage, features, evaluation): Self::Key,
     ) -> RenderPipelineDescriptor {
         RenderPipelineDescriptor {
             label: Some("fullscreen SDF UI".into()),
@@ -127,7 +133,9 @@ impl SpecializedRenderPipeline for Pipeline {
                 },
                 shader_defs: vec![
                     ShaderDefVal::UInt("SDF_DEPTH".into(), depth),
-                    ShaderDefVal::Bool("SDF_IMPLICIT".into(), implicit),
+                    ShaderDefVal::Bool("SDF_IMPLICIT".into(), features.implicit),
+                    ShaderDefVal::Bool("SDF_PROJECTION".into(), features.inspect),
+                    ShaderDefVal::Bool("SDF_LOCAL_BANDS".into(), features.local_bands),
                     ShaderDefVal::Bool("SDF_BOUNDS".into(), evaluation != Evaluation::Full),
                     ShaderDefVal::Bool("SDF_TILED".into(), evaluation == Evaluation::Mask),
                     ShaderDefVal::Bool("SDF_LISTS".into(), evaluation == Evaluation::Lists),
@@ -369,7 +377,8 @@ pub(crate) fn prepare(
                     Item::Shape(Shape::Polyline(line)) => line.points().len(),
                     _ => 0,
                 };
-                n.checked_add(contour.as_ref().map_or(0, Vec::len))?
+                n.checked_add(contour.screen.as_ref().map_or(0, Vec::len))?
+                    .checked_add(contour.stroke.as_ref().map_or(0, Vec::len))?
                     .checked_add(1)?
                     .checked_add(leaf.clips.rects()?.len())?
                     .checked_add(leaf.layers.len().checked_mul(2)?)?
@@ -398,11 +407,16 @@ pub(crate) fn prepare(
         let mut layers: &[(Entity, f32)] = &[];
         let mut continuous = true;
         let mut hard = true;
-        let mut implicit = false;
+        let mut features = ContourFeatures::default();
         let patterns = experiment.as_ref().is_some_and(|e| e.patterns);
         let mut counts = [0usize; 6];
         let mut compact = [0usize; 4];
-        for (i, (leaf, contour)) in leaves.iter().zip(contours).enumerate() {
+        for (i, (leaf, prepared)) in leaves.iter().zip(contours).enumerate() {
+            let Contours {
+                screen: contour,
+                stroke: local,
+                cancelled,
+            } = prepared;
             match &leaf.geometry {
                 Item::Shape(s) if leaf.operand => {
                     use bevy_sdf::modifiers::Operation;
@@ -525,7 +539,9 @@ pub(crate) fn prepare(
                             count as f32,
                         )
                     });
-                    (11, detail)
+                    // A negative decoration tag is a proof about both complete
+                    // operands. It cannot be inferred from equal sample values.
+                    (11, if cancelled { Vec4::NEG_X } else { detail })
                 }
                 Item::Finish => {
                     if !leaf.operand {
@@ -689,8 +705,46 @@ pub(crate) fn prepare(
                 record.stroke = Vec4::new(paint.red, paint.green, paint.blue, paint.alpha);
             }
             if matches!(leaf.geometry, Item::Finish) && !leaf.operand {
-                if contour.is_none() && hard && leaf.stroke.is_some() {
-                    implicit |= continuous;
+                let scaled = hard && local_outline(leaf);
+                // Finish records store the number of local spans plus one.
+                // Negative means that a local implicit search is required.
+                if hard && (scaled || local.is_some()) {
+                    features.local_bands = true;
+                    record.edges.w = local.as_ref().map_or(-1., |v| v.len() as f32 + 1.);
+                }
+                if hard && diagnostic(leaf) {
+                    let local_metric = anisotropic(leaf);
+                    let search = if local_metric {
+                        local.is_none()
+                    } else {
+                        contour.is_none()
+                    };
+                    // An unsupported field needs only the status overlay.
+                    // Keep the projection solver out of otherwise ordinary
+                    // stroke pipelines, even with a Probe on that field.
+                    features.inspect |= !search || continuous || leaf.approximate;
+                    features.implicit |= search && continuous;
+                    // Finish has no copy descriptor. Use its free z lane to
+                    // carry hard-inspection status and optional test controls.
+                    record.inspect.z = 1
+                        | (u32::from(leaf.approximate) * 2)
+                        | experiment.as_ref().map_or(0, |e| e.inspection_flags())
+                        | (u32::from(search && !continuous) * 16)
+                        | (u32::from(local_metric) * 32);
+                }
+                let needs_search = if scaled {
+                    local.is_none()
+                } else {
+                    contour.is_none()
+                };
+                if needs_search
+                    && hard
+                    && leaf.stroke.is_some_and(|s| match s.width {
+                        StrokeWidth::Scaled(w) => w.get() > 0.,
+                        StrokeWidth::Fixed(w) => w.get() > 0.,
+                    })
+                {
+                    features.implicit |= continuous;
                     record.filter.y = if continuous {
                         1
                     } else {
@@ -710,6 +764,7 @@ pub(crate) fn prepare(
                 };
                 record.info.w = spans.len() as u32;
             }
+            record.info.w += local.as_ref().map_or(0, |v| v.len() as u32);
             // filter.z belongs to the implicit solver on Finish records only.
             // Independent shapes can use it for an optional style-buffer index.
             if let Some(extent) = guards.and_then(|g| g[i]) {
@@ -744,7 +799,7 @@ pub(crate) fn prepare(
                 }
             }
             records.push(record);
-            for span in contour.into_iter().flatten() {
+            for span in contour.into_iter().chain(local).flatten() {
                 let (bounds, sweep) = match span {
                     Span::Line(a, b) => (Vec4::new(a.x, a.y, b.x, b.y), -1.),
                     Span::Arc {
@@ -863,6 +918,9 @@ pub(crate) fn prepare(
         if tracking && !matches!(evaluation, Evaluation::Candidates { .. }) {
             *history = None;
         }
+        if let Some(exp) = experiment.as_deref_mut() {
+            exp.inspected = features.inspect;
+        }
         let style_bytes = styles.len() as u64 * 16;
         if let Some(e) = experiment.as_deref_mut() {
             let headers = if matches!(evaluation, Evaluation::Candidates { .. }) {
@@ -948,7 +1006,7 @@ pub(crate) fn prepare(
                     } else {
                         Stage::Source
                     },
-                    implicit,
+                    features,
                     Evaluation::Full,
                 ),
             );
@@ -1014,7 +1072,13 @@ pub(crate) fn prepare(
                 let present = variants.specialize(
                     &cache,
                     &pipeline,
-                    (format, 1, Stage::Present, false, Evaluation::Full),
+                    (
+                        format,
+                        1,
+                        Stage::Present,
+                        ContourFeatures::default(),
+                        Evaluation::Full,
+                    ),
                 );
                 let key = (view, target_id, dims, format, present);
                 let allocate = || {
@@ -1065,7 +1129,7 @@ pub(crate) fn prepare(
                                 TextureFormat::Rgba32Float,
                                 1,
                                 Stage::Reproject,
-                                false,
+                                ContourFeatures::default(),
                                 Evaluation::Full,
                             ),
                         );
@@ -1160,7 +1224,7 @@ pub(crate) fn prepare(
         let id = variants.specialize(
             &cache,
             &pipeline,
-            (output, peak, stage, implicit, evaluation),
+            (output, peak, stage, features, evaluation),
         );
         draws.0.insert(
             view,
@@ -1243,17 +1307,176 @@ fn ordered_ranges(records: &[Record], limit: usize) -> Option<Vec<core::ops::Ran
     Some(ranges)
 }
 
-// Keep the full expression until the outer finish. An internal join can
-// change the exposed spans of a later intersection or subtraction.
-fn prepare_contours(items: &[Leaf]) -> Vec<Option<Vec<Span>>> {
-    let mut stack: Vec<Option<Boundary>> = Vec::new();
+// Under a similarity both metrics differ by a single scalar. Otherwise a
+// scaled outline is the transformed band around the local exposed contour.
+fn local_outline(item: &Leaf) -> bool {
+    if item.operand
+        || !matches!(item.geometry, Item::Finish)
+        || !item
+            .stroke
+            .is_some_and(|s| matches!(s.width, StrokeWidth::Scaled(w) if w.get()>0.))
+    {
+        return false;
+    }
+    anisotropic(item)
+}
+fn diagnostic(item: &Leaf) -> bool {
+    matches!(
+        item.inspection,
+        bevy_sdf_ui::SdfInspection::Distance | bevy_sdf_ui::SdfInspection::Probe
+    )
+}
+fn anisotropic(item: &Leaf) -> bool {
+    let m = item.inverse.matrix2;
+    let x = m.x_axis;
+    let y = m.y_axis;
+    let tolerance = 1e-6 * x.length_squared().max(y.length_squared());
+    (x.length_squared() - y.length_squared()).abs() > tolerance || x.dot(y).abs() > tolerance
+}
+
+#[derive(Default)]
+struct Contours {
+    screen: Option<Vec<Span>>,
+    stroke: Option<Vec<Span>>,
+    cancelled: bool,
+}
+
+// Keep screen-space geometry for fill, effects and inspection regardless
+// of stroke. Only nonuniform scaled outlines need a second contour set.
+fn prepare_contours(items: &[Leaf]) -> Vec<Contours> {
     let mut contours = Vec::with_capacity(items.len());
-    for item in items {
-        let mut spans = None;
+    for program in items.split_inclusive(|l| !l.operand) {
+        let Some(last) = program.last() else { continue };
+        let offset = contours.len();
+        contours.resize_with(offset + program.len() - 1, Contours::default);
+        let mut result = Contours::default();
+        if matches!(last.geometry, Item::Finish) {
+            result.screen = exposed(program, None, &mut contours[offset..]);
+            if local_outline(last) || diagnostic(last) && anisotropic(last) {
+                result.stroke = exposed(
+                    program,
+                    Some(last.inverse * Affine2::from_translation(-last.origin)),
+                    &mut contours[offset..],
+                );
+            }
+        }
+        contours.push(result);
+    }
+    contours
+}
+// Exact structural identity is sufficient for hard cancellation. Entity IDs,
+// opacity and paint cannot affect the geometry. A difference is inconclusive:
+// keep the full operation even when two boundaries touch at a sample.
+fn geometry_steps(program: &[Leaf]) -> impl Iterator<Item = &Leaf> {
+    program
+        .iter()
+        .filter(|l| !matches!(l.geometry, Item::Finish))
+}
+
+fn displacement(leaf: &Leaf) -> Option<([u32; 2], &[bevy_sdf_ui::SdfFill], [f32; 3])> {
+    leaf.mask
+        .as_ref()
+        .map(bevy_sdf_ui::SdfMask::data)
+        .filter(|(_, _, d)| *d != [0.; 3])
+}
+
+fn same_displacement(a: &Leaf, b: &Leaf) -> bool {
+    match (displacement(a), displacement(b)) {
+        (None, None) => true,
+        (Some((size, x, amp)), Some((size_b, y, other)))
+            if size == size_b && a.size == b.size && amp == other =>
+        {
+            x.iter().zip(y).all(|(x, y)| {
+                let (x, y) = (x.color(), y.color());
+                (amp[0] == 0. || x.red == y.red)
+                    && (amp[1] == 0. || x.green == y.green)
+                    && (amp[2] == 0. || x.blue == y.blue)
+            })
+        }
+        _ => false,
+    }
+}
+
+fn edits(leaf: &Leaf) -> &[bevy_sdf::modifiers::Modifier] {
+    leaf.edits.as_ref().map_or(&[], |e| e.0.as_slice())
+}
+
+fn same_geometry(left: &[Leaf], right: &[Leaf]) -> bool {
+    let mut right = geometry_steps(right);
+    geometry_steps(left).all(|a| {
+        let Some(b) = right.next() else { return false };
+        match (&a.geometry, &b.geometry) {
+            (Item::Shape(sa), Item::Shape(sb)) => {
+                let copies = match (&a.copies, &b.copies) {
+                    (Some(x), Some(y)) => {
+                        x.0.layout() == y.0.layout()
+                            && x.0.replacements() == y.0.replacements()
+                            && x.0.copies() == y.0.copies()
+                    }
+                    (None, None) => true,
+                    _ => false,
+                };
+                sa == sb
+                    && a.inverse == b.inverse
+                    && a.origin == b.origin
+                    && edits(a) == edits(b)
+                    && same_displacement(a, b)
+                    && copies
+            }
+            (Item::Combine(x), Item::Combine(y)) => {
+                x == y
+                    && a.inverse == b.inverse
+                    && a.decoration.map(|d| d.0) == b.decoration.map(|d| d.0)
+            }
+            (Item::Empty, Item::Empty) => true,
+            _ => false,
+        }
+    }) && right.next().is_none()
+}
+
+// Sufficient, not necessary: after normalizing the cutter to a unit disk,
+// the translated base fits inside a disk of radius max(a.x/b.x,a.y/b.y).
+// Bound the center displacement by its L1 length in those coordinates.
+// Products in f64 preserve tangency for aligned f32 inputs without an
+// epsilon that could erase a nearby sliver.
+fn covered_ellipse(base: &[Leaf], cutter: &[Leaf]) -> bool {
+    fn ellipse(items: &[Leaf]) -> Option<(&Leaf, f64, f64)> {
+        let mut steps = geometry_steps(items);
+        let item = steps.next()?;
+        if steps.next().is_some()
+            || !edits(item).is_empty()
+            || item.copies.is_some()
+            || displacement(item).is_some()
+        {
+            return None;
+        }
+        let (x, y) = match item.geometry {
+            Item::Shape(Shape::Ellipse(x, y)) => (x.get(), y.get()),
+            Item::Shape(Shape::Circle(r)) => (r.get(), r.get()),
+            _ => return None,
+        };
+        (x > 0. && y > 0.).then_some((item, f64::from(x), f64::from(y)))
+    }
+    let (Some((a, ax, ay)), Some((b, bx, by))) = (ellipse(base), ellipse(cutter)) else {
+        return false;
+    };
+    if a.inverse.matrix2 != b.inverse.matrix2 || a.origin != b.origin {
+        return false;
+    }
+    let delta = (a.inverse.translation.as_dvec2() - b.inverse.translation.as_dvec2()).abs();
+    delta.x * by + delta.y * bx <= bx * by - (ax * by).max(ay * bx)
+}
+
+fn exposed(items: &[Leaf], local: Option<Affine2>, prepared: &mut [Contours]) -> Option<Vec<Span>> {
+    use bevy_sdf::composition::Boolean;
+    let mut stack: Vec<(usize, Option<Boundary>)> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
         match &item.geometry {
             Item::Shape(s) if item.operand => {
-                let transform = Affine2::from_translation(item.origin) * item.inverse.inverse();
-                stack.push(
+                let world = Affine2::from_translation(item.origin) * item.inverse.inverse();
+                let transform = local.map_or(world, |t| t * world);
+                stack.push((
+                    i,
                     if item.copies.is_some()
                         || item.edits.is_some()
                         || item.mask.as_ref().is_some_and(|m| m.data().2 != [0.; 3])
@@ -1262,26 +1485,37 @@ fn prepare_contours(items: &[Leaf]) -> Vec<Option<Vec<Span>>> {
                     } else {
                         Boundary::new(s, transform)
                     },
-                );
+                ));
             }
-            Item::Empty => stack.push(Some(Boundary::empty())),
+            Item::Empty => stack.push((i, Some(Boundary::empty()))),
             Item::Combine(join) => {
-                let b = stack.pop().flatten();
-                let a = stack.pop().flatten();
-                stack.push(if join.strength.get() == 0. && item.decoration.is_none() {
+                let (right, b) = stack.pop()?;
+                let (left, a) = stack.pop()?;
+                let hard = join.strength.get() == 0. && item.decoration.is_none();
+                if local.is_none()
+                    && hard
+                    && matches!(join.operation, Boolean::Subtract | Boolean::Xor)
+                {
+                    let (base, cutter) = (&items[left..right], &items[right..i]);
+                    prepared[i].cancelled = same_geometry(base, cutter)
+                        || (join.operation == Boolean::Subtract && covered_ellipse(base, cutter));
+                }
+                let boundary = if prepared[i].cancelled {
+                    Some(Boundary::empty())
+                } else if hard {
                     a.zip(b).map(|(a, b)| a.apply(b, join.operation))
                 } else {
                     None
-                });
+                };
+                stack.push((left, boundary));
             }
             Item::Finish if !item.operand => {
-                spans = stack.pop().flatten().map(|b| b.exposed());
+                return stack.pop()?.1.map(|b| b.exposed());
             }
             _ => {}
         }
-        contours.push(spans);
     }
-    contours
+    None
 }
 
 // Close inner layers first. Adjacent siblings share the same accumulated color.

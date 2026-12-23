@@ -68,6 +68,8 @@ pub struct Experiment {
     pub(crate) crop: bool,
     pub(crate) patterns: bool,
     compact: bool,
+    inspection: Option<&'static str>,
+    pub(crate) inspected: bool,
     repeated: bool,
     pub(crate) pan: Option<pan_zoom::Policy>,
     requested: Mode,
@@ -136,7 +138,16 @@ impl Experiment {
             "o12-world" => Some(pan_zoom::Policy::World),
             _ => None,
         };
+        let inspection = [
+            "inspect-raw",
+            "inspect-raw-tiled",
+            "inspect-exhausted",
+            "inspect-exhausted-tiled",
+        ]
+        .into_iter()
+        .find(|&v| v == name);
         let requested = match name {
+            _ if inspection.is_some()=>if name.ends_with("-tiled"){Mode::Direct}else{Mode::Untuned},
             _ if fixed.is_some() || pan.is_some()=>Mode::Direct,
             "untuned" => Mode::Untuned,
             "o02-grid" => Mode::Grid,
@@ -166,6 +177,7 @@ impl Experiment {
         };
         Ok(Self {
             requested,
+            inspection,
             fixed,
             patterns: name == "o13-patterns",
             compact: name == "o13-compact",
@@ -188,6 +200,9 @@ impl Experiment {
     }
     /// Name supplied by the experiment runner.
     pub fn requested(&self) -> &'static str {
+        if let Some(mode) = self.inspection {
+            return mode;
+        }
         if self.compact {
             return "o13-compact";
         }
@@ -203,6 +218,13 @@ impl Experiment {
     }
     /// Executed implementation for this scene.
     pub fn actual(&self) -> &'static str {
+        if let Some(mode) = self.inspection
+            && self.inspected
+            && self.actual == self.requested
+            && (self.actual == Mode::Untuned || self.tiles().is_some())
+        {
+            return mode;
+        }
         if self.actual == Mode::Direct {
             if self.tiles().is_some_and(|t| {
                 t.pan_zoom.is_some()
@@ -221,6 +243,9 @@ impl Experiment {
     }
     /// Missing support never counts as engagement.
     pub fn fallback(&self) -> Option<&'static str> {
+        if self.inspection.is_some() && self.actual() != self.requested() {
+            return Some("No matching hard inspection");
+        }
         if (self.patterns || self.compact)
             && self.actual == Mode::Direct
             && self.actual() != self.requested()
@@ -284,6 +309,9 @@ impl Experiment {
     }
     /// Distinguish active guards from viewport-wide fallback.
     pub fn engaged(&self) -> bool {
+        if self.inspection.is_some() {
+            return self.fallback().is_none();
+        }
         if self.patterns || self.compact {
             return self.fallback().is_none();
         }
@@ -357,6 +385,7 @@ use bevy_sdf::Shape;
 impl Experiment {
     pub(crate) fn begin(&mut self) {
         self.actual = Mode::Untuned;
+        self.inspected = false;
         self.rejected = 0;
         self.limits.clear();
         self.bounded = 0;
@@ -366,6 +395,13 @@ impl Experiment {
         self.crop = false;
         self.repeated = false;
         self.reductions = [0; 5];
+    }
+    pub(crate) fn inspection_flags(&self) -> u32 {
+        match self.inspection {
+            Some(m) if m.starts_with("inspect-raw") => 4,
+            Some(_) => 8,
+            None => 0,
+        }
     }
     pub(crate) fn reduce_blur(&self) -> bool {
         self.crop && self.reductions[1] > 0

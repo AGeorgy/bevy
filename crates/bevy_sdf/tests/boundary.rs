@@ -160,3 +160,51 @@ fn refine_warped_contour_and_enclosed_island() {
         PrecisionError::Unsupported
     );
 }
+
+#[test]
+fn no_span_ellipse_intersection_is_not_a_cancellation_witness() {
+    let ellipse = Shape::ellipse(10., 5.).unwrap();
+    // These controls intentionally exercise geometry without analytic spans.
+    assert!(Boundary::new(&ellipse, Affine2::IDENTITY).is_none());
+    let field = |x: f32, y: f32| ellipse.distance([x, y]).unwrap();
+    assert!(field(6., 4.).abs() < 1e-4);
+    assert_eq!(field(6., 4.), field(-6., 4.));
+    assert!(field(5.875, 4.) < 0. && field(-6.125, 4.) > 0.);
+    assert!(field(-9.875, 0.) < 0. && field(-10.125, 0.) > 0.);
+}
+
+#[test]
+fn ellipse_union_origin_uses_exposed_boundary_and_bounded_queries_report_limits() {
+    use bevy_sdf::{boundary::PrecisionError, modifiers::Modifier};
+    let shape = Shape::ellipse(5., 4.).unwrap();
+    // On the right ellipse's exposed half x>=0, squared distance to
+    // the origin is x² + 16*(1-(x-c)²/25), increasing for x>=0.
+    // The global minimum is therefore the intersection on the y axis.
+    for c in [2., 3.] {
+        let y = 4. * (1_f32 - c * c / 25.).sqrt();
+        let raw = shape.distance([c, 0.]).unwrap();
+        assert!((raw - (c - 5.)).abs() < 0.00001);
+        assert!(y > raw.abs());
+        for x in [-c, c] {
+            assert!(shape.distance([x, y]).unwrap().abs() < 0.00001);
+            assert!(shape.distance([x, y + 0.001]).unwrap() > 0.);
+            assert!(shape.distance([x, y - 0.001]).unwrap() < 0.);
+        }
+        let query = Vec2::new(c, 0.);
+        assert_eq!(
+            shape.refine_distance(query, &[], 0.25, 0.001).unwrap_err(),
+            PrecisionError::Unresolved
+        );
+        assert_eq!(
+            shape
+                .refine_distance(
+                    query,
+                    &[Modifier::grid([512.; 2], [0.; 2]).unwrap()],
+                    8.,
+                    0.001
+                )
+                .unwrap_err(),
+            PrecisionError::Unsupported
+        );
+    }
+}

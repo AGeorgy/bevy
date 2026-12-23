@@ -46,3 +46,16 @@ The reviewed source is **fix(sdf-ui): preserve antialiasing width at borders and
 [The SHA-256 manifest](gate-c.sha256) identifies the version-one inputs, contracts, dependency locks, scalar oracle and four retained binaries. All 39 entries verified against the workspace and the local snapshot. All four binary hashes also matched the earlier final rebuild record in [stock.md](stock.md). From the repository root, run `shasum -a 256 -c specs/008-bevy-sdf-ui/evidence/gate-c.sha256` before using these inputs again. A mismatch requires investigation before reusing the evidence.
 
 Local evidence root on the review Mac is `/private/tmp/sdf-correctness.KwE3uj`. The `gate-c` subdirectory holds local copies, `continuous.html` packages the replay, `gate-check.log` records comparisons and `coincident` contains the extra fixture. These temporary files may be cleared by macOS. The manifest and Git identities are the durable records.
+
+## Pre-O14 retrospective gate
+
+**Passed for the four specified local cases.** The [requirements](../spec.md#four-requirements-before-o14) were checked against the working changes from `7118d1025` using SDF Forge on Apple M1 Pro Metal, macOS debug. This supplements the historical gate above. It does not replace the frozen identities. See [test details and intermediate failures](tests.md#pre-o14-correctness-checks) and [reproduction](../quickstart.md#pre-o14-correctness-replay).
+
+| Task | Original failure | Corrected and independently reviewed outcome |
+|---|---|---|
+| T118h · STROKE | 1,152 unexpected samples in the initial axis-aligned probe | Scaled 4-unit outlines measure 8 pixels at sides and 4 at top and bottom. Fixed remains 4. Rotation, cutout, subpixel AA, paint invariance and restoration passed. Three frame pairs. |
+| T118i · CANCEL | 1,072 unexpected pixels for coincident ellipses | Seven pairs preserve both backgrounds through hard subtraction and XOR, including wrappers, neutral masks and internal tangency. Distinct crossings, slivers and a surviving sibling remained visible. |
+| T118j · LENS | 1,356 mismatches at half strength | Seven moving stroke frames, three filled controls and one shared mixed frame matched. The individual transitions, narrow combined alpha, clipping, checkerboard, open-line continuity and restoration passed. |
+| T118k · PRECISION | Exact inspection displayed the operand minimum | Thirteen pairs distinguished exact, approximate, unsupported and unresolved cases in Distance and Probe with and without a stroke. Maximum observed absolute error at the two numeric anchors was below 0.002 render pixel. |
+
+The final 34 pairs (68 frames) matched byte for byte between untuned and O06 tiled rendering or their paired diagnostic variants. Each task also has separate reference assertions. The mixed frame is counted once. Review checked the source techniques, implementation, tests and fixes against the starting revision. No outstanding review blocker remained. Bounded implicit queries can explicitly report unresolved results. Cancellation proofs are sufficient conditions, not a general equivalence solver. The covered poses do not establish live cache invalidation (T118f), other devices, performance or general visual parity.

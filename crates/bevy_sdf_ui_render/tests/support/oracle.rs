@@ -33,6 +33,16 @@ fn segment(x: f64, y: f64, a: [f64; 2], b: [f64; 2]) -> f64 {
     let t = (((x - a[0]) * u + (y - a[1]) * v) / (u * u + v * v)).clamp(0., 1.);
     radial(x - a[0] - t * u, y - a[1] - t * v)
 }
+/// Individual edge coverages, ordered from the interior to the exterior.
+pub fn lens_ramps(distance: f64, width: f64, spread: f64) -> [f64; 2] {
+    [-width / 2., width / 2.].map(|edge| {
+        if spread == 0. {
+            mask(distance - edge)
+        } else {
+            (0.5 + (edge - distance) / spread).clamp(0., 1.)
+        }
+    })
+}
 pub fn reference(case: &str, x: f64, y: f64, scale: f64, time: f64) -> [f64; 4] {
     let value = match case {
         "audit-01" => {
@@ -75,6 +85,21 @@ pub fn reference(case: &str, x: f64, y: f64, scale: f64, time: f64) -> [f64; 4] 
                 0.
             }
         }
+        "audit-06-ellipse-xor" | "audit-06-ellipse-subtract" => {
+            let inside = |cx: f64| ((x - cx) / 10.).powi(2) + (y / 5.).powi(2) <= 1.;
+            let a = inside(-time / 2.);
+            let b = inside(time / 2.);
+            let visible = if case.ends_with("xor") {
+                a != b
+            } else {
+                a && !b
+            };
+            if visible {
+                1.
+            } else {
+                0.
+            }
+        }
         "audit-06" => {
             if (x < 0.) != (y < 0.) {
                 1.
@@ -95,11 +120,7 @@ pub fn reference(case: &str, x: f64, y: f64, scale: f64, time: f64) -> [f64; 4] 
             let v = y.abs() - 5.;
             let d = radial(u.max(0.), v.max(0.)) + u.max(v).min(0.) - 2.;
             let softness = 4. * (0.5 - (radial(x - 10. * time.sin(), y) - 8.) / 3.).clamp(0., 1.);
-            if softness == 0. {
-                mask(d)
-            } else {
-                (0.5 - d / (2. * softness)).clamp(0., 1.)
-            }
+            lens_ramps(d, 0., 2. * softness)[0]
         }
         "audit-11" => {
             let points = [[-10., -10.], [10., 10.], [-10., 10.], [10., -10.]];

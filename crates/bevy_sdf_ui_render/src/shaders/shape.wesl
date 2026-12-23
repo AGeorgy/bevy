@@ -6,9 +6,9 @@ import package::shaders::variants::tiled::{draw_range,quad_step};
 import package::shaders::variants::lists::{list_word,list_range,list_seek};
 import package::shaders::variants::patterns::{folded_point,search,regular,replacement,advance_cell,Placement};
 import package::shaders::variants::grid::{tile_row,tile_contains};
-import package::shaders::paint::{coverage, coats};
+import package::shaders::paint::{coverage, coats, stroke_ramps};
 
-import package::shaders::boundary::{span_distance,interval_bounds};
+import package::shaders::boundary::{span_distance,span_normal,span_point,interval_bounds};
 import package::shaders::composition::{Sample,sample_field,combine_decorated,combine_gradient};
 
 import package::shaders::boxes::{corner_distance,disk_hull};
@@ -20,7 +20,7 @@ import package::shaders::lights::illuminated;
 import package::shaders::effects::{softness,finish_surface,decorate,mask_at};
 
 import package::shaders::modifiers::{domain,distance_edits,pullback};
-import package::shaders::fields::{inspect_field,unit,nearer,trace_gradient,cross_gradient,ellipse_gradient,parabola_gradient};
+import package::shaders::fields::{inspect_field,show_projection,unit,nearer,trace_gradient,cross_gradient,ellipse_gradient,parabola_gradient};
 const STACK_DEPTH: u32 = constants::SDF_DEPTH;
 
 struct Record {
@@ -441,11 +441,104 @@ fn compound_sample(start:u32,finish:u32,pixel:vec2<f32>,normal:vec2<f32>)->Sampl
     return operands[0];
 }
 
+// Keep the original screen field for fill and effects. Local outlines
+// have their own exposed spans appended after the screen spans.
+fn screen_spans(leaf:Record)->u32{
+    var count=leaf.info.w;
+    @if(SDF_LOCAL_BANDS) {count-=u32(max(leaf.edges.w-1.0,0.0));}
+    return count;
+}
+
+@if(SDF_LOCAL_BANDS)
+fn local_stroke(leaf:Record,first:u32,pixel:vec2<f32>,d:f32,spread:f32)->vec2<f32>{
+    if leaf.info.x!=12u || leaf.info.z==1u || leaf.edges.w<=0.0 || (leaf.params.y==2.0 && d<0.0){return vec2(d,spread);}
+    let p=local_point(leaf,pixel);
+    var nearest=1e30;
+    var slope=1.0;
+    for(var i=screen_spans(leaf);i<leaf.info.w;i++){
+        let edge=scene[first+i];
+        let value=span_distance(p,edge.bounds,edge.params.x);
+        if value<nearest{
+            nearest=value;
+            // Pull the closest span's local unit normal back to pixels.
+            let n=span_normal(p,edge.bounds,edge.params.x);
+            slope=max(0.000001,leaf.x.w*length(n.x*leaf.x.xy+n.y*leaf.y.xy));
+        }
+    }
+    return vec2(select(nearest,-nearest,d<=0.0)*leaf.x.w,leaf.edges.z*slope);
+}
+
+fn lens_spread(leaf:Record,p:vec2<f32>)->f32{
+    if leaf.style.w==0u {return 0.0;}
+    let units=select(1.0,leaf.x.w,leaf.info.x==12u || leaf.info.z==1u);
+    return 2.0*units*softness(leaf.style.w,p);
+}
+
+fn band_radius(leaf:Record,p:vec2<f32>)->f32{
+    var reach=leaf.edges.z;
+    @if(SDF_LOCAL_BANDS)
+    if leaf.edges.w<0.0{
+        reach*=leaf.x.w*sqrt(dot(leaf.x.xy,leaf.x.xy)+dot(leaf.y.xy,leaf.y.xy));
+    }
+    return max(abs(leaf.edges.x),abs(leaf.edges.y))+reach+0.5*lens_spread(leaf,p)+1.0;
+}
+
+// The implicit solver only accepts hard, undecorated expressions. It
+// needs the signed scalar and empty identities, never a material replay.
+@if(SDF_IMPLICIT)
+fn hard_field(start:u32,finish:u32,pixel:vec2<f32>)->f32{
+    var values:array<f32,STACK_DEPTH>;
+    var empty:array<bool,STACK_DEPTH>;
+    var depth=0u;
+    var cursor=start;
+    while cursor<finish {
+        let item=scene[cursor];
+        let k=item.info.x;
+        if k==11u {
+            depth-=1u;
+            let i=depth-1u;
+            let op=u32(item.params.x);
+            let a=values[i];
+            let b=values[depth];
+            if item.bounds.x<0.0 {
+                empty[i]=true;
+            }else if empty[i] || empty[depth] {
+                if op==1u {empty[i]=true;}
+                else if op!=2u && empty[i] {
+                    empty[i]=empty[depth];
+                    values[i]=b;
+                }
+            }else{
+                switch op{
+                    case 1u:{values[i]=max(a,b);}
+                    case 2u:{values[i]=max(a,-b);}
+                    case 3u:{values[i]=min(max(a,-b),max(b,-a));}
+                    default:{values[i]=min(a,b);}
+                }
+            }
+        }else if k<11u || k>14u{
+            var absent=k==10u || item.edits.z!=0u || (k<4u && any(item.bounds.xy<=vec2(0.0)));
+            if k==5u || k==6u {absent=absent || item.bounds.y<=0.0 || (k==5u && item.bounds.w<=0.0);}
+            empty[depth]=absent;
+            if !absent {values[depth]=field(item,local_point(item,pixel),cursor+1u)*item.x.w;}
+            depth+=1u;
+        }
+        cursor+=1u+item.info.w+item.info.y;
+    }
+    return values[0];
+}
+
 // Nearest exposed zero of a continuous hard expression in the stroke band.
 // A strict sign change witnesses a crossing, a tangent zero alone does not.
 // Return the raw field and an unresolved flag on exhaustion.
 @if(SDF_IMPLICIT)
-fn refine_band(start:u32,finish:u32,p:vec2<f32>,d:f32,radius:f32)->vec2<f32>{
+fn refine_band(start:u32,finish:u32,p:vec2<f32>,d:f32,radius:f32,query:bool)->vec4<f32>{
+    let group=scene[finish];
+    var metric=mat2x2<f32>(vec2(1.0,0.0),vec2(0.0,1.0));
+    if select(group.edges.w<0.0,(group.inspect.z&32u)!=0u,query) {
+        metric=mat2x2<f32>(screen_vector(group,vec2(1.0,0.0))/group.x.w,
+                           screen_vector(group,vec2(0.0,1.0))/group.x.w);
+    }
     var variation=1.0;
     var cursor=start;
     while cursor<finish {
@@ -453,7 +546,9 @@ fn refine_band(start:u32,finish:u32,p:vec2<f32>,d:f32,radius:f32)->vec2<f32>{
         let k=item.info.x;
         if k<10u || k>14u {
             // Frobenius norm bounds the inverse transform's spectral norm.
-            let norm=sqrt(dot(item.x.xy,item.x.xy)+dot(item.y.xy,item.y.xy));
+            let x=item.x.xy*metric;
+            let y=item.y.xy*metric;
+            let norm=sqrt(dot(x,x)+dot(y,y));
             var reach=length(local_point(item,p))+1.414214*radius*norm;
             var bound=norm*item.x.w;
             for(var i=item.edits.y;i>0u;i--){
@@ -467,30 +562,49 @@ fn refine_band(start:u32,finish:u32,p:vec2<f32>,d:f32,radius:f32)->vec2<f32>{
         }
         cursor+=1u+item.info.w+item.info.y;
     }
-    if abs(d)>variation*(radius+0.0001){return vec2(d,0.0);}
+    if abs(d)>variation*(radius+0.0001){return vec4(d,select(0.0,2.0,query),0.0,0.0);}
     var cells:array<vec3<f32>,52>;
     cells[0]=vec3(0.0,0.0,radius);
     var count=1u;
     var best=radius;
+    var witness=vec2(0.0);
     var uncertain=radius;
-    let tolerance=0.015625;
+    // The operator norm is at most the sum of column lengths. Budget
+    // under .01 physical pixel including the final crossing bracket.
+    let tolerance=select(0.015625,0.008/max(1.0,length(metric[0])+length(metric[1])),query);
+    let budget=select(select(2048u,4096u,query),1u,query && (group.inspect.z&8u)!=0u);
+    @if(SDF_PROJECTION)
+    if query && d==0.0 && budget>1u {
+        // A tangent intersection also has a zero. Only report an exposed
+        // contour if opposite strict signs bracket it inside the error disk.
+        var interior=false;
+        var exterior=false;
+        for(var i=0u;i<9u;i++){
+            let dir=vec2<f32>(vec2(i%3u,i/3u))-1.0;
+            let nearby=hard_field(start,finish,p+metric*dir*(0.5*tolerance));
+            interior=interior || nearby<0.0;
+            exterior=exterior || nearby>0.0;
+        }
+        return vec4(0.0,select(2.0,0.0,interior && exterior),0.0,0.0);
+    }
     let side=select(1.0,-1.0,d<=0.0);
-    for(var step=0u;step<2048u && count>0u;step++){
+    for(var step=0u;step<budget && count>0u;step++){
         count-=1u;
         let cell=cells[count];
         let bounds=interval_bounds(cell,variation);
         if bounds.x>=best-tolerance {continue;}
-        let value=compound_sample(start,finish,p+cell.xy,vec2(0.0)).d;
+        let value=hard_field(start,finish,p+metric*cell.xy);
         if abs(value)>bounds.y {continue;}
         if value*side<0.0 && length(cell.xy)<best {
             var a=vec2(0.0);
             var b=cell.xy;
             for(var j=0u;j<24u && length(b-a)>tolerance*0.25;j++){
                 let mid=0.5*(a+b);
-                if compound_sample(start,finish,p+mid,vec2(0.0)).d*side<0.0 {b=mid;}
+                if hard_field(start,finish,p+metric*mid)*side<0.0 {b=mid;}
                 else {a=mid;}
             }
             best=length(b);
+            witness=metric*b;
         }
         if bounds.x>=best-tolerance {continue;}
         let h=0.5*cell.z;
@@ -505,8 +619,19 @@ fn refine_band(start:u32,finish:u32,p:vec2<f32>,d:f32,radius:f32)->vec2<f32>{
         cells[count+3u]=vec3(cell.xy-dir,h);
         count+=4u;
     }
-    if count!=0u || uncertain<best-tolerance {return vec2(d,1.0);}
-    return vec2(side*best,0.0);
+    // Clearing a stroke band only proves there is no closer edge within
+    // that band. Distance and Probe additionally require a crossing.
+    if count!=0u || uncertain<best-tolerance || (query && best>=radius) {return vec4(d,2.0,0.0,0.0);}
+    return vec4(side*best,0.0,witness);
+}
+
+fn refined_slope(leaf:Record,delta:vec2<f32>)->f32{
+    @if(SDF_LOCAL_BANDS)
+    if leaf.edges.w<0.0 && any(delta!=vec2(0.0)){
+        let n=unit(vec2(dot(leaf.x.xy,delta),dot(leaf.y.xy,delta)));
+        return leaf.x.w*length(leaf.x.xy*n.x+leaf.y.xy*n.y);
+    }
+    return 1.0;
 }
 
 fn screen_vector(item:Record,v:vec2<f32>)->vec2<f32>{
@@ -514,8 +639,48 @@ fn screen_vector(item:Record,v:vec2<f32>)->vec2<f32>{
     return vec2(item.y.y*v.x-item.x.y*v.y,item.x.x*v.y-item.y.x*v.x)/det;
 }
 
+// Independent of the painted stroke band. Query at the selected probe
+// position or at the current pixel, using the same ordered expression.
+@if(SDF_PROJECTION)
+fn projection(leaf:Record,start:u32,first:u32,pixel:vec2<f32>,raw:f32,probe:vec4<f32>)->vec4<f32>{
+    let flags=leaf.inspect.z;
+    let local=(flags&32u)!=0u;
+    var pos=pixel;
+    var d=raw;
+    if leaf.inspect.x==7u && probe.z>0.0 {
+        pos=probe.xy;
+        d=compound_sample(start,first-1u,pos,vec2(0.0)).d;
+    }
+    if (flags&2u)!=0u && d<0.0 {return vec4(d/leaf.x.w,1.0,0.0,0.0);}
+    if (flags&16u)!=0u {return vec4(0.0,3.0,0.0,0.0);}
+    if select(leaf.params.y>0.0,leaf.edges.w>0.0,local){
+        let q=select(pos,local_point(leaf,pos),local);
+        let begin=select(0u,screen_spans(leaf),local);
+        let end=select(screen_spans(leaf),leaf.info.w,local);
+        var best=1e30;
+        var closest=q;
+        for(var i=begin;i<end;i++){
+            let edge=scene[first+i];
+            let hit=span_point(q,edge.bounds,edge.params.x);
+            let r=distance(hit,q);
+            if r<best {best=r;closest=hit;}
+        }
+        if begin==end{return vec4(0.0,2.0,0.0,0.0);}
+        let witness=select(closest,pos+screen_vector(leaf,closest-q),local);
+        return vec4(select(best,-best,d<=0.0)/select(leaf.x.w,1.0,local),0.0,witness);
+    }
+    var result=vec4(0.0,2.0,0.0,0.0);
+    @if(SDF_IMPLICIT) {
+        let radius=max(8.0*leaf.x.w,2.0*abs(d)+1.0);
+        let hit=refine_band(start,first-1u,pos,d,radius,true);
+        result=vec4(hit.x/leaf.x.w,hit.y,pos+hit.zw);
+    }
+    return result;
+}
+
 // Gaussian kernel with a user-controlled local support radius. Integrate
 // premultiplied samples before applying the layer opacity and parent clip.
+@if(SDF_COMPOSITE)
 fn filter_surface(leaf:Record,first:u32,start:u32,pixel:vec2<f32>,normal:vec2<f32>,
                   radius:f32,edge_spread:f32,open:bool)->vec4<f32>{
     // Each tap represents the area around it, including when a large
@@ -571,16 +736,11 @@ fn filter_surface(leaf:Record,first:u32,start:u32,pixel:vec2<f32>,normal:vec2<f3
             d=group.d;
             if leaf.params.y==1.0 {
                 var nearest=1e30;
-                for (var i=0u;i<leaf.info.w;i++){
+                for (var i=0u;i<screen_spans(leaf);i++){
                     let edge=scene[first+i];
                     nearest=min(nearest,span_distance(at,edge.bounds,edge.params.x));
                 }
                 d=select(nearest,-nearest,d<=0.0);
-            }
-            @if(SDF_IMPLICIT)
-            if leaf.filter_info.y==1u && (d>=0.0 || leaf.filter_info.z==0u) {
-                let radius=max(abs(leaf.edges.x),abs(leaf.edges.y))+leaf.edges.z+1.0;
-                d=refine_band(start,first-1u,at,d,radius).x;
             }
             local_d=d/leaf.x.w;
             if leaf.params.x==0.0 {
@@ -594,14 +754,16 @@ fn filter_surface(leaf:Record,first:u32,start:u32,pixel:vec2<f32>,normal:vec2<f3
         }
         if leaf.style.x!=0u && !open {fill=ramp(leaf.style.x,p,local_d,normal);}
         if leaf.style.y!=0u {stroke=ramp(leaf.style.y,p,local_d,normal);}
-        var inner=coverage(d-leaf.edges.x,spread);
-        var outer=coverage(d-leaf.edges.y,spread);
-        if open {
-            inner=0.0;
-            let half_width=0.5*(leaf.edges.y-leaf.edges.x);
-            outer=coverage(d-half_width,spread)-coverage(d+half_width,spread);
+        var band=vec2(d,spread);
+        @if(SDF_LOCAL_BANDS){band=local_stroke(leaf,first,at,d,spread);}
+        @if(SDF_IMPLICIT)
+        if leaf.info.x==12u && leaf.filter_info.y==1u && (d>=0.0 || leaf.filter_info.z==0u) {
+            let hit=refine_band(start,first-1u,at,d,band_radius(leaf,p),false);
+            if hit.y==0.0 {band=vec2(hit.x,refined_slope(leaf,hit.zw)*spread);}
         }
-        let source=coats(fill,stroke,coverage(d,spread),inner,outer);
+        let feather=lens_spread(leaf,p);
+        let ramps=stroke_ramps(band.x,leaf.edges.xy,band.y+feather,open,true);
+        let source=coats(fill,stroke,coverage(d,spread+feather),ramps.x,ramps.y);
         var rgb=source.rgb;
         if leaf.style.z!=0u {rgb=illuminated(leaf.style.z,p,rgb);}
         result+=vec4(rgb,source.a)*weight;
@@ -615,7 +777,7 @@ fn neighbor_distance(leaf:Record,first:u32,start:u32,pixel:vec2<f32>)->f32{
     var d=compound_sample(start,first-1u,pixel,vec2(0.0)).d;
     if leaf.params.y>0.0 && (leaf.params.y==1.0 || d>=0.0) {
         var nearest=1e30;
-        for(var i=0u;i<leaf.info.w;i++){
+        for(var i=0u;i<screen_spans(leaf);i++){
             let span=scene[first+i];
             nearest=min(nearest,span_distance(pixel,span.bounds,span.params.x));
         }
@@ -751,9 +913,11 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         var fill=leaf.color;
         var unresolved=leaf.filter_info.y==2u;
         var empty=false;
+        var raw_field=0.0;
         if kind==12u {
             let finished=stack[depth-1u];
             d=finished.d;
+            raw_field=d;
             empty=finished.empty;
             if leaf.params.x==0.0 {
                 fill=vec4(0.0);
@@ -761,9 +925,9 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             }
             if leaf.info.z!=2u {depth-=1u;}
             if leaf.params.y>0.0 {
-                empty = leaf.info.w==0u;
+                empty = empty || screen_spans(leaf)==0u;
                 var nearest=1e30;
-                for (var i=0u; i<leaf.info.w; i++) {
+                for (var i=0u; i<screen_spans(leaf); i++) {
                     let span=scene[index+1u+i];
                     nearest=min(nearest,span_distance(screen_pixel,span.bounds,span.params.x));
                 }
@@ -836,14 +1000,8 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             else {distance = d/slope;}
             spread = leaf.edges.z;
         }
-        @if(SDF_IMPLICIT)
-        if leaf.filter_info.y==1u && !empty && (d>=0.0 || leaf.filter_info.z==0u) {
-            let radius=max(abs(leaf.edges.x),abs(leaf.edges.y))+leaf.edges.z+1.0;
-            let refined=refine_band(group_start,index,screen_pixel,d,radius);
-            distance=refined.x;
-            unresolved=refined.y!=0.0;
-            if !unresolved {spread=leaf.edges.z;}
-        }
+        let paint_distance=distance;
+        let paint_spread=spread;
         index += 1u + leaf.info.w;
         for (var j = 0u; j < leaf.info.y; j += 1u) {
             let clip = scene[index];
@@ -852,22 +1010,34 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             index += 1u;
         }
         if visible {
-            var inner = coverage(distance - leaf.edges.x, spread);
-            var outer = coverage(distance - leaf.edges.y, spread);
-            if open {
-                inner = 0.0;
-                let half_width = 0.5*(leaf.edges.y-leaf.edges.x);
-                outer = select(0.0, coverage(distance-half_width,spread), half_width>0.0);
+            @if(SDF_PROJECTION)
+            if kind==12u && (leaf.inspect.z&1u)!=0u && leaf.inspect.x!=0u && all(abs(p)<=styles[leaf.inspect.y].xy) {
+                let probe=styles[leaf.inspect.y+3u];
+                let hit=projection(leaf,group_start,first,screen_pixel,raw_field,probe);
+                let paint=show_projection(leaf.inspect.x,(leaf.inspect.z&4u)!=0u,hit,screen_pixel,probe)*leaf.y.w;
+                result=paint+result*(1.0-paint.a);
+                continue;
             }
+            // Refinement replays the full expression. A fragment outside
+            // the inherited clip cannot consume its stroke or a witness.
+            @if(SDF_IMPLICIT)
+            if leaf.filter_info.y==1u && (d>=0.0 || leaf.filter_info.z==0u) {
+                let radius=band_radius(leaf,p);
+                let refined=refine_band(group_start,first-1u,screen_pixel,d,radius,false);
+                distance=refined.x;
+                unresolved=refined.y!=0.0;
+                if !unresolved {spread=leaf.edges.z*refined_slope(leaf,refined.zw);}
+            }
+            var band=vec2(distance,spread);
+            @if(SDF_LOCAL_BANDS){band=local_stroke(leaf,first,screen_pixel,distance,spread);}
+            let feather=lens_spread(leaf,p);
+            let ramps=stroke_ramps(band.x,leaf.edges.xy,band.y+feather,open,false);
             var stroke=leaf.stroke;
             if leaf.style.y!=0u {stroke=ramp(leaf.style.y,p,local_d,normal);}
 
-            var body_spread=spread;
-            if leaf.style.w!=0u {
-                let units=select(1.0,leaf.x.w,kind==12u || leaf.info.z==1u);
-                body_spread+=2.0*units*softness(leaf.style.w,p);
-            }
-            let surface=coats(fill,stroke,coverage(distance,body_spread),inner,outer);
+            let surface_spread=select(spread,paint_spread,kind==12u);
+            let body=coverage(select(distance,paint_distance,kind==12u),surface_spread+feather);
+            let surface=coats(fill,stroke,body,ramps.x,ramps.y);
             var paint=surface;
             if leaf.style.z!=0u {
                 paint=vec4(illuminated(leaf.style.z,p,surface.rgb),surface.a);
@@ -876,8 +1046,12 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 if leaf.filter_info.x>0u {return paint;}
             }
             if leaf.style.w!=0u {
-                let blur=styles[leaf.style.w].x;
-                if blur>0.0 {paint=filter_surface(leaf,first,group_start,screen_pixel,normal,blur,spread,open);}
+                // Filtered entries always have an isolated source. Their
+                // kernel and off-target replay belong only to composition.
+                @if(SDF_COMPOSITE) {
+                    let blur=styles[leaf.style.w].x;
+                    if blur>0.0 {paint=filter_surface(leaf,first,group_start,screen_pixel,normal,blur,surface_spread,open);}
+                }
                 paint=decorate(leaf.style.w,p,paint);
                 let shadow=styles[leaf.style.w+2u];
                 var shadow_d=local_d;
@@ -890,11 +1064,13 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                     }
                     if open {shadow_d-=0.5*(leaf.edges.y-leaf.edges.x);}
                 }
-                let bloom=styles[leaf.style.w+6u];
                 var emission=vec3(0.0);
-                if bloom.x>0.0 && bloom.y>0.0 {
-                    let light=filter_surface(leaf,first,group_start,screen_pixel,normal,bloom.x,spread,open);
-                    emission=light.rgb*styles[leaf.style.w+7u].rgb*styles[leaf.style.w+7u].a*bloom.y;
+                @if(SDF_COMPOSITE) {
+                    let bloom=styles[leaf.style.w+6u];
+                    if bloom.x>0.0 && bloom.y>0.0 {
+                        let light=filter_surface(leaf,first,group_start,screen_pixel,normal,bloom.x,surface_spread,open);
+                        emission=light.rgb*styles[leaf.style.w+7u].rgb*styles[leaf.style.w+7u].a*bloom.y;
+                    }
                 }
                 paint=finish_surface(leaf.style.w,paint,local_d,shadow_d,emission);
             }
@@ -904,7 +1080,9 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             }
             if leaf.inspect.x!=0u && all(abs(p)<=styles[leaf.inspect.y].xy) {
                 paint=inspect_field(leaf.inspect.x,leaf.inspect.y,screen_pixel,local_d,normal,paint);
-                if unresolved && leaf.inspect.x==7u {paint=vec4(1.0,0.7,0.0,1.0);}
+                if (kind==12u && (leaf.inspect.z&16u)!=0u) || (unresolved && leaf.inspect.x==7u) {
+                    paint=vec4(1.0,0.7,0.0,1.0);
+                }
             }
             paint*=leaf.y.w;
             result = paint + result * (1.0 - paint.a);

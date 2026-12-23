@@ -260,7 +260,7 @@ pub(super) fn setup(
                 )?),
                 ..default()
             });
-            Shape::rounded_box(20., 14., [2.; 4])?
+            lens_subject(false, None)?.0
         }
         "audit-11" => {
             entity.insert(SdfStroke {
@@ -301,4 +301,26 @@ pub(super) fn setup(
     };
     entity.insert(SdfShape(shape));
     Ok(root)
+}
+
+/// Case 10 also exercises two stroke-only silhouettes at a fixed width.
+pub(super) fn lens_subject(
+    triangle: bool,
+    width: Option<f32>,
+) -> Result<(Shape, Option<SdfStroke>), &'static str> {
+    let shape = if triangle {
+        Shape::triangle([[-10., -7.], [10., -7.], [0., 7.]])?
+    } else {
+        Shape::rounded_box(20., 14., [2.; 4])?
+    };
+    let stroke = if let Some(value) = width {
+        Some(SdfStroke {
+            width: StrokeWidth::Scaled(value.try_into()?),
+            paint: SdfFill::default(),
+            ..default()
+        })
+    } else {
+        None
+    };
+    Ok((shape, stroke))
 }

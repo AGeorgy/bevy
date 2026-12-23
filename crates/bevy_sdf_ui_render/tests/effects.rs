@@ -215,3 +215,25 @@ fn audit_14_clipped_dashes_and_15_quadratic_tie() {
     let b = q.gradient([0.01, 0.]).unwrap();
     assert!((a[0] + b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5);
 }
+
+#[test]
+fn lens_softens_both_edges_without_moving_either_midpoint() {
+    for width in [2., 12.] {
+        for spread in [1., 5., 9.] {
+            assert_eq!(oracle::lens_ramps(-width / 2., width, spread)[0], 0.5);
+            assert_eq!(oracle::lens_ramps(width / 2., width, spread)[1], 0.5);
+            for (i, center) in [-width / 2., width / 2.].into_iter().enumerate() {
+                assert_eq!(
+                    oracle::lens_ramps(center - spread / 2., width, spread)[i],
+                    1.
+                );
+                assert_eq!(
+                    oracle::lens_ramps(center + spread / 2., width, spread)[i],
+                    0.
+                );
+            }
+            let [inner, outer] = oracle::lens_ramps(0., width, spread);
+            assert!((outer - inner - (width / spread).min(1.)).abs() < 1e-10);
+        }
+    }
+}

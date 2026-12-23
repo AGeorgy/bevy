@@ -66,6 +66,8 @@ fn combine(a: Sample,b: Sample,style: vec4<f32>) -> Sample {
 }
 
 fn combine_decorated(a:Sample,b:Sample,style:vec4<f32>,detail:vec4<f32>)->Sample{
+    // Only CPU-proven identical geometry can carry this cancellation tag.
+    if detail.x<0.0 {return Sample(0.0,vec4(0.0),true);}
     var value=combine(a,b,style);
     if a.empty || b.empty || detail.x==0.0 {return value;}
     let kind=u32(detail.x);

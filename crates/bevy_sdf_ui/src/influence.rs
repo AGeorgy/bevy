@@ -39,13 +39,21 @@ impl Influence {
         };
         let mut painted = base;
         if let Some(f) = fx {
-            let radius = f
-                .blur
-                .get()
-                .max(f.lens.map_or(0., |s| s.softness.get()))
-                .max(f.glow.map_or(0., |s| s.radius.get()))
-                .max(f.bloom.map_or(0., |s| s.radius.get()));
-            let halo = (m.x_axis.abs() + m.y_axis.abs()) * radius;
+            // Filtering can sample an already softened edge. The lens
+            // and filter reaches add, while glow is a separate silhouette.
+            let lens = f.lens.map_or(0., |s| s.softness.get() * s.strength.get());
+            let filter = f.blur.get().max(f.bloom.map_or(0., |s| s.radius.get()));
+            let radius = filter.max(f.glow.map_or(0., |s| s.radius.get()));
+            let mut halo = (m.x_axis.abs() + m.y_axis.abs()) * radius;
+            if lens > 0. {
+                let lens_scale = if stroke.is_some_and(|s| matches!(s.width, StrokeWidth::Fixed(_)))
+                {
+                    scale.max(Vec2::splat(m.inverse().x_axis.length().recip()))
+                } else {
+                    scale
+                };
+                halo += lens_scale * lens;
+            }
             painted.min -= halo;
             painted.max += halo;
             if let Some(shadow) = f.shadow {

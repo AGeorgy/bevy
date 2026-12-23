@@ -46,6 +46,15 @@ fn probes() -> impl Iterator<Item = (u32, Shape, SdfInspection)> {
 #[derive(Resource)]
 struct Target(Handle<Image>);
 fn main() -> AppExit {
+    if let Some(mode) = std::env::args().nth(1) {
+        match std::env::args().nth(2).as_deref() {
+            Some("boundary") => boundaries(&mode),
+            Some("unclipped") => precision(&mode, false),
+            None => precision(&mode, true),
+            _ => panic!("Unknown field probe"),
+        }
+        return AppExit::Success;
+    }
     let mut app = support::app();
     app.add_systems(Startup, setup).add_systems(Update, capture);
     support::run(app)
@@ -264,8 +273,7 @@ fn capture(mut commands: Commands, target: Res<Target>, mut frame: Local<u32>) {
             .observe(check);
     }
 }
-#[path = "support/archive.rs"]
-mod archive;
+use gate::archive;
 fn check(event: On<ScreenshotCaptured>, mut commands: Commands) {
     archive::save(&event.image, "fields");
     let at = |i: u32, x: u32, y: u32| {
@@ -358,4 +366,208 @@ fn check(event: On<ScreenshotCaptured>, mut commands: Commands) {
     assert!(at(51, 32, 40).abs_diff_eq(Vec3::new(0.5 - d, 0.5 + d, 0.5), 0.006));
     println!("All field probes and nine smooth derivative anchors passed");
     commands.write_message(AppExit::Success);
+}
+
+#[path = "support/gate.rs"]
+mod gate;
+#[derive(Component)]
+struct Half(f32);
+
+fn precision(mode: &str, clipped: bool) {
+    // For ellipses centered at +/-c the nearest exposed point lies at their
+    // intersection. The nearer unexposed point on each x axis is not a witness.
+    let tile = Vec2::new(20., 16.);
+    let centers = [3_f32, 2., 3.];
+    gate::run::<3>(
+        mode,
+        "precision",
+        [120, 32],
+        Color::BLACK,
+        |world, camera| {
+            for row in 0..2 {
+                for col in 0..6 {
+                    let center = tile * Vec2::new(col as f32 + 0.5, row as f32 + 0.5);
+                    let panel = world
+                        .spawn((
+                            UiTargetCamera(camera),
+                            Node {
+                                overflow: if clipped { Overflow::clip() } else { default() },
+                                ..gate::node(tile, center)
+                            },
+                        ))
+                        .id();
+                    let mut root = world.spawn((
+                        ChildOf(panel),
+                        gate::node(tile, tile / 2.),
+                        UiTransform::from_xy(px(0.5), px(0.5)),
+                        SdfComposition::default(),
+                        if col % 2 == 0 {
+                            SdfInspection::Distance
+                        } else {
+                            SdfInspection::Probe
+                        },
+                    ));
+                    if col % 2 != 0 {
+                        root.insert(SdfProbe::new(Vec2::ZERO).unwrap());
+                    }
+                    if row == 1 {
+                        root.insert(SdfStroke::default());
+                    }
+                    if col == 2 || col == 3 {
+                        root.insert(ApproximateInterior);
+                    }
+                    let owner = root.id();
+                    for sign in [-1., 1.] {
+                        let mut operand = world.spawn((
+                            ChildOf(owner),
+                            gate::node(tile, tile / 2.),
+                            UiTransform::default(),
+                            Half(sign),
+                            SdfShape(Shape::ellipse(5., 4.).unwrap()),
+                        ));
+                        if col >= 4 {
+                            operand.insert(SdfModifiers(vec![
+                                Modifier::grid([512.; 2], [0.; 2]).unwrap()
+                            ]));
+                        }
+                    }
+                }
+            }
+        },
+        |world, step| {
+            for (side, mut t) in world.query::<(&Half, &mut UiTransform)>().iter_mut(world) {
+                t.translation = Val2::px(side.0 * centers[step], 0.);
+            }
+        },
+        |frame, step| {
+            let c = centers[step];
+            let exact = -4. * (1. - c * c / 25.).sqrt();
+            let approx = c - 5.;
+            let data = frame.data.as_ref().unwrap();
+            for row in 0..2 {
+                for col in 0..6 {
+                    let j = 4 * (120 * (8 + 16 * row) + 10 + 20 * col);
+                    let [r, g, b, a]: [u8; 4] = data[j..j + 4].try_into().unwrap();
+                    assert_eq!(a, 255);
+                    let rgb = [r, g, b];
+                    let expected = if col < 2 { exact } else { approx };
+                    let near = |color: [u8; 3]| {
+                        rgb.into_iter().zip(color).all(|(v, t)| v.abs_diff(t) <= 1)
+                    };
+                    println!("precision {step} {row} {col} {rgb:?}");
+                    if col >= 4 {
+                        assert!(near([255, 179, 0]), "Expected unsupported");
+                    } else if mode.starts_with("inspect-raw") {
+                        let value = f32::from_le_bytes([0, r, g, b]);
+                        println!("measured {value}, reference {expected}");
+                        assert!((value - expected).abs() <= 0.01);
+                    } else if col >= 2 {
+                        assert!(
+                            near([0, ((0.5 + expected / 32.) * 255.).round() as u8, 255]),
+                            "Expected approximate"
+                        );
+                    } else if mode.starts_with("inspect-exhausted") {
+                        assert!(near([128, 0, 255]), "Expected exhausted");
+                    } else if col == 0 {
+                        assert!(
+                            near([((0.5 + expected / 32.) * 255.).round() as u8; 3]),
+                            "Expected exact distance"
+                        );
+                    } else {
+                        assert!(
+                            near([255; 3]) || near([64, 255, 166]),
+                            "Expected exact probe"
+                        );
+                    }
+                }
+            }
+        },
+    );
+}
+
+fn boundaries(mode: &str) {
+    use bevy::sdf::composition::{Boolean, Join};
+    gate::run::<1>(
+        mode,
+        "boundary",
+        [128, 64],
+        Color::BLACK,
+        |world, camera| {
+            for (i, x) in [32., 78., 108.].into_iter().enumerate() {
+                let size = Vec2::splat(12.);
+                let mut group = world.spawn((
+                    UiTargetCamera(camera),
+                    gate::node(size, Vec2::new(x, 32.)),
+                    UiTransform {
+                        scale: Vec2::new(if i == 0 { 2. } else { 1. }, 1.),
+                        translation: Val2::px(if i == 0 { 0. } else { 0.5 }, 0.5),
+                        ..default()
+                    },
+                    SdfInspection::Distance,
+                    SdfComposition(Join {
+                        operation: if i == 2 {
+                            Boolean::Intersection
+                        } else {
+                            Boolean::Union
+                        },
+                        ..default()
+                    }),
+                    SdfFill::NONE,
+                ));
+                if i == 0 {
+                    group.insert(SdfStroke {
+                        width: StrokeWidth::Fixed(4_f32.try_into().unwrap()),
+                        paint: SdfFill::default(),
+                        ..default()
+                    });
+                }
+                let owner = group.id();
+                for offset in [[-2., 2.], [-5., -7.], [-5., 5.]][i] {
+                    let shape = if i == 0 {
+                        Shape::rectangle(16., 16.)
+                    } else {
+                        Shape::ellipse(5., 4.)
+                    };
+                    world.spawn((
+                        ChildOf(owner),
+                        gate::node(Vec2::splat(2.), size * 0.5 + Vec2::X * offset),
+                        SdfShape(shape.unwrap()),
+                    ));
+                }
+            }
+        },
+        |_, _| {},
+        |frame, _| {
+            let at = |x: usize| {
+                let i = 4 * (32 * 128 + x);
+                &frame.data.as_ref().unwrap()[i..i + 4]
+            };
+            println!(
+                "distance outside window {:?}, true zero {:?}, tangent {:?}",
+                at(52),
+                at(78),
+                at(108)
+            );
+            // The narrow inspection window ends at |x|=12. A fixed width
+            // four remains four screen pixels on the painted side faces.
+            for center in [12, 52] {
+                for x in center - 6..center + 6 {
+                    let v = if (center - 2..center + 2).contains(&x) {
+                        255
+                    } else {
+                        0
+                    };
+                    assert_eq!(at(x), [v, v, v, 255], "fixed stroke at {x}");
+                }
+            }
+            assert!(
+                at(78)[..3].iter().all(|&v| v.abs_diff(128) <= 1),
+                "Expected a witnessed crossing"
+            );
+            assert!(
+                at(108)[0].abs_diff(128) <= 1 && at(108)[1] == 0 && at(108)[2] == 255,
+                "Tangent-only intersection has no negative interior"
+            );
+        },
+    );
 }
